@@ -1478,7 +1478,11 @@ class AdaptiveSyntheticRunTests(unittest.TestCase):
                 deadline = time.monotonic() + 60.0
                 durable: set[str] = set()
                 while time.monotonic() < deadline:
-                    durable = read_persisted_uuids(database_dir)
+                    try:
+                        durable = read_persisted_uuids(database_dir)
+                    except OSError:
+                        # The Archiver is extending the live shard; read again.
+                        durable = set()
                     if 4 <= len(durable) < int(baseline_levelset["n_unique_submitted"]):
                         break
                     if not interrupted.is_alive():

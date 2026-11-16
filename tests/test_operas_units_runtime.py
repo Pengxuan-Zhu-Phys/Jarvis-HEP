@@ -55,10 +55,20 @@ elif phase=="interrupt":
     from jarvishep2.sampling.dynesty_sampler import DynestySampler
 
     original_config=DynestySampler.set_config
+    # Save after every engine iteration, and wait for the checkpoint process
+    # instead of skipping a save while it is busy. Otherwise a fast engine
+    # can finish before a save lands, and the interrupt comes after the
+    # engine is complete.
     def fast_engine_saves(self, config):
         original_config(self, config)
-        self._checkpoint_every_sec=0.2
+        self._checkpoint_every_sec=0.0
     DynestySampler.set_config=fast_engine_saves
+    if method in {"Dynesty", "MultiNest"}:
+        original_available=CheckpointProcess.available
+        def available_after_wait(self):
+            self.wait()
+            return original_available(self)
+        CheckpointProcess.available=available_after_wait
 
     def request_snapshot(self):
         assert self.wait()
@@ -322,6 +332,8 @@ def test_real_unit_shared_checkpoint_interrupt_resume(tmp_path, method):
         assert 2 <= before["sampler_state"]["progress"]["generation"] < 7
     else:
         assert before["sampler_state"]["next_sample_index"] > 0
+    if method in {"Dynesty", "MultiNest"}:
+        assert not before["sampler_state"]["finished"]
     rows_before = database.read_records()
     assert rows_before
 
