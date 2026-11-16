@@ -516,10 +516,18 @@ class DistributedAcceptanceTests(unittest.TestCase):
 
 
 def _write_benchmark_report() -> None:
-    """Persist gate metrics under reports/benchmarks (invoked after the suite)."""
+    """Persist gate metrics after the suite.
+
+    Under ``jforge test`` the report goes to the step directory, so parallel
+    shards keep separate evidence; otherwise to reports/benchmarks.
+    """
     if not DistributedAcceptanceTests.metrics:
         return
-    report_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "reports", "benchmarks")
+    step_dir = os.environ.get("JFORGE_STEP_DIR")
+    if step_dir:
+        report_dir = os.path.join(step_dir, "benchmarks")
+    else:
+        report_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "reports", "benchmarks")
     os.makedirs(report_dir, exist_ok=True)
     payload = {
         "milestone": "D7.1",

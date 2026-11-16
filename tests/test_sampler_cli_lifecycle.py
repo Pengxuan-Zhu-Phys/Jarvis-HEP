@@ -47,6 +47,13 @@ def draw(context, rng, plan):
 
 def status(plan, stats):
     return {"ready": np.bool_(True), "coordinate": np.float32(VALUE)}
+
+# Plug-ins resume only with both hooks; the scan stays bound to this source.
+def checkpoint(state):
+    return {}
+
+def resume(setup, saved):
+    return None
 """
 
 

@@ -106,6 +106,9 @@ def _als_config(
         "project_name": project_name,
         "Scan": {"name": scan_name},
         "task_result_dir": tmpdir,
+        # Keep checkpoints out of the working directory: a leftover checkpoint
+        # there would be resumed by the next run with the same scan name.
+        "task_root": tmpdir,
         "Runtime": {
             "mode": "redis",
             "workers": workers,

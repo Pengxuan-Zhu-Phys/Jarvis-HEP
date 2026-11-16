@@ -1,0 +1,105 @@
+# Jarvis-HEP acceptance card for jforge test (Jarvis-Forge 1.2.0 or later).
+# Card format: Jarvis-Books Docs/Jarvis-Forge/CHECKER.md; acceptance rules:
+# Docs/Ecosystem/JARVIS_ACCEPTANCE.md.
+#
+#   jforge test run tests/jforge-tests.yaml                       # daily: fast gate
+#   jforge test run tests/jforge-tests.yaml --profile acceptance  # fast + slow
+#   jforge test status tests/jforge-tests.yaml
+#
+# Every group sets markers: HEP's conftest keeps an explicit -m and only drops
+# the default "not slow" when test files are named without one.
+schema_version: 2
+kind: checker
+id: jarvis-hep
+project: ..
+profiles:
+  daily: [fast]
+  acceptance: [fast, slow]
+  release: [fast, slow, wheel-smoke]
+  dev: [cli, operas, sampler, runtime]
+default_profile: daily
+coverage:
+  paths: [tests/test_*.py]
+groups:
+  - id: fast
+    markers: "not slow"
+    match: [tests/test_*.py]
+    inputs: &hep-inputs
+      - jarvishep2/**/*.py
+      - jarvishep2/**/*.json
+      - jarvishep2/**/*.yaml
+      - jarvishep2/**/*.csv
+      - jarvishep2/**/*.md
+      - jarvishep2/**/*.tcss
+      - jarvishep2/**/LICENSE
+      - jarvishep2/**/logo
+      - tests/**/*.py
+      - tests/**/*.yaml
+      - tests/**/*.json
+      - tests/**/*.csv
+      - tests/**/*.sh
+      - pyproject.toml
+    distributions: [Jarvis-HEP]
+    skip_allow: []
+    timeout_seconds: 3600
+  - id: slow
+    markers: slow
+    match: [tests/test_*.py]
+    inputs: *hep-inputs
+    distributions: [Jarvis-HEP]
+    # The GMFit native test needs an external GMFit build (JARVIS_GMFIT_ROOT);
+    # GMFit's own acceptance covers that path.
+    skip_allow:
+      - "^external GMFit native acceptance is opt-in$"
+    timeout_seconds: 7200
+  # Run only with --group installed-fast in an environment that holds the
+  # built wheels, for example: --env hep-wheel.
+  - id: installed-fast
+    isolate: installed
+    import_mode: prepend
+    markers: "not slow"
+    match: [tests/test_*.py]
+    inputs: [pyproject.toml]
+    distributions: [Jarvis-HEP, Jarvis-HEP-Sampler]
+    timeout_seconds: 3600
+  - id: cli
+    markers: "not slow"
+    match:
+      - tests/test_cli.py
+      - tests/test_cli_versions.py
+      - tests/test_command_parser.py
+      - tests/test_man.py
+      - tests/test_agent_cli.py
+    inputs: *hep-inputs
+  - id: operas
+    markers: "not slow"
+    match: [tests/test_operas_*.py]
+    inputs: *hep-inputs
+  - id: sampler
+    markers: "not slow"
+    match:
+      - tests/test_*sampler*.py
+      - tests/test_sampling_*.py
+      - tests/test_plugin_*.py
+    inputs: *hep-inputs
+  - id: runtime
+    markers: "not slow"
+    match:
+      - tests/test_worker_*.py
+      - tests/test_distributed_*.py
+      - tests/test_redis_*.py
+      - tests/test_sample_*.py
+      - tests/test_checkpoint_*.py
+      - tests/test_resume_protocol.py
+    inputs: *hep-inputs
+checks:
+  # Probes the installed Jarvis-HEP in the selected environment; an editable
+  # install fails by design. Run the release profile with --env <wheel env>.
+  - id: wheel-smoke
+    check:
+      package:
+        distribution: Jarvis-HEP
+        modules: [jarvishep2]
+        commands:
+          - [Jarvis, --version]
+          - [Jarvis, -h]

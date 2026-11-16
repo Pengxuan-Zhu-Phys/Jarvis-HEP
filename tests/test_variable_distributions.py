@@ -38,6 +38,7 @@ def _random_config(variables: list[dict]) -> dict:
         "Scan": {"name": "v1-distributions"},
         "Sampling": {"Method": "Random", "Bounds": {"point_number": 8}, "Variables": variables},
         "EnvReqs": {"V2": {"workers": 1}},
+        "Calculators": {},
     }
 
 

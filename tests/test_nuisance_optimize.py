@@ -296,6 +296,7 @@ class CoreNuisanceIntegrationTests(unittest.TestCase):
                     "project_name": "nuisance_e2e",
                     "Scan": {"name": "nuis-scan"},
                     "task_result_dir": tmp,
+                    "task_root": tmp,
                     "Runtime": {
                         "mode": "redis",
                         "workers": 1,
