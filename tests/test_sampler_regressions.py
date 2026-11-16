@@ -143,7 +143,9 @@ def test_completed_nested_checkpoint_does_not_restart(subtests, tmp_path_factory
             sampler.set_config(config(tmp_path, sampler.method))
             sampler.import_runtime_state({"finished": True, "summary": {"ncall": 123}})
             sampler.set_redis(make_fakeredis_queue())
-            assert sampler.run_adaptive() == 123
+            # Nothing is submitted in this run; the engine's ncall stays in the summary.
+            assert sampler.run_adaptive() == 0
+            assert sampler.summary()["ncall"] == 123
             assert sampler._sampler is None
 
 

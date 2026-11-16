@@ -979,6 +979,45 @@ class NestedCheckpointResumeTests(unittest.TestCase):
             stop.set()
             thread.join(timeout=2.0)
 
+    def test_resume_of_an_engine_complete_before_its_flag_submits_nothing(self) -> None:
+        """The last engine save inside ``run_nested`` lands before ``finished`` is set.
+
+        Resume then finds a complete engine: it must not run it again and
+        reports 0 submitted. A snapshot with ``finished`` set is covered by
+        ``test_completed_nested_checkpoint_does_not_restart``.
+        """
+        from jarvishep2.Sampling.multinest_sampler import MultiNestSampler
+
+        queue = make_fakeredis_queue()
+        stop, thread = self._start_echo_worker(queue)
+        try:
+            for cls in (MultiNestSampler, DynestySampler):
+                with self.subTest(method=cls.method), tempfile.TemporaryDirectory() as tmp:
+                    run_nested = {"maxiter": 40, "dlogz": 0.5, "print_progress": False}
+                    if cls is DynestySampler:
+                        run_nested["maxbatch"] = 1
+                    cfg = self._two_var_config(
+                        method=cls.method, nlive=10, run_nested=run_nested
+                    )
+                    cfg["task_root"] = tmp
+                    cfg["task_result_dir"] = tmp
+                    first = cls()
+                    first.set_config(cfg)
+                    first.set_redis(queue)
+                    self.assertGreater(first.run_adaptive(generation_timeout=60.0), 0)
+                    state = dict(first.export_runtime_state(), finished=False)
+
+                    resumed = cls()
+                    resumed.set_config(cfg)
+                    resumed.set_redis(queue)
+                    resumed.import_runtime_state(state)
+                    self.assertEqual(resumed.run_adaptive(generation_timeout=60.0), 0)
+                    self.assertTrue(resumed._finished)
+                    self.assertEqual(resumed._pool._call_index, state["checkpoint_index"])
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
     def test_dynesty_export_import_roundtrip_restores_live_engine(self) -> None:
         """export → import restores nlive/it and pickle blob without Redis."""
         from jarvishep2.Sampling.Source.Dynesty.py.dynesty import DynamicNestedSampler

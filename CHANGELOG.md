@@ -3,6 +3,15 @@
 User guides and reference documentation are available in
 [Jarvis-Books/Docs/Jarvis-HEP](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/README.md).
 
+## Unreleased
+
+### Fixed
+
+- `Jarvis run --resume` for a Dynesty or MultiNest scan whose engine had
+  already finished before the interrupt now ends with exit 0. It does not run
+  the engine again and submits no tasks. Before, it ended as failed with exit 1
+  and no error.
+
 ## 2.1.3 — 2026-11-14
 
 ### Changed

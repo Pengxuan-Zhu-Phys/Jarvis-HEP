@@ -1227,6 +1227,10 @@ class DynestySampler(CheckpointedSampler):
 
         ``--resume`` continues the engine snapshot from runtime.pickle
         with ``run_nested(resume=True)``.
+
+        Returns the engine's ncall after a run, or 0 when the engine had
+        already finished and this call submitted nothing. The cumulative
+        ncall stays in ``summary()``.
         """
         if timeout is not None:
             generation_timeout = timeout
@@ -1235,7 +1239,7 @@ class DynestySampler(CheckpointedSampler):
         self._ensure_seed_sequence()
         if self._finished:
             self._resume_engine_requested = False
-            return int((self._summary or {}).get("ncall") or 0)
+            return 0
 
         from jarvishep2.sampling.Source.Dynesty.py.dynesty import (
             DynamicNestedSampler,
@@ -1352,7 +1356,9 @@ class DynestySampler(CheckpointedSampler):
         # dynesty's timed save is the safe point between iterations.
         self._install_dynesty_save_hook()
 
-        if not self._finished:
+        # A restored engine can already be complete (see _resolve_resume_engine).
+        ran_engine = not self._finished
+        if ran_engine:
             self._run_nested_engine(pool=pool, resume=resume)
 
         self._summary = self._build_summary()
@@ -1397,7 +1403,7 @@ class DynestySampler(CheckpointedSampler):
             self._logger.warning(
                 "%s run summary could not be logged -> %s", self.method, exc, exc_info=True
             )
-        return int(self._summary.get("ncall") or 0)
+        return int(self._summary.get("ncall") or 0) if ran_engine else 0
 
     def _run_nested_engine(self, *, pool: RedisEvaluationPool, resume: bool) -> None:
         run_kwargs = filter_kwargs_to_callable(
