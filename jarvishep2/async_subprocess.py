@@ -17,7 +17,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping
 from uuid import uuid4
 
-from jarvishep2.log_kv import format_two_column_log
+from jarvishep2.log_kv import (
+    format_command_header,
+    format_command_summary,
+    format_two_column_log,
+)
 
 
 def _utc_now_iso() -> str:
@@ -526,15 +530,7 @@ class AsyncSubprocessScheduler:
             and not bool(run_meta.get("suppress_command_header"))
         ):
             stage = str(run_meta.get("stage") or "").strip()
-            stage_label = {
-                "install": "installation",
-                "initialize": "initialize",
-                "execution": "execution",
-            }.get(stage)
-            command_title = f"{stage_label} command" if stage_label else "command"
-            command_logger.info(
-                f" Run {command_title} -> \n\t{cmd_display} \n in path -> \n\t{job.cwd or '.'} \n Screen output -> \n"
-            )
+            command_logger.info(format_command_header(cmd_display, job.cwd, stage=stage))
 
         env = None
         if isinstance(job.env, Mapping):
@@ -674,17 +670,15 @@ class AsyncSubprocessScheduler:
                 command_index = int(run_meta.get("command_index", 0))
             except (TypeError, ValueError):
                 command_index = 0
-            timeout_tag = " \t timeout -> 1" if bool(result.timed_out) else ""
             _emit_command_raw(
-                " Command Summary -> [{}#{:05}] \n"
-                "\t rc -> {} \t dur -> {:.3f}s \tout -> {}B \terr -> {}B{}".format(
+                format_command_summary(
                     stage,
                     command_index,
-                    int(result.returncode),
-                    float(result.duration_sec),
-                    int(result.stdout_bytes),
-                    int(result.stderr_bytes),
-                    timeout_tag,
+                    returncode=result.returncode,
+                    duration_sec=result.duration_sec,
+                    output_bytes=result.stdout_bytes,
+                    stderr_bytes=result.stderr_bytes,
+                    timed_out=result.timed_out,
                 )
             )
 

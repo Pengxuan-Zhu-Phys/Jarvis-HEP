@@ -173,9 +173,14 @@ class ProjectPackTests(unittest.TestCase):
     def test_runtime_directories_excluded_from_share_and_repro(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = create_project_scaffold("RuntimeData", cwd=tmp)
-            runtime = ["outputs/scan/.redis/dump.rdb", "outputs/scan/.jarvis2/state.json"]
-            paths = runtime + ["outputs/scan/DATABASE/samples.csv"]
-            for rel in paths:
+            runtime = [
+                "outputs/scan/.redis/dump.rdb",
+                "outputs/scan/.jarvis2/state.json",
+                "deps/build/Example/lib/libexample.a",
+                "deps/build/logs/library-Example.log",
+            ]
+            kept = ["outputs/scan/DATABASE/samples.csv", "deps/src/example.tar.gz"]
+            for rel in runtime + kept:
                 path = Path(root) / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("data")
@@ -185,14 +190,15 @@ class ProjectPackTests(unittest.TestCase):
                     manifest = create_project_pack_manifest(root, profile=mode, manifest_dir=tmp)
                     # Directory includes must enforce the runtime exclusions too.
                     payload = yaml.safe_load(Path(manifest.manifest_path).read_text())
-                    payload["include"] = ["bin/", "outputs/"]
+                    payload["include"] = ["bin/", "deps/", "outputs/"]
                     payload["exclude"] = []
                     Path(manifest.manifest_path).write_text(yaml.safe_dump(payload))
                     manual = create_project_package_from_manifest(manifest.manifest_path)
                     for report in (direct, manual):
                         with tarfile.open(report.archive_path) as archive:
                             names = set(archive.getnames())
-                        self.assertIn("RuntimeData/outputs/scan/DATABASE/samples.csv", names)
+                        for rel in kept:
+                            self.assertIn("RuntimeData/" + rel, names)
                         for rel in runtime:
                             self.assertEqual("RuntimeData/" + rel in names, mode == "full")
 

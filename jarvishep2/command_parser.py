@@ -14,6 +14,7 @@ from jarvishep2.base import decode_path, expand_j, infer_project_root, scan_outp
 from jarvishep2.sample import ensure_sample_materialized
 
 SAMPLE_TOKENS: tuple[str, ...] = ("@SampleID", "@Sdir", "@PackID")
+DEFAULT_LIBDEPS_PATH = "&J/deps/build"
 _LIBDEPS_PATTERN = re.compile(r"\$\{LibDeps:([^}]+)\}")
 _SCAN_PATTERN = re.compile(r"\$\{Scan:([^}]+)\}")
 _ROOT_PATH_PATTERN = re.compile(r"@\{ROOT path\}")
@@ -364,7 +365,7 @@ def _build_libdeps_context(
     if not isinstance(libdeps, Mapping):
         return {}, {}
     paths: dict[str, str] = {}
-    base = decode_path(str(libdeps.get("path", project_root)), project_root=project_root)
+    base = decode_path(str(libdeps.get("path") or DEFAULT_LIBDEPS_PATH), project_root=project_root)
     values: dict[str, str] = {"path": base}
     make_parallel = libdeps.get("make_parallel")
     if make_parallel is not None:
@@ -379,10 +380,8 @@ def _build_libdeps_context(
         if not name:
             continue
         install = module.get("installation")
-        candidate = None
-        if isinstance(install, Mapping):
-            candidate = install.get("path") or install.get("source")
-        candidate = candidate or module.get("path") or module.get("source")
+        candidate = install.get("path") if isinstance(install, Mapping) else None
+        candidate = candidate or module.get("path")
         if candidate:
             paths[name] = decode_path(str(candidate).replace("${LibDeps:path}", base),
                                       project_root=project_root, base_dir=base)

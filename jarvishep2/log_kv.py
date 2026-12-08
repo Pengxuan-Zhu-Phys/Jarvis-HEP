@@ -55,6 +55,39 @@ def format_duration(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
 
 
+def format_command_header(command: str, cwd: str | None, *, stage: str) -> str:
+    stage_label = {
+        "install": "installation",
+        "initialize": "initialize",
+        "execution": "execution",
+    }.get(stage)
+    title = f"{stage_label} command" if stage_label else "command"
+    return (
+        f" Run {title} -> \n\t{command} \n"
+        f" in path -> \n\t{cwd or '.'} \n Screen output -> \n"
+    )
+
+
+def format_command_summary(
+    stage: str,
+    command_index: int,
+    *,
+    returncode: int,
+    duration_sec: float,
+    output_bytes: int,
+    stderr_bytes: int | None = None,
+    timed_out: bool = False,
+) -> str:
+    if stderr_bytes is None:
+        output = f"combined output -> {output_bytes}B"
+    else:
+        output = f"out -> {output_bytes}B \terr -> {stderr_bytes}B"
+    timeout = " \t timeout -> 1" if timed_out else ""
+    return (
+        f" Command Summary -> [{stage}#{command_index:05d}] \n"
+        f"\t rc -> {returncode} \t dur -> {duration_sec:.3f}s \t{output}{timeout}"
+    )
+
 
 class PermilleProgress:
     """Emit V1-style ‰ progress lines.

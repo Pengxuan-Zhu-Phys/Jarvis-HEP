@@ -8,14 +8,18 @@ import json
 import os
 import shlex
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
 from jarvishep2.base import decode_path
-from jarvishep2.command_parser import CommandParser, ResolvedExecutable
+from jarvishep2.command_parser import DEFAULT_LIBDEPS_PATH, CommandParser, ResolvedExecutable
+from jarvishep2.log_kv import format_command_header, format_command_summary
+from jarvishep2.sample_logger import SampleLogger
 from jarvishep2.workflow import resolve_module_layers
 
 
@@ -226,20 +230,22 @@ class LibraryInstaller:
         config: Mapping[str, Any] | None,
         *,
         parser: CommandParser,
-        logs_dir: str,
+        logs_dir: str | None = None,
         logger: Any | None = None,
         skip_installation: bool = False,
     ) -> None:
         self.config = dict(config or {})
         self.parser = parser
-        self.logs_dir = os.path.abspath(str(logs_dir))
         self.logger = logger
         self.skip_installation = bool(skip_installation)
         libdeps = self.config.get("LibDeps")
         self.libdeps = dict(libdeps) if isinstance(libdeps, Mapping) else {}
-        raw_base = self.libdeps.get("path") or parser.project_root
+        raw_base = self.libdeps.get("path") or DEFAULT_LIBDEPS_PATH
         self.libdeps_path = decode_path(
             parser.resolve_static(str(raw_base)), project_root=parser.project_root
+        )
+        self.logs_dir = (
+            os.path.abspath(logs_dir) if logs_dir is not None else os.path.join(self.libdeps_path, "logs")
         )
         raw_modules = self.libdeps.get("Modules") or []
         self.modules = [
@@ -347,21 +353,35 @@ class LibraryInstaller:
         os.makedirs(os.path.dirname(spec.installation_path) or ".", exist_ok=True)
         self._log("LibDeps %s: building (log: %s)", spec.name, log_path)
         try:
-            with open(log_path, "w", encoding="utf-8") as log_handle:
-                for command in spec.commands:
+            command_logger = SampleLogger.open(log_path, module=f"Jarvis-HEP.LibDeps.{spec.name}")
+            # Let the child append raw output directly between formatted records.
+            with closing(command_logger), open(log_path, "ab") as output:
+                raw_log = command_logger.bind(raw=True)
+                for command_index, command in enumerate(spec.commands, start=1):
                     cmd = command["cmd"]
                     cwd = command["cwd"]
-                    log_handle.write(f"$ {cmd}\n[cwd] {cwd}\n")
-                    log_handle.flush()
+                    command_logger.info(format_command_header(cmd, cwd, stage="install"))
+                    output_start = os.fstat(output.fileno()).st_size
+                    started = time.monotonic()
                     result = subprocess.run(
                         cmd,
                         shell=True,
                         cwd=cwd,
-                        stdout=log_handle,
+                        stdout=output,
                         stderr=subprocess.STDOUT,
                         text=True,
                         check=False,
                     )
+                    duration = time.monotonic() - started
+                    output_bytes = os.fstat(output.fileno()).st_size - output_start
+                    summary = format_command_summary(
+                        "install",
+                        command_index,
+                        returncode=result.returncode,
+                        duration_sec=duration,
+                        output_bytes=output_bytes,
+                    )
+                    raw_log.info(f"\n{summary}")
                     if result.returncode != 0:
                         raise LibraryInstallError(
                             f"Library '{spec.name}' command failed (exit {result.returncode}); "

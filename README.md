@@ -178,6 +178,10 @@ A task card is the YAML file that describes one scan. Every Jarvis command
 - To test your calculators on a few points before a full scan, use
   `Jarvis check TASK.yaml`.
 
+`LibDeps` builds shared libraries before the scan starts. The default build
+directory is `deps/build/`, with one installation log per library under
+`deps/build/logs/`. Set `LibDeps.path` to use a different build directory.
+
 A minimal card looks like this:
 
 ```yaml

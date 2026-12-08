@@ -5,6 +5,14 @@ User guides and reference documentation are available in
 
 ## Unreleased
 
+### Changed
+
+- Build shared libraries under `deps/build/` by default. Each LibDeps
+  installation log under `deps/build/logs/` records the command, working
+  directory, output, exit code and elapsed time for each step. An explicit
+  `LibDeps.path` sets the build root.
+- Exclude `deps/build/` from share and repro project archives.
+
 ### Fixed
 
 - `Jarvis run --resume` for a Dynesty or MultiNest scan whose engine had

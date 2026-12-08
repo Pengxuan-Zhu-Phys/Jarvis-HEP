@@ -921,18 +921,9 @@ class _RuntimeSupervisor:
             root_path=str(root_path) if root_path else None,
             register_executables=False,
         )
-        logs_dir = str(
-            core.info.get("logs_dir")
-            or os.path.join(
-                str(core.info.get("task_root") or os.getcwd()),
-                "logs",
-                str(core.info.get("scan_name") or "scan"),
-            )
-        )
         result = LibraryInstaller(
             core.config,
             parser=library_parser,
-            logs_dir=logs_dir,
             logger=core._logger,
             skip_installation=core._skip_library_installation,
         ).prepare()

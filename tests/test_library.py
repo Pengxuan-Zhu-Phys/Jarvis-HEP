@@ -112,7 +112,7 @@ class LibraryInstallerTests(unittest.TestCase):
                         "commands": [
                             "mkdir -p ${path}",
                             "cd ${path}",
-                            "printf core > installed.txt",
+                            "printf core > installed.txt && printf 'building\\n' >&2",
                         ],
                     },
                 },
@@ -138,7 +138,15 @@ class LibraryInstallerTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(core_path, LIBRARY_INSTALL_STAMP_BASENAME)))
             self.assertTrue(os.path.isfile(os.path.join(addon_path, LIBRARY_INSTALL_STAMP_BASENAME)))
             self.assertTrue(os.path.isfile(os.path.join(root, "libraries", LIBRARY_INSTALL_CONTROL_BASENAME)))
-            self.assertTrue(os.path.isfile(os.path.join(root, "logs", "library-test", "library-Core.log")))
+            with open(first["Core"]["log_path"], encoding="utf-8") as handle:
+                build_log = handle.read()
+            self.assertIn("·•· Jarvis-HEP.LibDeps.Core", build_log)
+            self.assertIn("Run installation command", build_log)
+            self.assertIn(f"in path -> \n\t{core_path}", build_log)
+            self.assertIn("\nbuilding\n", build_log)
+            self.assertIn("Command Summary -> [install#00003]", build_log)
+            self.assertIn("rc -> 0", build_log)
+            self.assertIn("combined output -> 9B", build_log)
 
             second = self._installer(root, modules=modules).prepare()
             self.assertEqual({name: item["status"] for name, item in second.items()}, {
@@ -193,6 +201,11 @@ class LibraryInstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(LibraryInstallError, r"library-Broken\.log"):
                 installer.prepare()
             self.assertFalse(os.path.exists(os.path.join(path, LIBRARY_INSTALL_STAMP_BASENAME)))
+            log_path = os.path.join(root, "logs", "library-test", "library-Broken.log")
+            with open(log_path, encoding="utf-8") as handle:
+                build_log = handle.read()
+            self.assertIn("Command Summary -> [install#00001]", build_log)
+            self.assertIn("rc -> 1", build_log)
 
     def test_skip_installation_checks_the_declared_library_path(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -215,17 +228,17 @@ class LibraryInstallerTests(unittest.TestCase):
 
     def test_prebuild_parser_defers_registered_executable_until_library_exists(self) -> None:
         with tempfile.TemporaryDirectory() as root:
-            library_path = os.path.join(root, "libraries", "Tool")
+            build_path = os.path.join(root, "deps", "build")
+            library_path = os.path.join(build_path, "Tool")
             executable = os.path.join(library_path, "tool")
             config = {
                 "task_result_dir": root,
                 "LibDeps": {
-                    "path": os.path.join(root, "libraries"),
                     "Modules": [
                         {
                             "name": "Tool",
                             "installation": {
-                                "path": library_path,
+                                "source": "&J/deps/src/tool.tar.gz",
                                 "commands": [
                                     "mkdir -p ${path}",
                                     "printf '#!/bin/sh\\nexit 0\\n' > ${path}/tool",
@@ -247,11 +260,12 @@ class LibraryInstallerTests(unittest.TestCase):
             prebuild = CommandParser.from_config(
                 config, project_root=root, register_executables=False
             )
-            LibraryInstaller(
-                config,
-                parser=prebuild,
-                logs_dir=os.path.join(root, "logs", "library-test"),
-            ).prepare()
+            self.assertEqual(prebuild.resolve_static("${LibDeps:path}"), build_path)
+            result = LibraryInstaller(config, parser=prebuild).prepare()
+            log_path = os.path.join(build_path, "logs", "library-Tool.log")
+            self.assertEqual(result["Tool"]["log_path"], log_path)
+            self.assertTrue(os.path.isfile(log_path))
+            self.assertTrue(os.path.isfile(os.path.join(build_path, LIBRARY_INSTALL_CONTROL_BASENAME)))
             parser = CommandParser.from_config(config, project_root=root)
             self.assertEqual(parser.registered["tool"].path, executable)
 

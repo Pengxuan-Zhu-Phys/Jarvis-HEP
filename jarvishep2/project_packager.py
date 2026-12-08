@@ -227,10 +227,19 @@ def _pack_directory_exclusion(relpath: str, rules: ProjectPackRules) -> str | No
     return None
 
 
-def _common_exclude(parts: list[str], basename: str, profile: str) -> str | None:
-    for part in parts[:-1]:
+def _directory_exclusion(directories: list[str], profile: str) -> str | None:
+    if profile != "full" and directories[:2] == ["deps", "build"]:
+        return "exclude-dir:deps/build"
+    for part in directories:
         if part in ALWAYS_EXCLUDE_DIRS or (profile != "full" and part in RUNTIME_EXCLUDE_DIRS):
             return f"exclude-dir:{part}"
+    return None
+
+
+def _common_exclude(parts: list[str], basename: str, profile: str) -> str | None:
+    reason = _directory_exclusion(parts[:-1], profile)
+    if reason is not None:
+        return reason
     if basename in ALWAYS_EXCLUDE_BASENAMES:
         return f"exclude-name:{basename}"
     for suffix in ALWAYS_EXCLUDE_SUFFIXES:
@@ -310,9 +319,11 @@ def _collect_project_files(project_root: str, profile: str) -> tuple[list[str], 
         # Prune always-excluded directories early.
         kept_dirs = []
         for dname in dirs:
-            drel = "/".join(prefix_parts + [dname])
-            if dname in ALWAYS_EXCLUDE_DIRS or (profile != "full" and dname in RUNTIME_EXCLUDE_DIRS):
-                excluded.append((drel + "/", f"exclude-dir:{dname}"))
+            directory_parts = prefix_parts + [dname]
+            drel = "/".join(directory_parts)
+            reason = _directory_exclusion(directory_parts, profile)
+            if reason is not None:
+                excluded.append((drel + "/", reason))
                 continue
             pack_exclude = _pack_directory_exclusion(drel, rules)
             if pack_exclude is not None:
