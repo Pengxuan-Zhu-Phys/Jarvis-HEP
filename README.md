@@ -296,8 +296,11 @@ Jarvis plot path/to/plot.yaml      # Jarvis-PLOT is installed by default
 ```
 
 A finished scan writes `images/<scan>/plot.yaml` and, by default, renders it.
-The card contains a sample scatter plot, an available level-set overlay, and a
-nested-sampling runplot for Dynesty or MultiNest when its results are available.
+The card plots each pair of scan parameters, colored by `LogL` when available.
+A one-parameter scan plots the parameter against `LogL`. A level-set contour
+appears on its parameter plane, and Dynesty or MultiNest results add a runplot
+to the same card. The figures use JarvisPLOT's standard paper styles and output
+defaults. CSV paths are relative to the card, so the project can be moved as a unit.
 `Jarvis gen-plot-yaml` regenerates the same card without rendering it.
 
 Use `Jarvis COMMAND -h` for command-specific options. Screen logging defaults

@@ -20,6 +20,7 @@ from typing import Any
 
 from jarvishep2.calculator_modes import expand_calculator_modes, mode_info
 from jarvishep2.sample import ExecutionStep
+from jarvishep2.task_config import sampling_parameter_names
 from jarvishep2.versioning import get_runtime_version
 from jarvishep2.workflow import resolve_module_layers
 
@@ -410,19 +411,6 @@ def _bridge_chain(
 # ---------------------------------------------------------------------------
 
 
-def _sampling_parameter_names(config: Mapping[str, Any]) -> list[str]:
-    sampling = config.get("Sampling") if isinstance(config.get("Sampling"), Mapping) else {}
-    variables = sampling.get("Variables") if isinstance(sampling, Mapping) else None
-    names: list[str] = []
-    if isinstance(variables, list):
-        for item in variables:
-            if isinstance(item, Mapping) and item.get("name"):
-                names.append(str(item["name"]))
-            elif isinstance(item, str):
-                names.append(str(item))
-    return _unique_names(names)
-
-
 def _selection_spec(module: Mapping[str, Any]) -> dict[str, Any] | None:
     expression = module.get("selection")
     if expression is None or str(expression).strip() == "":
@@ -777,7 +765,7 @@ def build_flowchart_scene_from_config(
 
     # --- Parameters (layer 1) ---
     param_layer = 1
-    param_names = _sampling_parameter_names(config)
+    param_names = sampling_parameter_names(config)
     param_node = _add_node(
         nodes_by_id,
         layer_nodes,

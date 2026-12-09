@@ -405,6 +405,30 @@ def sampling_method(config: Mapping[str, Any]) -> str:
     return str(sampling.get("Method") or "").strip()
 
 
+def sampling_parameter_names(config: Mapping[str, Any]) -> list[str]:
+    """Declared input columns in scan order, excluding the CSV identifier."""
+    sampling = config.get("Sampling")
+    if not isinstance(sampling, Mapping):
+        return []
+    bounds = sampling.get("Bounds")
+    if str(sampling.get("Method", "")).strip().lower() == "csv" and isinstance(bounds, Mapping):
+        selected = bounds.get("variables")
+        if isinstance(selected, list):
+            uuid_column = str(bounds.get("uuid_column") or "uuid").strip().lower() or "uuid"
+            columns = (name.strip() for name in selected if isinstance(name, str))
+            return list(dict.fromkeys(name for name in columns if name and name.lower() != uuid_column))
+
+    names = []
+    variables = sampling.get("Variables")
+    if not isinstance(variables, list):
+        return names
+    for variable in variables:
+        name = variable.get("name") if isinstance(variable, Mapping) else variable
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return list(dict.fromkeys(names))
+
+
 def resolve_sampling_path(config: Mapping[str, Any], raw: str) -> str:
     project_root = str(config.get("project_root") or config.get("task_root") or os.getcwd())
     if raw.startswith("&J/") or raw.startswith("&J"):
@@ -518,4 +542,5 @@ __all__ = [
     "resolve_check_modules_csv",
     "resolve_sampling_path",
     "sampling_method",
+    "sampling_parameter_names",
 ]

@@ -476,18 +476,18 @@ class PlotSceneEmitTests(unittest.TestCase):
                    variable("coupling", "Log", min=1e-7, max=1e-4)]
             cases = [
                 ("unknown-priors", {"Variables": [{"name": "MChi"}, {"name": "Y"}]},
-                 {"xscale": "linear", "yscale": "linear"}),
+                 {}),
                 ("bounded-priors", {"Variables": bounded},
-                 {"xlim": [10.0, 100.0], "ylim": [1e-7, 1e-4], "xscale": "linear", "yscale": "log"}),
+                 {"xlim": [10.0, 100.0], "ylim": [1e-7, 1e-4], "yscale": "log"}),
                 ("unbounded-priors", {"Variables": [variable("MChi", "Normal", mean=50, stddev=10),
                                                      variable("Y", "Log-Normal", mean=-14, stddev=1)]},
-                 {"xscale": "linear", "yscale": "log"}),
+                 {"yscale": "log"}),
                 ("mapper-aliases", {"Variables": raw, "Mapper": [
                     {"name": "MChi", "expression": "mass"}, {"name": "Y", "expression": "coupling"}]},
-                 {"xlim": [10.0, 100.0], "ylim": [1e-7, 1e-4], "xscale": "linear", "yscale": "log"}),
+                 {"xlim": [10.0, 100.0], "ylim": [1e-7, 1e-4], "yscale": "log"}),
                 ("derived-axis", {"Variables": raw, "Mapper": [
                     {"name": "MChi", "expression": "mass ** 2"}, {"name": "Y", "expression": "coupling"}]},
-                 {"ylim": [1e-7, 1e-4], "xscale": "linear", "yscale": "log"}),
+                 {"ylim": [1e-7, 1e-4], "yscale": "log"}),
             ]
             for name, sampling, expected in cases:
                 with self.subTest(name=name):
@@ -526,11 +526,14 @@ class PlotSceneEmitTests(unittest.TestCase):
             with open(str(path), encoding="utf-8") as handle:
                 doc = yaml.safe_load(handle)
             self.assertEqual(
-                [item["name"] for item in doc["DataSet"]],
-                ["samples_0001", "samples"],
+                doc["DataSet"],
+                [{"name": "samples", "type": "csv", "path": [
+                    "../../outputs/sharded/DATABASE/samples.0001.csv",
+                    "../../outputs/sharded/DATABASE/samples.csv",
+                ]}],
             )
             scatter = next(layer for layer in doc["Figures"][0]["layers"] if layer["name"] == "scatter")
-            self.assertEqual(scatter["data"], [{"source": ["samples_0001", "samples"]}])
+            self.assertEqual(scatter["data"], [{"source": "samples"}])
             self.assertTrue(os.path.isfile(os.path.join(db_dir, "samples.0001.csv")))
             self.assertTrue(os.path.isfile(os.path.join(db_dir, "samples.csv")))
 
@@ -591,7 +594,7 @@ class PlotSceneEmitTests(unittest.TestCase):
             )
             with open(written["plot_yaml"], encoding="utf-8") as handle:
                 combined = yaml.safe_load(handle)
-            self.assertEqual(combined["DataSet"][0]["path"], dynesty_csv)
+            self.assertEqual(combined["DataSet"][0]["path"], os.path.relpath(dynesty_csv, os.path.dirname(written["plot_yaml"])))
             self.assertEqual(combined["Figures"][0]["style"], ["a4paper_2x1", "dynesty_runplot"])
 
     def test_jplot_multinest_runplot_hook(self) -> None:
@@ -640,8 +643,54 @@ class PlotSceneEmitTests(unittest.TestCase):
             )
             with open(written["plot_yaml"], encoding="utf-8") as handle:
                 combined = yaml.safe_load(handle)
-            self.assertEqual(combined["DataSet"][0]["path"], multinest_csv)
+            self.assertEqual(combined["DataSet"][0]["path"], os.path.relpath(multinest_csv, os.path.dirname(written["plot_yaml"])))
             self.assertEqual(combined["Figures"][0]["style"], ["a4paper_2x1", "dynesty_runplot"])
+
+    def test_projections_share_default_style_and_overlay_only_its_own_plane(self) -> None:
+        from pathlib import Path
+
+        from jarvishep2.plot_scene import emit_plot_scenes_from_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scan = Path(tmp) / "outputs" / "scan"
+            db = scan / "DATABASE"
+            db.mkdir(parents=True)
+            SimpleHDF5Writer(str(db / "samples.0001.hdf5")).add_record(
+                {"m0": 10, "m12": 20, "LogL": -2}
+            )
+            SimpleHDF5Writer(str(db / "samples.hdf5")).add_record(
+                {"m0": 12, "m12": 22, "mu": 30, "LogL": -1, "mh": 125}
+            )
+            (scan / "levelset.json").write_text(json.dumps({
+                "variable_names": ["mu", "m12"], "polylines_x": [[[30, 20], [35, 22]]],
+            }))
+            config = {"Sampling": {"Method": "CSV", "Bounds": {
+                "variables": ["point_id", "m0", "m12", "mu"], "uuid_column": "point_id",
+            }}}
+            path = Path(emit_plot_scenes_from_run(str(scan), config=config)["plot_yaml"])
+            card = yaml.safe_load(path.read_text())
+            self.assertEqual(list(path.parent.glob("*.yaml")), [path])
+            self.assertEqual(card["output"], {"dir": "."})
+            self.assertEqual(len(card["DataSet"]), 1)
+            for shard in card["DataSet"][0]["path"]:
+                self.assertFalse(os.path.isabs(shard))
+                self.assertTrue((path.parent / shard).is_file())
+
+            figures = card["Figures"]
+            self.assertEqual(len(figures), 3)
+            self.assertEqual(len({fig["name"] for fig in figures}), 3)
+            planes = []
+            for fig in figures:
+                self.assertEqual(fig["style"], ["a4paper_2x1", "rectcmap"])
+                layer = fig["layers"][0]
+                coords = layer["coordinates"]
+                pair = (coords["x"]["expr"], coords["y"]["expr"])
+                planes.append(pair)
+                self.assertEqual(coords["c"], {"expr": "LogL"})
+                self.assertEqual(layer["data"], [{"source": "samples"}])
+                self.assertTrue(all("style" not in item for item in fig["layers"]))
+                self.assertEqual(len(fig["layers"]), 2 if pair == ("mu", "m12") else 1)
+            self.assertEqual(planes, [("mu", "m12"), ("m0", "m12"), ("m0", "mu")])
 
     def test_single_card_contains_samples_and_matching_nested_diagnostics(self) -> None:
         from jarvishep2.plot_scene import emit_plot_scenes_from_run
@@ -664,7 +713,7 @@ class PlotSceneEmitTests(unittest.TestCase):
             with open(path, encoding="utf-8") as handle:
                 doc = yaml.safe_load(handle)
             self.assertEqual([f["name"] for f in doc["Figures"]], ["samples", "runplot"])
-            self.assertEqual(doc["DataSet"][-1]["path"], os.path.join(database, "multinest_result.csv"))
+            self.assertEqual(doc["DataSet"][-1]["path"], "../../outputs/scan/DATABASE/multinest_result.csv")
             self.assertEqual(os.listdir(os.path.dirname(path)), ["plot.yaml"])
             config["Sampling"]["Method"] = "Grid"
             emit_plot_scenes_from_run(scan, project_root=project, config=config)
@@ -691,7 +740,7 @@ class PlotSceneEmitTests(unittest.TestCase):
                              {"x": {"expr": "mass"}, "y": {"expr": "LogL"}})
             self.assertEqual(figure["style"], ["a4paper_2x1", "rect"])
             self.assertEqual(figure["frame"]["ax"], {"labels": {"x": "mass", "y": "LogL"},
-                             "xlim": [0.1, 10.0], "xscale": "log", "yscale": "linear"})
+                             "xlim": [0.1, 10.0], "xscale": "log"})
 
     def test_manual_and_automatic_generation_use_same_card(self) -> None:
         from jarvishep2.cli.client import dispatch_gen_plot_yaml
@@ -718,7 +767,7 @@ class PlotSceneEmitTests(unittest.TestCase):
                 expected = yaml.safe_load(handle)
             self.assertEqual(expected["Figures"][0]["frame"]["ax"], {
                 "labels": {"x": "x", "y": "y"}, "xlim": [0.0, 1.0], "ylim": [1e-3, 1.0],
-                "xscale": "linear", "yscale": "log",
+                "yscale": "log",
             })
             self.assertNotIn("frame", expected["Figures"][1])  # Native nested-diagnostic axes.
             fake_core = mock.Mock(config=config)

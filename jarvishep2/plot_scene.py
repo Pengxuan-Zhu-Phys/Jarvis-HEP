@@ -11,10 +11,14 @@ import csv
 import json
 import math
 import os
+import re
 from collections.abc import Mapping, Sequence
+from itertools import combinations
 from typing import Any
 
 import yaml
+
+from jarvishep2.task_config import sampling_parameter_names
 
 
 def _write_yaml(path: str, payload: Mapping[str, Any] | list[Any]) -> str:
@@ -23,7 +27,7 @@ def _write_yaml(path: str, payload: Mapping[str, Any] | list[Any]) -> str:
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(output, "w", encoding="utf-8") as handle:
-        yaml.safe_dump(payload, handle, sort_keys=False, allow_unicode=True)
+        yaml.safe_dump(payload, handle, sort_keys=False, allow_unicode=True, default_flow_style=None)
     return output
 
 
@@ -99,21 +103,6 @@ def _mapper_names_from_config(config: Mapping[str, Any] | None) -> list[str]:
     return names
 
 
-def _variable_names_from_config(config: Mapping[str, Any] | None) -> list[str]:
-    if not isinstance(config, Mapping):
-        return []
-    sampling = config.get("Sampling")
-    if not isinstance(sampling, Mapping):
-        return []
-    names: list[str] = []
-    for item in sampling.get("Variables") or []:
-        if isinstance(item, Mapping):
-            name = str(item.get("name") or "").strip()
-            if name:
-                names.append(name)
-    return names
-
-
 def _plot_axis_settings(config: Mapping[str, Any] | None, name: str) -> dict[str, Any]:
     """Use a sampling variable's declared support and natural display scale.
 
@@ -121,7 +110,7 @@ def _plot_axis_settings(config: Mapping[str, Any] | None, name: str) -> dict[str
     have a declared support, so retain automatic bounds rather than applying
     the input variable's limits to a different physical quantity.
     """
-    defaults: dict[str, Any] = {"scale": "linear"}
+    defaults: dict[str, Any] = {}
     sampling = config.get("Sampling") if isinstance(config, Mapping) else None
     if not isinstance(sampling, Mapping):
         return defaults
@@ -142,7 +131,8 @@ def _plot_axis_settings(config: Mapping[str, Any] | None, name: str) -> dict[str
         if not isinstance(distribution, Mapping):
             return defaults
         kind = distribution.get("type")
-        defaults["scale"] = "log" if kind in {"Log", "Log-Normal"} else "linear"
+        if kind in {"Log", "Log-Normal"}:
+            defaults["scale"] = "log"
         parameters = distribution.get("parameters")
         if kind not in {"Flat", "Log"} or not isinstance(parameters, Mapping):
             return defaults
@@ -188,6 +178,7 @@ def resolve_plot_axis_keys(
     color_key: str = "LogL",
     levelset: Mapping[str, Any] | None = None,
     records: Sequence[Mapping[str, Any]] | None = None,
+    columns: Sequence[str] | None = None,
     config: Mapping[str, Any] | None = None,
 ) -> tuple[str, str, str]:
     """Pick scatter / axis column names from levelset, task config, or archive.
@@ -202,9 +193,10 @@ def resolve_plot_axis_keys(
     preferred = (
         _variable_names_from_levelset(levelset)
         or _mapper_names_from_config(config)
-        or _variable_names_from_config(config)
+        or sampling_parameter_names(config or {})
     )
-    columns = _columns_from_records(records)
+    if columns is None:
+        columns = _columns_from_records(records)
     colset = set(columns)
 
     def _usable(name: str) -> bool:
@@ -327,7 +319,7 @@ def emit_levelset_overlay_scene(
             "target_expression": payload.get("target_expression"),
             "target_value": payload.get("target_value"),
             "variable_names": _variable_names_from_levelset(payload)
-            or _variable_names_from_config(config),
+            or sampling_parameter_names(config or {}),
         },
         "figure": {
             "xlabel": x_label,
@@ -360,26 +352,6 @@ def _read_hdf5_records(db_path: str, *, limit: int | None = None) -> list[dict[s
         if isinstance(row, Mapping):
             out.append(dict(row))
     return out
-
-
-def _read_database_shard_records(
-    database_dir: str, *, limit: int | None = None
-) -> list[dict[str, Any]]:
-    """Read a bounded, chronological sample from DATABASE HDF5 shards."""
-    try:
-        from jarvishep2.database import discover_samples_hdf5_shards
-    except Exception:
-        return []
-    records: list[dict[str, Any]] = []
-    remaining = None if limit is None else max(0, int(limit))
-    for path in discover_samples_hdf5_shards(database_dir):
-        if remaining is not None and remaining <= 0:
-            break
-        chunk = _read_hdf5_records(path, limit=remaining)
-        records.extend(chunk)
-        if remaining is not None:
-            remaining -= len(chunk)
-    return records
 
 
 def _csv_cell(value: Any) -> Any:
@@ -507,6 +479,48 @@ def export_samples_csv_from_hdf5(
     return _write_csv(output_csv, rows, fieldnames)
 
 
+def _projection_figure(
+    name: str,
+    x: str,
+    y: str,
+    *,
+    config: Mapping[str, Any] | None,
+    columns: set[str],
+    color_key: str,
+    polylines: Sequence[Sequence[Sequence[float]]],
+) -> dict[str, Any]:
+    axis = {"labels": {"x": x, "y": y}}
+    for direction, variable in (("x", x), ("y", y)):
+        for setting, value in _plot_axis_settings(config, variable).items():
+            axis[direction + setting] = value
+    frame = {"ax": axis}
+    layers = []
+    colored = False
+    if x in columns and y in columns:
+        coordinates = {"x": {"expr": x}, "y": {"expr": y}}
+        colored = color_key in columns and color_key not in (x, y)
+        if colored:
+            coordinates["c"] = {"expr": color_key}
+            frame["axc"] = {"label": {"ylabel": color_key}}
+        layers.append({
+            "name": "scatter", "data": [{"source": "samples"}],
+            "axes": "ax", "method": "scatter", "coordinates": coordinates,
+        })
+
+    for index, poly in enumerate(polylines):
+        layers.append({
+            "name": f"levelset_{index}", "axes": "ax", "method": "plot",
+            "coordinates": {"x": [pt[0] for pt in poly], "y": [pt[1] for pt in poly]},
+        })
+
+    return {
+        "name": name,
+        "style": ["a4paper_2x1", "rectcmap" if colored else "rect"],
+        "frame": frame,
+        "layers": layers,
+    }
+
+
 def emit_jplot_scan_levelset_yaml(
     task_result_dir: str,
     *,
@@ -534,6 +548,7 @@ def emit_jplot_scan_levelset_yaml(
         infer_project_root_from_task_result_dir,
         project_images_dir,
     )
+    from jarvishep2.database import ensure_samples_csv_shards
 
     root = os.path.abspath(str(task_result_dir))
     proj = os.path.abspath(
@@ -543,32 +558,28 @@ def emit_jplot_scan_levelset_yaml(
         images_dir or project_images_dir(project_root=proj, scan_name=scan_name)
     )
     os.makedirs(out_dir, exist_ok=True)
+    yaml_path = os.path.join(out_dir, yaml_basename or "plot.yaml")
+    card_dir = os.path.dirname(yaml_path)
 
     database_dir = os.path.join(root, "DATABASE")
     levelset_path = os.path.join(root, "levelset.json")
     payload = _load_levelset(levelset_path)
-    # Axis discovery needs only a small representative sample; loading an
-    # unbounded historical archive here would negate HDF5 sharding.
-    records = _read_database_shard_records(database_dir, limit=64)
-    x_key, y_key, color_key = resolve_plot_axis_keys(
-        x_key=x_key,
-        y_key=y_key,
-        color_key=color_key,
-        levelset=payload,
-        records=records,
-        config=config,
-    )
-
-    # Full Worker evaluation archive (every logL call), not nested dead points.
-    # Nested clean CSV is DATABASE/dynesty_result.csv (written by DynestySampler).
-    # Caller must wait for Archiver catch-up before this snapshot.
-    from jarvishep2.database import ensure_samples_csv_shards
-
+    variables = _mapper_names_from_config(config) or sampling_parameter_names(config or {})
+    plane = _variable_names_from_levelset(payload)
+    preferred_axes = (plane or variables or [x_key, y_key])[:2]
     csv_paths = ensure_samples_csv_shards(
-        database_dir,
-        preferred_columns=[x_key, y_key, color_key, "uuid"],
+        database_dir, preferred_columns=[*preferred_axes, color_key, "uuid"],
     )
-
+    # A scan column may first appear in a later shard.
+    headers = []
+    for path in csv_paths:
+        with open(path, newline="", encoding="utf-8") as handle:
+            headers.extend(next(csv.reader(handle), []))
+    x_key, y_key, color_key = resolve_plot_axis_keys(
+        x_key=x_key, y_key=y_key, color_key=color_key, levelset=payload,
+        columns=headers, config=config,
+    )
+    columns = set(headers)
     polylines = _polylines_physical(payload) if payload else []
 
     sampling = config.get("Sampling", {}) if isinstance(config, Mapping) else {}
@@ -587,87 +598,40 @@ def emit_jplot_scan_levelset_yaml(
         return None
 
     datasets: list[dict[str, Any]] = []
-    layers: list[dict[str, Any]] = []
-
-    columns = set(_columns_from_records(records))
-    variables = _mapper_names_from_config(config) or _variable_names_from_config(config)
-    if (csv_paths and x_key in columns and color_key in columns and not polylines
-            and (y_key not in columns or len(variables) == 1)):
-        y_key = color_key
     if csv_paths:
-        # Absolute paths let jplot run from images/<scan>/; a list of sources
-        # is concatenated lazily by Jarvis-PLOT without reconstructing one CSV.
-        source_names: list[str] = []
-        for index, csv_path in enumerate(csv_paths):
-            base = os.path.splitext(os.path.basename(csv_path))[0]
-            name = "samples" if len(csv_paths) == 1 else base.replace(".", "_")
-            if name in source_names:
-                name = f"samples_{index + 1:04d}"
-            source_names.append(name)
-            datasets.append(
-                {
-                    "name": name,
-                    "path": os.path.abspath(csv_path),
-                    "type": "csv",
-                }
-            )
-        if x_key in columns and y_key in columns:
-            coordinates = {"x": {"expr": x_key}, "y": {"expr": y_key}}
-            colored = color_key in columns and color_key != y_key
-            if colored:
-                coordinates["c"] = {"expr": color_key}
-            scatter = {
-                "name": "scatter",
-                "data": [{"source": source_names[0] if len(source_names) == 1 else source_names}],
-                "axes": "ax",
-                "method": "scatter",
-                "coordinates": coordinates,
-                "style": {"marker": ".", "s": 6},
-            }
-            if colored:
-                scatter["colorbar"] = "axc"
-            layers.append(scatter)
+        paths = [os.path.relpath(path, card_dir) for path in csv_paths]
+        datasets.append({"name": "samples", "path": paths[0] if len(paths) == 1 else paths, "type": "csv"})
 
-    for index, poly in enumerate(polylines):
-        xs = [pt[0] for pt in poly]
-        ys = [pt[1] for pt in poly]
-        layers.append(
-            {
-                "name": f"levelset_{index}",
-                "axes": "ax",
-                "method": "plot",
-                "coordinates": {
-                    "x": xs,
-                    "y": ys,
-                },
-                "style": {
-                    "linewidth": 1.2,
-                    "linestyle": "-",
-                    "color": "black",
-                    "zorder": 3,
-                },
-            }
-        )
+    axes = list(dict.fromkeys(name for name in variables if name in columns))
+    pairs = list(combinations(axes, 2))
+    if len(axes) == 1 and color_key in columns:
+        pairs = [(axes[0], color_key)]
+    elif not pairs and x_key in columns:
+        if y_key not in columns and color_key in columns:
+            y_key = color_key
+        if y_key in columns:
+            pairs = [(x_key, y_key)]
 
-    figures: list[dict[str, Any]] = []
-    if layers:
-        colored = any(layer.get("colorbar") for layer in layers)
-        frame: dict[str, Any] = {"ax": {"labels": {"x": x_key, "y": y_key}}}
-        for direction, name in (("x", x_key), ("y", y_key)):
-            frame["ax"].update({
-                f"{direction}{setting}": value
-                for setting, value in _plot_axis_settings(config, name).items()
-            })
-        if colored:
-            frame["axc"] = {"label": {"ylabel": color_key}}
-        figures.append({
-            "name": "samples",
-            "style": ["a4paper_2x1", "rectcmap" if colored else "rect"],
-            "frame": frame,
-            "layers": layers,
-        })
+    # A level-set polyline is defined in one ordered parameter plane only.
+    overlay_pair = tuple(plane[:2]) if len(plane) >= 2 else (x_key, y_key)
+    if polylines:
+        other_pairs = [pair for pair in pairs if pair not in (overlay_pair, overlay_pair[::-1])]
+        pairs = [overlay_pair, *other_pairs]
+
+    figures = []
+    names = set()
+    for index, (x, y) in enumerate(pairs):
+        # Keep the existing samples figure and name additional projections by their axes.
+        name = "samples" if index == 0 else re.sub(r"[^\w-]", "_", f"scatter_{x}__{y}")
+        if name in names:
+            name = f"projection_{index + 1}"
+        names.add(name)
+        figures.append(_projection_figure(
+            name, x, y, config=config, columns=columns, color_key=color_key,
+            polylines=polylines if (x, y) == overlay_pair else (),
+        ))
     if nested_path:
-        datasets.append({"name": "dynesty", "path": os.path.abspath(nested_path), "type": "csv"})
+        datasets.append({"name": "dynesty", "path": os.path.relpath(nested_path, card_dir), "type": "csv"})
         figures.append({"name": "runplot", "style": ["a4paper_2x1", "dynesty_runplot"]})
     if not figures:
         return None
@@ -677,7 +641,6 @@ def emit_jplot_scan_levelset_yaml(
         "Figures": figures,
         "output": {"dir": "."},
     }
-    yaml_path = os.path.join(out_dir, yaml_basename or "plot.yaml")
     return _write_yaml(yaml_path, jplot_doc)
 
 
@@ -786,7 +749,7 @@ def emit_plot_scenes_from_run(
     - ``<scan>/DATABASE/`` — sample CSV shards and nested results, when present
 
     When ``auto_render`` is true and JarvisPLOT is installed, also render the
-    jplot YAML to PNG via the stock plot bridge.
+    figures through the stock plot bridge using JarvisPLOT's output defaults.
 
     Axis keys are resolved from levelset ``variable_names``, task ``config``
     ``Sampling.Variables``, or archive columns (not hard-coded ``x``/``y``).
