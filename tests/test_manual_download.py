@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 from urllib.error import HTTPError, URLError
 from unittest.mock import Mock
 
@@ -251,7 +252,14 @@ def test_root_parser_dispatch_and_agent_catalog(tmp_path, http, capsys):
 def test_publish_failure_preserves_original(tmp_path, http, monkeypatch):
     target = tmp_path / "manual.pdf"
     target.write_bytes(b"original")
-    monkeypatch.setattr(download.os, "replace", Mock(side_effect=PermissionError("read-only destination")))
+    real_replace = download.os.replace
+
+    def replace(source, destination):
+        if os.path.realpath(destination) != os.path.realpath(target):
+            return real_replace(source, destination)
+        raise PermissionError("read-only destination")
+
+    monkeypatch.setattr(download.os, "replace", replace)
     with pytest.raises(download.ManualDownloadError, match="read-only destination"):
         download.download_manual(output=target, force=True)
     assert target.read_bytes() == b"original"

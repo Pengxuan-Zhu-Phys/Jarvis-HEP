@@ -1,5 +1,6 @@
 """StateSaver file durability and preservation of the previous recovery point."""
 
+import fcntl
 import os
 import pickle
 import stat
@@ -15,12 +16,42 @@ def test_checkpoint_fsync_precedes_atomic_replace_and_syncs_directory(
     path = tmp_path / "state.pkl"
     events = []
     real_fsync, real_replace = os.fsync, os.replace
+    root = os.path.realpath(tmp_path)
+
+    def under_test(target) -> bool:
+        resolved = os.path.realpath(target)
+        return resolved == root or resolved.startswith(root + os.sep)
+
+    def fd_path(fd: int) -> str | None:
+        # The patch is the process os module and stays active until fixture teardown.
+        for candidate in (f"/proc/self/fd/{fd}", f"/dev/fd/{fd}"):
+            try:
+                return os.readlink(candidate)
+            except OSError:
+                continue
+        getter = getattr(fcntl, "F_GETPATH", None)
+        if getter is None:
+            return None
+        try:
+            raw = fcntl.fcntl(fd, getter, b"\0" * 1024)
+        except (OSError, ValueError):
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.split(b"\0", 1)[0].decode()
+        return str(raw).split("\0", 1)[0] or None
 
     def fsync(fd):
+        linked = fd_path(fd)
+        if linked is not None and not under_test(linked):
+            real_fsync(fd)
+            return
         events.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
         real_fsync(fd)
 
     def replace(source, destination):
+        if not under_test(destination):
+            real_replace(source, destination)
+            return
         assert events == ["file"]
         assert not path.exists()
         events.append("replace")
