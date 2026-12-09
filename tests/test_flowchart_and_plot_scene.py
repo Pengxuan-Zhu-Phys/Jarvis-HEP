@@ -25,6 +25,25 @@ from jarvishep2.database import SimpleHDF5Writer
 
 
 class FlowchartExportTests(unittest.TestCase):
+    def test_csv_parameters_connect_only_selected_data_columns(self) -> None:
+        config = {
+            "Sampling": {
+                "Method": "CSV",
+                "Bounds": {
+                    "path": "unopened.csv",
+                    "uuid_column": "point_id",
+                    "variables": ["m0", "POINT_ID", "m12"],
+                },
+            }
+        }
+        scene = build_flowchart_scene_from_config(config)
+        connections = [
+            (edge["source"]["port"], edge["target"]["node"])
+            for edge in scene["edges"]
+            if edge["source"]["node"] == "Parameters" and edge["role"] == "parameterflow"
+        ]
+        self.assertEqual(connections, [("m0", "var::m0"), ("m12", "var::m12")])
+
     def test_build_scene_from_config_has_layers_and_modules(self) -> None:
         config = {
             "project_name": "demo",

@@ -135,6 +135,37 @@ def test_selection_rejections_consume_budget_without_worker_tasks(config):
     assert s.summary()["worker_evaluations"] == s.summary()["retained_draws"] == 0
 
 
+def test_external_proposal_model_uses_scan_card(config):
+    source = Path(config["task_root"]) / "ProposalProbe.py"
+    source.write_text(
+        'PLUGIN = {"api_version":1, "method":"ProposalProbe", "version":"1", '
+        '"profile":"generational", "proposal_model":True}\n'
+        'def init_state(setup): return {}\n'
+        'def ask(state, context, rng): return None\n'
+        'def tell(state, context, results): return state\n'
+    )
+    SamplerRegistry().load(source)
+    config["Sampling"].update(
+        Method="ProposalProbe",
+        Bounds={"seed": 7, "max_evaluations": 20},
+        Variables=[{"name": "x", "distribution": {"type": "Log", "parameters": {"min": 2, "max": 8}}}],
+        Mapper=[{"name": "mass", "expression": "3*x"}],
+        selection="mass > 10",
+        LogLikelihood=[
+            {"name": "measurement", "expression": "LogGauss(z, mass, 2)"},
+            {"name": "LogL", "expression": "measurement - x"},
+        ],
+    )
+    model = preflight_plugin(config).session.setup.model
+    physical = model.to_physical([0.5])
+    assert physical == pytest.approx({"x": 4, "mass": 12})
+    assert not model.selected(model.to_physical([0.0]))
+    assert model.selected(physical)
+    assert model.score(physical, {"z": 14}) == pytest.approx(-4.5)
+    with pytest.raises(KeyError, match="z"):
+        model.score(physical, {})
+
+
 @pytest.mark.parametrize("field,value", [("LogL", -math.inf), ("LogL", 0.0)])
 def test_valid_terminal_including_negative_infinity(field, value):
     sample = SimpleNamespace(

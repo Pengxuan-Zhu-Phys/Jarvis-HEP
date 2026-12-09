@@ -302,15 +302,21 @@ def preflight_plugin(
             raise PluginLoadError("registered source SHA-256 mismatch", method=method, source=str(origin))
     plugin = load_plugin_source(payload, origin=origin)
     session_class = IndependentSession if plugin.metadata.profile == "independent" else GenerationalSession
+    services = {}
     if plugin.metadata.profile == "generational":
         sampling = _sampling(cfg)
         if not sampling.get("LogLikelihood"):
             raise PluginLoadError("generational samplers require Sampling.LogLikelihood", method=method)
         if (sampling.get("FeedbackReturn") or {}).get("include_logl") is False:
             raise PluginLoadError("generational samplers require FeedbackReturn.include_logl: true", method=method)
+        if getattr(plugin.metadata, "proposal_model", False):
+            from jarvishep2.sampling.proposal_model import CardProposalModel
+
+            services["model"] = CardProposalModel(cfg)
     session = session_class.from_bounds(
         plugin, _sampling(cfg).get("Bounds") or {}, variable_names=_variable_names(cfg),
         log=SamplerLog(method, JarvisLogBackend(method)),
+        **services,
     )
     identity, fields = plugin_identity(
         cfg, metadata=plugin.metadata, seed=session.seed, point_number=session.point_number,

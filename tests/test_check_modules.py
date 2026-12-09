@@ -174,6 +174,41 @@ class CheckModulesBuildSamplesTests(unittest.TestCase):
                 mock.ANY,
             )
 
+    def test_csv_replay_smoke_adopts_physical_values(self) -> None:
+        from jarvishep2.sampling.csv_sampler import CSVSampler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, point in ("scan.csv", "scan,800,900,scan,1"), (
+                "check.csv", "reference,1500,1200,nominal,2"
+            ):
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as handle:
+                    handle.write(f"label,m0,m12,tag,ignored\n{point}\n")
+            core = Jarvis2Core(
+                {
+                    "project_root": tmp,
+                    "task_root": tmp,
+                    "task_yaml": os.path.join(tmp, "task.yaml"),
+                    "Sampling": {
+                        "Method": "CSV",
+                        "Bounds": {
+                            "path": "scan.csv",
+                            "uuid_column": "label",
+                            "variables": ["m0", "m12", "tag"],
+                        },
+                    },
+                    "EnvReqs": {"V2": {"check_modules": {"data": "check.csv"}}},
+                }
+            )
+            sampler = CSVSampler()
+            sampler.set_config(core.config)
+            core.sampler = sampler
+            core._logger = mock.Mock()
+
+            sample, = core._build_check_module_samples()
+            self.assertEqual(sample.uuid, "reference")
+            self.assertEqual(sample.opera_params, {"m0": 1500, "m12": 1200, "tag": "nominal"})
+            self.assertEqual(len(sample.u_coords), 0)
+
     def test_sampler_fallback_when_csv_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             core = Jarvis2Core(

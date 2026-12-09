@@ -69,9 +69,6 @@ EnvReqs:
       - name: sympy
         required: true
         version: ">=1.12"
-      - name: torch
-        required: true
-        version: ">=2.0.0"
       - name: tqdm
         required: true
         version: ">=4.0.0"

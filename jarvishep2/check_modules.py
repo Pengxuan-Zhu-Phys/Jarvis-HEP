@@ -10,6 +10,7 @@ from typing import Any
 
 from jarvishep2.database import SimpleHDF5Writer
 from jarvishep2.sample import Sample
+from jarvishep2.sampling.csv_sampler import CSVSampler
 from jarvishep2.Sampling.variables import load_variables
 
 
@@ -159,6 +160,30 @@ def build_check_module_u_coords(
     return [float(row[name]) for name in columns]
 
 
+def _build_csv_replay_check_samples(
+    sampler: CSVSampler,
+    rows: Sequence[Mapping[str, Any]],
+    csv_fieldnames: Sequence[str] | None,
+) -> list[Sample]:
+    fieldnames = csv_fieldnames or (list(rows[0]) if rows else [])
+    fields = [name.strip() for name in fieldnames if name.strip()]
+    uuid_column = sampler._resolve_uuid_column(fields)
+    columns = [name for name in (sampler._selected_variables or fields) if name != uuid_column]
+
+    samples: list[Sample] = []
+    for row in rows:
+        cells = {name.strip(): value for name, value in row.items() if name is not None}
+        sample = sampler._build_sample()
+        # CSV replay workers have no unit-cube mapper and read physical inputs here.
+        sample.opera_params = {name: sampler._coerce_cell(cells[name]) for name in columns}
+        if uuid_column is not None:
+            source_uuid = str(cells.get(uuid_column) or "").strip()
+            if source_uuid:
+                sample.uuid = source_uuid
+        samples.append(sample)
+    return samples
+
+
 def build_check_module_samples(
     *,
     sampler: Any,
@@ -167,6 +192,9 @@ def build_check_module_samples(
     csv_fieldnames: Sequence[str] | None = None,
 ) -> list[Sample]:
     import numpy as np
+
+    if isinstance(sampler, CSVSampler):
+        return _build_csv_replay_check_samples(sampler, rows, csv_fieldnames)
 
     columns = coordinate_columns_for_check_modules(config, csv_fieldnames)
     samples: list[Sample] = []

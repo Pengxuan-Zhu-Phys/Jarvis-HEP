@@ -15,13 +15,33 @@ User guides and reference documentation are available in
   directory, output, exit code and elapsed time for each step. An explicit
   `LibDeps.path` sets the build root.
 - Exclude `deps/build/` from share and repro project archives.
+- PyTorch is optional. Install it separately to use the DNN example from
+  Jarvis-HEP-Sampler 1.2.2. Generational plugins can request the active scan
+  card's parameter mapping, selection and likelihood when scoring proposals.
 
 ### Fixed
 
+- Pass physical coordinates from fixed `Jarvis check` CSV files to CSV
+  samplers. The checks use the card's configured parameter and UUID columns.
 - `Jarvis run --resume` for a Dynesty or MultiNest scan whose engine had
   already finished before the interrupt now ends with exit 0. It does not run
   the engine again and submits no tasks. Before, it ended as failed with exit 1
   and no error.
+
+### Compatibility and upgrade notes
+
+- Starting with 2.1.4, existing task-card keys, commands and options retain
+  their meaning. A replacement spelling keeps the old spelling as an alias.
+- The CMSSM example uses Jarvis-HEP-Portal 1.5.4 for SLHA block writing and
+  MSSM spectrum conversion. Use JarvisPLOT 2.1.17 for its paper figure styles.
+- The 1.6.x releases included a Python port of
+  Diver that was only an internal architecture test. It was not a supported
+  sampler, and listing it in that README was a mistake. Jarvis-HEP 2.x does
+  not include it. Upstream is
+  [diveropt/Diver](https://github.com/diveropt/Diver)
+  (copyright Elinore Roebber, Pat Scott and Diver Optimisation Solutions).
+  Cite Martinez, McKay, Farmer, Scott, Roebber, Putze and Conrad, Eur. Phys. J. C
+  77 (2017) 761, arXiv:1705.07959, for results that use Diver.
 
 ## 2.1.3 — 2026-11-14
 

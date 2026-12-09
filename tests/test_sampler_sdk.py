@@ -44,7 +44,9 @@ def test_user_registry_reports_an_unsupported_sdk(monkeypatch: pytest.MonkeyPatc
 
 
 def test_default_environments_require_sampler_minimum() -> None:
-    root = Path(__file__).resolve().parents[1] / "jarvishep2"
+    repo = Path(__file__).resolve().parents[1]
+    assert "torch" not in (repo / "pyproject.toml").read_text(encoding="utf-8")
+    root = repo / "jarvishep2"
     paths = (
         root / "card" / "environment_default.yaml",
         root / "project_template" / "deps" / "environment_default.yaml",
@@ -58,6 +60,7 @@ def test_default_environments_require_sampler_minimum() -> None:
         packaging = next(item for item in dependencies if item["name"] == "packaging")
         assert packaging["required"] is True
         assert packaging["version"] == ">=23.0"
+        assert all(item["name"] != "torch" for item in dependencies)
 
 
 def test_published_sdk_without_new_host_contract_gets_actionable_error(monkeypatch):

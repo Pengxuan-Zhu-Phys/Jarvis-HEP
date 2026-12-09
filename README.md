@@ -517,6 +517,21 @@ If you use Jarvis-HEP in your research, please cite:
 Please also cite the sampling algorithms you use. `Jarvis --refs` prints the
 references for Jarvis-HEP and for each built-in sampler.
 
+## Development history
+
+Jarvis-HEP has been developed since 2019. The first versions were not public
+and were written by the authors without AI assistance. After ChatGPT was
+released at the end of 2022, the developers began to use generative AI tools,
+and that use widened over time. The tools include ChatGPT and Codex (OpenAI),
+Claude Code (Anthropic) and Grok Build (xAI). They have assisted with writing,
+porting and refactoring code, tests, bug fixes, review, packaging and commit
+messages, and with design documents and user documentation.
+
+The authors direct the work and are responsible for the code. Early AI
+suggestions were reviewed, copied in by hand and tested manually. Checks now
+also include automated tests and acceptance runs managed with
+[Jarvis-Forge](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Forge).
+
 ## Development
 
 Developer documentation, including the change rules, architecture and
