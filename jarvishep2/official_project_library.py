@@ -6,13 +6,16 @@ True source of the catalog is a **GitHub JSON** in Jarvis-Examples (no PyPI pack
     https://raw.githubusercontent.com/Pengxuan-Zhu-Phys/Jarvis-Examples/main/catalog/official_project_library.json
 
 Override with ``JARVIS_OFFICIAL_LIBRARY_INDEX_URL`` (https or file://). Offline fallback:
-packaged snapshot under ``jarvishep2/card/``, then ``~/.jarvis/cache/official_catalog.json``.
+last valid cache for the selected URL, then the packaged snapshot for the official index.
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
+from hashlib import sha256
 from importlib import resources as importlib_resources
+from pathlib import Path
 import json
 import os
 import shutil
@@ -43,10 +46,7 @@ OFFICIAL_LIBRARY_INDEX_ENV = "JARVIS_OFFICIAL_LIBRARY_INDEX_URL"
 OFFICIAL_LIBRARY_TIMEOUT_ENV = "JARVIS_OFFICIAL_LIBRARY_TIMEOUT_SEC"
 DEFAULT_TIMEOUT_SEC = 20.0
 OFFICIAL_LIBRARY_CARD_PATH = ("card", "official_project_library.json")
-# Last successful remote pull (offline soft cache).
-USER_CATALOG_CACHE_PATH = os.path.join(
-    os.path.expanduser("~"), ".jarvis", "cache", "official_catalog.json"
-)
+CATALOG_CACHE_DIR = Path.home() / ".jarvis" / "cache" / "project-catalogs"
 SUPPORTED_SCHEMA_MAJOR = 1
 _DOWNLOAD_CHUNK_SIZE = 64 * 1024
 _FETCH_ACCENT = "#c8c8ff"
@@ -57,6 +57,10 @@ class OfficialLibraryError(RuntimeError):
 
 
 class OfficialCatalogError(OfficialLibraryError):
+    pass
+
+
+class _UnsupportedCatalogVersion(OfficialCatalogError):
     pass
 
 
@@ -110,31 +114,34 @@ def _read_packaged_catalog() -> dict:
     return payload
 
 
-def _read_user_cache_catalog() -> dict | None:
-    path = USER_CATALOG_CACHE_PATH
-    if not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if isinstance(payload, dict):
-            return payload
-    except Exception:
-        return None
-    return None
+def _catalog_cache_path(index_url: str) -> Path:
+    digest = sha256(index_url.encode("utf-8")).hexdigest()
+    return CATALOG_CACHE_DIR / f"{digest}.json"
 
 
-def _write_user_cache_catalog(payload: dict) -> None:
+def _read_user_cache_catalog(path: Path) -> dict | None:
     try:
-        parent = os.path.dirname(USER_CATALOG_CACHE_PATH)
-        os.makedirs(parent, exist_ok=True)
-        tmp = USER_CATALOG_CACHE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, ensure_ascii=False)
+        return _normalize_catalog(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, OfficialCatalogError):
+        return None
+
+
+def _write_user_cache_catalog(path: Path, payload: dict) -> None:
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, encoding="utf-8", delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            json.dump(payload, handle, indent=2)
             handle.write("\n")
-        os.replace(tmp, USER_CATALOG_CACHE_PATH)
-    except Exception:
-        pass
+        tmp.replace(path)
+    except OSError:
+        # Lack of a writable cache must not prevent using a valid online catalog.
+        if tmp is not None:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
 
 def _effective_index_url(index_url: str | None) -> str:
@@ -262,7 +269,7 @@ def _normalize_catalog(payload: object) -> dict:
                 f"Invalid catalog schema_version: {schema_version!r}"
             ) from exc
         if major > SUPPORTED_SCHEMA_MAJOR:
-            raise OfficialCatalogError(
+            raise _UnsupportedCatalogVersion(
                 f"Official library catalog schema_version {schema_version} is newer "
                 "than this Jarvis supports; please upgrade Jarvis-HEP."
             )
@@ -277,7 +284,7 @@ def _normalize_catalog(payload: object) -> dict:
     for item in projects:
         project = _normalize_project_entry(item)
         if project is None:
-            continue
+            raise OfficialCatalogError("Each catalog project must be an object with a name.")
         normalized.append(project)
 
     normalized.sort(key=lambda entry: entry["name"].lower())
@@ -289,18 +296,11 @@ def _normalize_catalog(payload: object) -> dict:
     }
 
 
-def _load_catalog_payload(index_url: str | None, timeout_sec: float) -> dict:
-    effective_url = _effective_index_url(index_url)
-    try:
-        payload = _read_catalog_from_url(effective_url, timeout_sec=timeout_sec)
-        if isinstance(payload, dict):
-            _write_user_cache_catalog(payload)
-        return payload
-    except OfficialCatalogError:
-        cached = _read_user_cache_catalog()
-        if cached is not None:
-            return cached
-        return _read_packaged_catalog()
+def _fetch_catalog(index_url: str, timeout_sec: float, *, cache_bust: bool) -> dict:
+    payload = _read_catalog_from_url(index_url, timeout_sec, cache_bust=cache_bust)
+    catalog = _normalize_catalog(payload)
+    _write_user_cache_catalog(_catalog_cache_path(index_url), payload)
+    return catalog
 
 
 def load_official_project_catalog(
@@ -308,9 +308,18 @@ def load_official_project_catalog(
     *,
     timeout_sec: float | None = None,
 ) -> dict:
-    timeout = _coerce_timeout(timeout_sec)
-    payload = _load_catalog_payload(index_url=index_url, timeout_sec=timeout)
-    return _normalize_catalog(payload)
+    url = _effective_index_url(index_url)
+    try:
+        return _fetch_catalog(url, _coerce_timeout(timeout_sec), cache_bust=False)
+    except _UnsupportedCatalogVersion:
+        raise  # Keep the explicit upgrade diagnostic for newer catalogs.
+    except OfficialCatalogError:
+        cached = _read_user_cache_catalog(_catalog_cache_path(url))
+        if cached is not None:
+            return cached
+        if url != DEFAULT_OFFICIAL_LIBRARY_INDEX_URL:
+            raise
+        return _normalize_catalog(_read_packaged_catalog())
 
 
 def refresh_official_project_catalog(
@@ -318,22 +327,10 @@ def refresh_official_project_catalog(
     *,
     timeout_sec: float | None = None,
 ) -> dict:
-    """Force-fetch the live catalog, persist the user cache, and return it.
-
-    Unlike :func:`load_official_project_catalog`, this does not fall back to the
-    user cache or the packaged snapshot. Cache-busts HTTP(S) index URLs so a
-    stale CDN copy is less likely to hide a newly published archive.
-    """
-    timeout = _coerce_timeout(timeout_sec)
-    effective_url = _effective_index_url(index_url)
-    payload = _read_catalog_from_url(
-        effective_url,
-        timeout_sec=timeout,
-        cache_bust=True,
+    """Refresh the selected index without falling back to cached metadata."""
+    return _fetch_catalog(
+        _effective_index_url(index_url), _coerce_timeout(timeout_sec), cache_bust=True,
     )
-    if isinstance(payload, dict):
-        _write_user_cache_catalog(payload)
-    return _normalize_catalog(payload)
 
 
 def official_projects_match(left: list[dict], right: list[dict]) -> bool:
@@ -767,6 +764,29 @@ def _resolve_archive_project_root(extract_root: str, project: dict) -> str:
     )
 
 
+def _install_fetched_project(source: str, target: str) -> None:
+    # Stage on the destination filesystem so the final rename is atomic.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".jarvis-fetch-") as tmp:
+        staged = os.path.join(tmp, "project")
+        shutil.copytree(source, staged)
+        try:
+            if os.name == "nt":
+                # On Windows rename already refuses an existing destination.
+                os.rename(staged, target)
+                return
+            # POSIX rename can replace an existing empty directory. Claim the name first.
+            os.mkdir(target, mode=0o700)
+        except FileExistsError as exc:
+            raise OfficialProjectFetchError(f"Target directory already exists: {target}") from exc
+        try:
+            os.replace(staged, target)
+        except BaseException:
+            # Only our own empty reservation needs cleanup.
+            with suppress(OSError):
+                os.rmdir(target)
+            raise
+
+
 def fetch_official_project(
     project_name: str,
     target_dir: str | None = None,
@@ -791,7 +811,7 @@ def fetch_official_project(
         if target_dir is None
         else os.path.abspath(os.path.expanduser(str(target_dir)))
     )
-    if os.path.exists(resolved_target):
+    if os.path.lexists(resolved_target):
         raise OfficialProjectFetchError(
             f"Target directory already exists: {resolved_target}"
         )
@@ -807,7 +827,6 @@ def fetch_official_project(
         with tempfile.TemporaryDirectory() as tmpdir:
             archive_path = os.path.join(tmpdir, "official_project.archive")
             extract_root = os.path.join(tmpdir, "extract")
-            staging_root = os.path.join(tmpdir, "staged")
             os.makedirs(extract_root, exist_ok=True)
 
             try:
@@ -858,17 +877,12 @@ def fetch_official_project(
             source_root = _resolve_archive_project_root(extract_root, project)
             from jarvishep2.project_samplers import inspect_packaged_samplers
             sampler_notices = inspect_packaged_samplers(source_root)
-            shutil.copytree(source_root, staging_root)
-            shutil.move(staging_root, resolved_target)
+            _install_fetched_project(source_root, resolved_target)
             for notice in sampler_notices:
                 print(f"[Jarvis] {notice.replace(source_root, resolved_target)}")
     except (OfficialProjectFetchError, OfficialProjectNotFoundError):
-        if os.path.isdir(resolved_target):
-            shutil.rmtree(resolved_target, ignore_errors=True)
         raise
     except Exception as exc:
-        if os.path.isdir(resolved_target):
-            shutil.rmtree(resolved_target, ignore_errors=True)
         raise OfficialProjectFetchError(
             f"Failed to fetch official project '{project['name']}': {exc}"
         ) from exc

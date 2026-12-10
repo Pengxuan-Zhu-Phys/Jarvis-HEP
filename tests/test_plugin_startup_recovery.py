@@ -49,7 +49,7 @@ import os
 from pathlib import Path
 import psutil
 import jarvishep2.official_project_library as library
-library.USER_CATALOG_CACHE_PATH = os.environ["JHS_STARTUP_CATALOG_CACHE"]
+library.CATALOG_CACHE_DIR = Path(os.environ["JHS_STARTUP_CATALOG_CACHE"])
 if os.environ.get("JHS_STARTUP_FAIL_AFTER_WORKERS"):
     from jarvishep2.runtime._runtime_supervisor import _RuntimeSupervisor
     def fail_archiver(self, *args, **kwargs):
@@ -251,7 +251,7 @@ def test_cli_worker_startup_failure_cleans_resources_and_refuses_resume(tmp_path
         JARVIS_SCAN_REF_REGISTRY=str(root / "scan-refs.json"),
         JARVIS_REDIS_NOTICE_STATE=str(root / "redis-notice"),
         JARVIS_OFFICIAL_LIBRARY_INDEX_URL=catalog.as_uri(),
-        JHS_STARTUP_CATALOG_CACHE=str(root / "cache/catalog.json"),
+        JHS_STARTUP_CATALOG_CACHE=str(root / "cache"),
         JHS_STARTUP_IMPORTS=str(imports_path), JHS_STARTUP_RESOURCES=str(resources_path),
         JARVIS_OPERAS_PERSIST_FILE=str(root / "operas/legacy.json"),
         JARVIS_OPERAS_SOURCES_FILE=str(root / "operas/sources.json"),

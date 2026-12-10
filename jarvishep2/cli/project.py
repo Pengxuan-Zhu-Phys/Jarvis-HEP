@@ -539,6 +539,12 @@ def _parse_pack_arguments(
         print(f"[Jarvis] Unexpected argument for project pack: {tok}", file=sys.stderr)
         return EXIT_USAGE
 
+    if key is not None and not encrypt:
+        print("[Jarvis] --key requires --encrypt when packing a project.", file=sys.stderr)
+        return EXIT_USAGE
+    if manifest_only and encrypt:
+        print("[Jarvis] --man and --encrypt cannot be used together.", file=sys.stderr)
+        return EXIT_USAGE
     if manifest_only and _looks_like_yaml_path(path):
         print(
             "[Jarvis] --man writes a new manifest from a project path, not from a manifest file",

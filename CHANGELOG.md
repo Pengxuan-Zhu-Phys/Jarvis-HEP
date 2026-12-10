@@ -21,6 +21,12 @@ User guides and reference documentation are available in
 
 ### Fixed
 
+- `Jarvis project pack` rejects an explicit `--key` without `--encrypt` and
+  rejects `--man --encrypt` before writing an archive or manifest.
+- Concurrent `Jarvis project fetch` commands targeting the same directory can
+  install only one copy. A failed or later fetch leaves the installed project intact.
+- Project downloads now cache each index separately and keep its last valid catalog
+  when a refresh fails. The bundled catalog includes the current Eggbox download.
 - Pass physical coordinates from fixed `Jarvis check` CSV files to CSV
   samplers. The checks use the card's configured parameter and UUID columns.
 - `Jarvis run --resume` for a Dynesty or MultiNest scan whose engine had

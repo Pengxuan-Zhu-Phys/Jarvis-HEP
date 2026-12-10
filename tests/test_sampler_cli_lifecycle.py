@@ -22,12 +22,13 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("redis-server") is None, reason="real Redis is required"),
 ]
 
-# Redirect the library's legacy cache constant before entering the actual CLI;
+# Redirect the library's catalog cache directory before entering the actual CLI;
 # leave HOME and Python's import paths unchanged for normal installed discovery.
 CLI_BOOTSTRAP = """
 import os
+from pathlib import Path
 import jarvishep2.official_project_library as library
-library.USER_CATALOG_CACHE_PATH = os.environ["JHS_TEST_CATALOG_CACHE"]
+library.CATALOG_CACHE_DIR = Path(os.environ["JHS_TEST_CATALOG_CACHE"])
 from jarvishep2.cli.client import main
 raise SystemExit(main())
 """
@@ -72,7 +73,7 @@ class SamplerCLI:
             JARVIS_SAMPLERS_HOME=str(self.registry),
             JARVIS_SCAN_REF_REGISTRY=str(root / "scan-refs.json"),
             JARVIS_REDIS_NOTICE_STATE=str(root / "redis-notice"),
-            JHS_TEST_CATALOG_CACHE=str(root / "cache/catalog.json"),
+            JHS_TEST_CATALOG_CACHE=str(root / "cache"),
             JHS_TEST_MARKER=str(self.marker),
             JARVIS_OFFICIAL_LIBRARY_INDEX_URL=catalog.as_uri(),
             JARVIS_OPERAS_PERSIST_FILE=str(root / "operas/legacy.json"),

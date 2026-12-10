@@ -138,9 +138,10 @@ def test_actual_fetch_verifies_before_installing_project(
     SamplerRegistry().remove("HalfCube")
     marker = tmp_path / "imported"
     monkeypatch.setenv("JHS_TEST_MARKER", str(marker))
+    monkeypatch.setattr("jarvishep2.official_project_library.CATALOG_CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(
-        "jarvishep2.official_project_library._load_catalog_payload",
-        lambda **kwargs: {
+        "jarvishep2.official_project_library._read_catalog_from_url",
+        lambda *args, **kwargs: {
             "schema_version": 1,
             "projects": [
                 {

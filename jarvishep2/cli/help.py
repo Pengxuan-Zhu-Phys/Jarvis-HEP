@@ -805,9 +805,10 @@ def build_project_help_parser() -> JarvisArgumentParser:
     pack.add_argument("--share", action="store_true", help="Build a shareable package")
     pack.add_argument("--repro", action="store_true", help="Build a reproducible package")
     pack.add_argument("--full", action="store_true", help="Include full project contents")
-    pack.add_argument("--man", action="store_true", help="Write a pack manifest instead")
-    pack.add_argument("--encrypt", action="store_true", help="Encrypt the finished package")
-    pack.add_argument("--key", help="Encryption key")
+    output = pack.add_mutually_exclusive_group()
+    output.add_argument("--man", action="store_true", help="Write a pack manifest instead")
+    output.add_argument("--encrypt", action="store_true", help="Encrypt the finished package")
+    pack.add_argument("--key", help="Encryption key for --encrypt")
 
     sub.add_parser("browse", help="Browse projects in the official library")
 

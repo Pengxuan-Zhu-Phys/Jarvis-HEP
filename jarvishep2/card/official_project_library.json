@@ -10,16 +10,119 @@
     {
       "name": "Eggbox",
       "category": "sampling",
-      "summary": "Bridson + Jarvis-Operas standalone example (public).",
+      "summary": "Bridson + Jarvis-Operas standalone example (public share package).",
       "entrypoint": "bin/Example_Bridson_Operas.yaml",
-      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/Eggbox_repro_pack_20260508_001.tar.gz",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/Eggbox_share_081916_01.tar.gz",
       "archive_root": ".",
       "access": "public",
       "requires_key": false,
       "encryption": {
         "scheme": "none"
       },
-      "compatibility_notes": "Open example; run with Jarvis after fetch."
+      "compatibility_notes": "Open share example; runtime outputs and generated images are excluded."
+    },
+    {
+      "name": "Eggbox-V1",
+      "category": "sampling",
+      "summary": "Version 1 Bridson and Operas Eggbox standalone example (public share package).",
+      "entrypoint": "bin/Example_Bridson_Operas.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/Eggbox-V1_share_081915_01.tar.gz",
+      "archive_root": ".",
+      "access": "public",
+      "requires_key": false,
+      "encryption": {
+        "scheme": "none"
+      },
+      "compatibility_notes": "Open share example with project-local defaults; runtime outputs and generated images are excluded."
+    },
+    {
+      "name": "GMFit",
+      "category": "global-fit",
+      "summary": "GM global-fit scans with the native GMFit calculator (restricted share package).",
+      "entrypoint": "bin/GMFit_Validation_CSV.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/GMFit_Linux_Source_2026-09-10.tar.gz.jenc",
+      "archive_root": ".",
+      "access": "restricted",
+      "requires_key": true,
+      "encryption": {
+        "scheme": "openssl-aes-256-cbc",
+        "hint": "Request the GMFit project fetch key from the project maintainer."
+      },
+      "compatibility_notes": "Clean Linux source package with GMCalc, SPheno-GM, RGE, pinned dependency archives, and HS/HB documentation; runtime outputs, images, logs, calculators, checkpoints, compiled libraries, and build products are excluded."
+    },
+    {
+      "name": "HinoLLP",
+      "category": "long-lived-particles",
+      "summary": "Higgsino long-lived-particle scans with SUSYHIT and Jarvis (restricted share package).",
+      "entrypoint": "bin/SUSYHIT_Calculator_Validated_CSV.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/HinoLLP_share_082000_01.tar.gz.jenc",
+      "archive_root": ".",
+      "access": "restricted",
+      "requires_key": true,
+      "encryption": {
+        "scheme": "openssl-aes-256-cbc",
+        "hint": "Request the HinoLLP project fetch key from the project maintainer."
+      },
+      "compatibility_notes": "Includes project-local SUSYHIT dependencies; runtime outputs, images, logs, calculators, and checkpoints are excluded."
+    },
+    {
+      "name": "NMSSM",
+      "category": "supersymmetry",
+      "summary": "NMSSMTools scan example with project-local NMSSM dependencies (restricted share package).",
+      "entrypoint": "bin/NTools.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/NMSSM_share_082000_01.tar.gz.jenc",
+      "archive_root": ".",
+      "access": "restricted",
+      "requires_key": true,
+      "encryption": {
+        "scheme": "openssl-aes-256-cbc",
+        "hint": "Request the NMSSM project fetch key from the project maintainer."
+      },
+      "compatibility_notes": "Includes project-local NMSSMTools sources; runtime outputs, images, logs, calculators, and checkpoints are excluded."
+    },
+    {
+      "name": "QIDDM",
+      "category": "dark-matter",
+      "summary": "HDECAY and DecayDensityMatrix entropy scans for quantum-information dark matter (restricted share package).",
+      "entrypoint": "bin/hdecay_entropy_bridson.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/QIDDM_share_082000_01.tar.gz.jenc",
+      "archive_root": ".",
+      "access": "restricted",
+      "requires_key": true,
+      "encryption": {
+        "scheme": "openssl-aes-256-cbc",
+        "hint": "Request the QIDDM project fetch key from the project maintainer."
+      },
+      "compatibility_notes": "Includes the HDECAY and entropy-scan dependencies; runtime outputs, images, logs, calculators, and checkpoints are excluded."
+    },
+    {
+      "name": "2HDM-PT",
+      "category": "phase-transitions",
+      "summary": "R2HDM finite-temperature phase-transition scans with BSMPT 3.1.4 and dynamic nested sampling (Dynesty) (restricted share package).",
+      "entrypoint": "bin/Dynesty_LLPPT.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/2HDM-PT-Jarvis-Dynesty-20260920.tar.gz.jenc",
+      "archive_root": ".",
+      "access": "restricted",
+      "requires_key": true,
+      "encryption": {
+        "scheme": "openssl-aes-256-cbc",
+        "hint": "Request the 2HDM-PT project fetch key from the project maintainer."
+      },
+      "compatibility_notes": "Contains the Dynesty BSMPT finite-temperature scan card, BSMPT source archive, 2HDM helper/postprocess scripts, and fixed-point check data. Runtime outputs, images, logs, checkpoints, compiled calculators, and build products are excluded."
+    },
+    {
+      "name": "iDM-LZ",
+      "category": "dark-matter",
+      "summary": "Public vector inelastic-dark-matter relic-density, direct-detection, and LZ scan package with V1 and V2 task cards.",
+      "entrypoint": "bin/iDM_Vector_V1.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/iDM_share_091714_01.tar.gz",
+      "archive_root": ".",
+      "access": "public",
+      "requires_key": false,
+      "encryption": {
+        "scheme": "none"
+      },
+      "compatibility_notes": "Contains bin/iDM_Vector_V1.yaml, bin/iDM_Vector_V1_Mac.yaml, bin/iDM_Vector_V2.yaml, bin/iDM_Vector_V2_Mac.yaml, and the slim project-local microOMEGAs_LZ dependency tree. Runtime outputs, images, logs, calculators, checkpoints, and unrelated deps are excluded."
     }
   ]
 }

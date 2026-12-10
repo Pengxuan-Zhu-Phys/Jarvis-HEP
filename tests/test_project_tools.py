@@ -9,7 +9,9 @@ import os
 import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import yaml
 from contextlib import redirect_stderr, redirect_stdout
@@ -24,6 +26,7 @@ from jarvishep2.official_project_library import (
     OfficialProjectFetchReport,
     OfficialProjectNotFoundError,
     _download_archive,
+    _extract_archive,
     _normalize_catalog,
     fetch_official_project,
     format_project_list_table,
@@ -107,6 +110,26 @@ class ProjectScaffoldTests(unittest.TestCase):
 
 
 class ProjectPackTests(unittest.TestCase):
+    def test_pack_rejects_unused_encryption_options_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            create_project_scaffold("Demo", cwd=tmp)
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                for args, message in (
+                    (["Demo", "--key", "test-key"], "--key requires --encrypt"),
+                    (["Demo", "--man", "-k", "test-key"], "--key requires --encrypt"),
+                    (["pack.yaml", "--key=test-key"], "--key requires --encrypt"),
+                    (["Demo", "--man", "--encrypt"], "--man and --encrypt"),
+                    (["--encrypted", "--key=test-key", "Demo", "--man"], "--man and --encrypt"),
+                ):
+                    with self.subTest(args=args), redirect_stderr(io.StringIO()) as errors:
+                        self.assertEqual(main(["project", "pack", *args]), 2)
+                        self.assertIn(message, errors.getvalue())
+                        self.assertEqual(os.listdir(tmp), ["Demo"])
+            finally:
+                os.chdir(previous)
+
     def test_archive_names_use_hour_stamp_and_sequence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = create_project_scaffold("NamedProject", cwd=tmp)
@@ -298,6 +321,17 @@ class ProjectPackTests(unittest.TestCase):
 
 
 class OfficialLibraryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache_dir = Path(directory.name) / "project-catalogs"
+        patch = mock.patch("jarvishep2.official_project_library.CATALOG_CACHE_DIR", self.cache_dir)
+        patch.start()
+        self.addCleanup(patch.stop)
+        env = mock.patch.dict(os.environ, {"JARVIS_OFFICIAL_LIBRARY_INDEX_URL": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_default_index_points_at_examples_github(self) -> None:
         self.assertIn("Jarvis-Examples", DEFAULT_OFFICIAL_LIBRARY_INDEX_URL)
         self.assertIn("catalog/official_project_library.json", DEFAULT_OFFICIAL_LIBRARY_INDEX_URL)
@@ -357,7 +391,7 @@ class OfficialLibraryTests(unittest.TestCase):
             ],
         }
         with mock.patch(
-            "jarvishep2.official_project_library._load_catalog_payload",
+            "jarvishep2.official_project_library._read_catalog_from_url",
             return_value=payload,
         ):
             projects = list_official_projects()
@@ -377,7 +411,7 @@ class OfficialLibraryTests(unittest.TestCase):
             "projects": [{"name": "X", "entrypoint": "bin/a.yaml"}],
         }
         with mock.patch(
-            "jarvishep2.official_project_library._load_catalog_payload",
+            "jarvishep2.official_project_library._read_catalog_from_url",
             return_value=payload,
         ):
             with self.assertRaises(OfficialCatalogError):
@@ -417,7 +451,7 @@ class OfficialLibraryTests(unittest.TestCase):
         }
         output = io.StringIO()
         with mock.patch(
-            "jarvishep2.official_project_library._load_catalog_payload",
+            "jarvishep2.official_project_library._read_catalog_from_url",
             return_value=payload,
         ), mock.patch(
             "jarvishep2.official_project_library.refresh_official_project_catalog",
@@ -474,7 +508,7 @@ class OfficialLibraryTests(unittest.TestCase):
         }
         output = io.StringIO()
         with mock.patch(
-            "jarvishep2.official_project_library._load_catalog_payload",
+            "jarvishep2.official_project_library._read_catalog_from_url",
             return_value=shown,
         ), mock.patch(
             "jarvishep2.official_project_library.refresh_official_project_catalog",
@@ -492,6 +526,7 @@ class OfficialLibraryTests(unittest.TestCase):
         payload = {
             "schema_version": 1,
             "library_name": "official Jarvis library",
+            "notes": "Escaped Unicode from the source JSON: \ud800",
             "projects": [
                 {
                     "name": "GMFit",
@@ -499,24 +534,48 @@ class OfficialLibraryTests(unittest.TestCase):
                 }
             ],
         }
+        with mock.patch(
+            "jarvishep2.official_project_library._read_catalog_from_url", return_value=payload,
+        ) as reader:
+            catalog = refresh_official_project_catalog()
+        self.assertTrue(reader.call_args.kwargs["cache_bust"])
+        cache, = self.cache_dir.glob("*.json")
+        self.assertEqual(json.loads(cache.read_text()), payload)
+        for invalid in (None, {"projects": {}}, {"projects": [{}]}, {"schema_version": "bad"}):
+            with self.subTest(invalid=invalid), mock.patch(
+                "jarvishep2.official_project_library._read_catalog_from_url", return_value=invalid,
+            ):
+                self.assertEqual(load_official_project_catalog(), catalog)
+                with self.assertRaises(OfficialCatalogError):
+                    refresh_official_project_catalog()
+                self.assertEqual(json.loads(cache.read_text()), payload)
+
+        cache.write_text("{")
+        with mock.patch(
+            "jarvishep2.official_project_library._read_catalog_from_url",
+            side_effect=OfficialCatalogError("offline"),
+        ):
+            self.assertEqual(get_official_project("EggBox")["name"], "Eggbox")
+
+    def test_catalog_cache_isolated_by_index(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cache = os.path.join(tmp, "official_catalog.json")
+            root = Path(tmp)
+            mirrors = [root / name / "catalog.json" for name in ("one", "two")]
+            for mirror in mirrors:
+                mirror.parent.mkdir()
+                mirror.write_text(json.dumps({"projects": [{"name": mirror.parent.name}]}))
+                refresh_official_project_catalog(mirror.as_uri())
+                mirror.unlink()
+            for mirror in mirrors:
+                with mock.patch.dict(os.environ, {"JARVIS_OFFICIAL_LIBRARY_INDEX_URL": mirror.as_uri()}):
+                    self.assertEqual(list_official_projects()[0]["name"], mirror.parent.name)
+            with self.assertRaises(OfficialCatalogError):
+                list_official_projects((root / "missing.json").as_uri())
             with mock.patch(
-                "jarvishep2.official_project_library.USER_CATALOG_CACHE_PATH",
-                cache,
-            ), mock.patch(
                 "jarvishep2.official_project_library._read_catalog_from_url",
-                return_value=payload,
-            ) as reader:
-                catalog = refresh_official_project_catalog()
-            self.assertTrue(reader.call_args.kwargs.get("cache_bust"))
-            self.assertEqual(catalog["projects"][0]["name"], "GMFit")
-            with open(cache, encoding="utf-8") as handle:
-                stored = json.load(handle)
-            self.assertEqual(
-                stored["projects"][0]["archive_url"],
-                "https://example.test/GMFit_share_new.tar.gz.jenc",
-            )
+                side_effect=OfficialCatalogError("offline"),
+            ):
+                self.assertEqual(get_official_project("EggBox")["name"], "Eggbox")
 
     def test_read_catalog_from_url_supports_file_index(self) -> None:
         from jarvishep2.official_project_library import _read_catalog_from_url
@@ -575,7 +634,7 @@ class OfficialLibraryTests(unittest.TestCase):
             ],
         }
         with mock.patch(
-            "jarvishep2.official_project_library._load_catalog_payload",
+            "jarvishep2.official_project_library._read_catalog_from_url",
             return_value=payload,
         ):
             with mock.patch.dict(os.environ, {}, clear=False):
@@ -596,6 +655,81 @@ class OfficialLibraryTests(unittest.TestCase):
         with tarfile.open(tar_path, "w:gz") as tar:
             tar.add(proj, arcname="Mini")
         return tar_path
+
+    def test_overlapping_fetches_preserve_the_first_installed_project(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = Path(self._write_mini_project_tarball(tmp))
+            corrupt = root / "incomplete.tar.gz"
+            corrupt.write_bytes(b"incomplete download")
+            index = root / "catalog.json"
+            index.write_text(json.dumps({"projects": [
+                {"name": "Mini", "archive_url": archive.as_uri()},
+                {"name": "Incomplete", "archive_url": corrupt.as_uri()},
+            ]}))
+
+            for contender, expected_error in (
+                ("Mini", "already exists"),
+                ("Incomplete", "Unsupported archive format"),
+            ):
+                with self.subTest(contender=contender):
+                    target = root / "downloads" / contender
+                    extracting = Event()
+                    resume = Event()
+
+                    def ordered_extract(path, destination):
+                        if not extracting.is_set():
+                            extracting.set()
+                            if not resume.wait(10):
+                                raise TimeoutError("waiting for the other fetch to finish")
+                        _extract_archive(path, destination)
+
+                    def fetch(name):
+                        return fetch_official_project(
+                            name, target_dir=str(target), index_url=index.as_uri(), progress=False,
+                        )
+
+                    with mock.patch(
+                        "jarvishep2.official_project_library._extract_archive", ordered_extract,
+                    ), ThreadPoolExecutor(max_workers=1) as pool:
+                        pending = pool.submit(fetch, contender)
+                        try:
+                            self.assertTrue(extracting.wait(10))
+                            fetch("Mini")
+                        finally:
+                            resume.set()
+                        with self.assertRaisesRegex(OfficialProjectFetchError, expected_error):
+                            pending.result(timeout=10)
+                    self.assertEqual(
+                        sorted(p.relative_to(target).as_posix() for p in target.rglob("*")),
+                        [".jarvis-project.json", "bin", "bin/run.yaml"],
+                    )
+                    self.assertEqual(
+                        (target / "bin/run.yaml").read_bytes(),
+                        (root / "Mini/bin/run.yaml").read_bytes(),
+                    )
+
+    def test_fetch_can_retry_after_installation_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = Path(self._write_mini_project_tarball(tmp))
+            target = root / "downloads" / "Mini"
+            index = root / "catalog.json"
+            index.write_text(json.dumps({"projects": [{"name": "Mini", "archive_url": archive.as_uri()}]}))
+            options = {"target_dir": str(target), "index_url": index.as_uri(), "progress": False}
+            rename = os.rename if os.name == "nt" else os.replace
+
+            def fail_install(source, destination):
+                if Path(destination) == target:
+                    raise OSError("simulated installation failure")
+                return rename(source, destination)
+
+            with mock.patch.object(os, rename.__name__, side_effect=fail_install):
+                with self.assertRaisesRegex(OfficialProjectFetchError, "simulated installation failure"):
+                    fetch_official_project("Mini", **options)
+            self.assertEqual(list(target.parent.iterdir()), [])
+            fetch_official_project("Mini", **options)
+            self.assertTrue((target / ".jarvis-project.json").is_file())
 
     def test_fetch_retries_once_after_catalog_refresh_on_download_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -627,15 +761,14 @@ class OfficialLibraryTests(unittest.TestCase):
             dest = os.path.join(tmp, "out", "Mini")
             stderr = io.StringIO()
             with mock.patch(
-                "jarvishep2.official_project_library._load_catalog_payload",
-                return_value=stale,
-            ), mock.patch(
-                "jarvishep2.official_project_library.refresh_official_project_catalog",
-                return_value=_normalize_catalog(fresh),
-            ) as refresh, redirect_stderr(stderr):
+                "jarvishep2.official_project_library._read_catalog_from_url",
+                side_effect=[stale, fresh],
+            ) as reader, redirect_stderr(stderr):
                 report = fetch_official_project("Mini", target_dir=dest, progress=False)
 
-            refresh.assert_called_once()
+            self.assertEqual([call.kwargs["cache_bust"] for call in reader.call_args_list], [False, True])
+            cache, = self.cache_dir.glob("*.json")
+            self.assertEqual(json.loads(cache.read_text()), fresh)
             self.assertEqual(report.project_name, "Mini")
             self.assertTrue(os.path.isfile(os.path.join(dest, "bin", "run.yaml")))
             self.assertIn("refreshed official library catalog", stderr.getvalue())
@@ -666,7 +799,7 @@ class OfficialLibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = os.path.join(tmp, "Mini")
             with mock.patch(
-                "jarvishep2.official_project_library._load_catalog_payload",
+                "jarvishep2.official_project_library._read_catalog_from_url",
                 return_value=stale,
             ), mock.patch(
                 "jarvishep2.official_project_library.refresh_official_project_catalog",
@@ -694,7 +827,7 @@ class OfficialLibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = os.path.join(tmp, "Mini")
             with mock.patch(
-                "jarvishep2.official_project_library._load_catalog_payload",
+                "jarvishep2.official_project_library._read_catalog_from_url",
                 return_value=stale,
             ), mock.patch(
                 "jarvishep2.official_project_library.refresh_official_project_catalog",
@@ -722,7 +855,7 @@ class OfficialLibraryTests(unittest.TestCase):
             }
             dest = os.path.join(tmp, "out", "Mini")
             with mock.patch(
-                "jarvishep2.official_project_library._load_catalog_payload",
+                "jarvishep2.official_project_library._read_catalog_from_url",
                 return_value=payload,
             ), mock.patch(
                 "jarvishep2.official_project_library.refresh_official_project_catalog",
@@ -846,8 +979,8 @@ class ProjectCryptoTests(unittest.TestCase):
             }
             dest = os.path.join(tmp, "out", "Mini")
             with mock.patch(
-                "jarvishep2.official_project_library._load_catalog_payload",
-                return_value=payload,
+                "jarvishep2.official_project_library.load_official_project_catalog",
+                return_value=_normalize_catalog(payload),
             ):
                 report = fetch_official_project(
                     "Mini",
@@ -922,8 +1055,8 @@ class ProjectCryptoTests(unittest.TestCase):
                     legacy_windows=False,
                 )
                 with mock.patch(
-                    "jarvishep2.official_project_library._load_catalog_payload",
-                    return_value=payload,
+                    "jarvishep2.official_project_library.load_official_project_catalog",
+                    return_value=_normalize_catalog(payload),
                 ):
                     report = fetch_official_project(
                         "Mini",
