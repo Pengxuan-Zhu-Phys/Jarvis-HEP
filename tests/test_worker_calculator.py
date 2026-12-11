@@ -61,7 +61,7 @@ EGGBOX_DIR = os.path.join(
 )
 EGGBOX_SCRIPT = os.path.join(EGGBOX_DIR, "eggbox.py")
 
-# Mirrors Jarvis-Examples/Eggbox/bin/Example_MultiNest.yaml EggBox calculator block.
+# Mirrors Jarvis-Examples/EggBox/bin/Example_MultiNest_Calculator.yaml EggBox calculator block.
 EGGBOX_CALC_MODULE = {
     "name": "EggBox",
     "required_modules": [],

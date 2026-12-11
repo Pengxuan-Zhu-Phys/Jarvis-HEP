@@ -344,13 +344,13 @@ class OfficialLibraryTests(unittest.TestCase):
             projects = list_official_projects()
         self.assertTrue(projects)
         names = {p["name"] for p in projects}
-        self.assertIn("Eggbox", names)
-        egg = next(p for p in projects if p["name"] == "Eggbox")
+        self.assertIn("EggBox", names)
+        egg = next(p for p in projects if p["name"] == "EggBox")
         self.assertEqual(egg["access"], "public")
         self.assertFalse(egg["requires_key"])
 
         table = format_project_list_table(projects)
-        self.assertIn("Eggbox", table)
+        self.assertIn("EggBox", table)
         self.assertIn("public", table)
         self.assertIn("no", table)  # Key column
 
@@ -359,7 +359,7 @@ class OfficialLibraryTests(unittest.TestCase):
             side_effect=OfficialCatalogError("offline"),
         ):
             egg = get_official_project("Eggbox")
-        self.assertEqual(egg["name"], "Eggbox")
+        self.assertEqual(egg["name"], "EggBox")
 
         with self.assertRaises(OfficialProjectNotFoundError):
             with mock.patch(
@@ -555,7 +555,7 @@ class OfficialLibraryTests(unittest.TestCase):
             "jarvishep2.official_project_library._read_catalog_from_url",
             side_effect=OfficialCatalogError("offline"),
         ):
-            self.assertEqual(get_official_project("EggBox")["name"], "Eggbox")
+            self.assertEqual(get_official_project("EggBox")["name"], "EggBox")
 
     def test_catalog_cache_isolated_by_index(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -575,7 +575,7 @@ class OfficialLibraryTests(unittest.TestCase):
                 "jarvishep2.official_project_library._read_catalog_from_url",
                 side_effect=OfficialCatalogError("offline"),
             ):
-                self.assertEqual(get_official_project("EggBox")["name"], "Eggbox")
+                self.assertEqual(get_official_project("EggBox")["name"], "EggBox")
 
     def test_read_catalog_from_url_supports_file_index(self) -> None:
         from jarvishep2.official_project_library import _read_catalog_from_url
@@ -611,7 +611,7 @@ class OfficialLibraryTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertIn("Official project", rendered)
-        self.assertIn("Eggbox", rendered)
+        self.assertIn("EggBox", rendered)
         self.assertIn("KEY REQUIRED", rendered)
         self.assertIn("COMPATIBILITY", rendered)
         self.assertIn("bin/Example_Bridson_Operas.yaml", rendered)

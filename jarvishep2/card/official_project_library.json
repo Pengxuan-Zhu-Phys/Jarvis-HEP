@@ -8,7 +8,7 @@
   },
   "projects": [
     {
-      "name": "Eggbox",
+      "name": "EggBox",
       "category": "sampling",
       "summary": "Bridson + Jarvis-Operas standalone example (public share package).",
       "entrypoint": "bin/Example_Bridson_Operas.yaml",

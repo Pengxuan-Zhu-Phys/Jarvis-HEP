@@ -91,7 +91,7 @@ class TaskSchemaCorpusTests(unittest.TestCase):
         cards = sorted(EXAMPLES_ROOT.glob("*/bin/*.yaml"))
         expected = {"DNN", "DREAM", "ESS", "HMC", "MALA", "NUTS", "RLTPMCMC", "RobustAM", "SliceMCMC"}
         # This ignored example is available in local research workspaces.
-        if (EXAMPLES_ROOT / "Eggbox/bin/Example_Diver_Operas.yaml").is_file():
+        if (EXAMPLES_ROOT / "EggBox/bin/Example_Diver_Opera.yaml").is_file():
             expected.add("Diver")
         seen: set[str] = set()
         for card in cards:

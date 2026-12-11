@@ -286,7 +286,7 @@ Additional integrations are available through native subcommands:
 ```bash
 Jarvis project create MyScan
 Jarvis project browse
-Jarvis project fetch Eggbox
+Jarvis project fetch EggBox
 Jarvis sampler init MySampler      # write your own sampler from a template
 Jarvis sampler load MySampler.py   # then use Sampling.Method: MySampler
 Jarvis portal man
