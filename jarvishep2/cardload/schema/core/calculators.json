@@ -11,6 +11,17 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "ioEntry": {
+      "type": "object",
+      "x-jarvis-zone": "delegated",
+      "required": ["name", "path", "type"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "type": {"type": "string", "minLength": 1},
+        "save": {"type": "boolean"}
+      }
+    },
     "moduleName": {
       "allOf": [
         {"$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/nonemptyString"},

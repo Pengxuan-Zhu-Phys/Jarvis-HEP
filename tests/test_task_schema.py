@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from jarvishep2.task_config import load_task_yaml
 from jarvishep2.task_schema import (
-    MANIFEST_PATH, SCHEMA_PATH, schema_catalog_lint_errors, task_card_validator,
+    MANIFEST_PATH, SCHEMA_PATH, schema_manifest, schema_catalog_lint_errors, task_card_validator,
 )
 from jarvishep2.task_validation import validate_task_config
 from jarvishep2.io_portal import available_io_formats
@@ -281,6 +281,23 @@ class TaskCardSchemaTests(unittest.TestCase):
         )
         self.assertTrue(any(issue.code == "JV2-SCH-002" and issue.path.endswith("input[0].type") for issue in errors))
 
+        cases = [
+            ("SLHA", {"type": "Dump"}, ".type"),
+            ("SLHA", {"type": "ConvertToSLHA1", "model": "typo"}, ".model"),
+            ("DAT", {"type": "Dump", "variables": [{"name": "x"}]}, ".variables[0]"),
+            ("Text", {"type": "File"}, ".actions[0]"),
+        ]
+        for fmt, action, suffix in cases:
+            with self.subTest(fmt=fmt, action=action):
+                card = _card()
+                module = card["Calculators"]["Modules"][0]
+                execution = module.pop("execution")
+                module["modes"] = [{"name": "first", "execution": execution}]
+                execution["input"][0].update(type=fmt, actions=[action])
+                errors = validate_task_config(card).errors()
+                self.assertTrue(any(".modes[0].execution.input[0]" in err.path
+                                    and err.path.endswith(suffix) for err in errors), errors)
+
     def test_manifest_gives_each_sampling_method_its_own_schema(self) -> None:
         with MANIFEST_PATH.open(encoding="utf-8") as handle:
             manifest = json.load(handle)
@@ -490,22 +507,39 @@ class TaskCardSchemaTests(unittest.TestCase):
             )
 
     def test_manifest_matches_builtin_portal_formats(self) -> None:
-        with MANIFEST_PATH.open(encoding="utf-8") as handle:
-            manifest = json.load(handle)
+        manifest = schema_manifest()
         self.assertTrue(set(manifest["io"]["input"]) <= set(available_io_formats("input")))
         self.assertTrue(set(manifest["io"]["output"]) <= set(available_io_formats("output")))
 
     def test_portal_format_without_bundled_schema_is_accepted(self) -> None:
         card = _card()
         card["Calculators"]["Modules"][0]["execution"]["input"][0]["type"] = "FuturePortalFormat"
-        real_formats = available_io_formats("input")
-        with patch("jarvishep2.io_portal.available_io_formats", return_value=[*real_formats, "FuturePortalFormat"]):
+        from jarvis_portal.v2 import create_default_registry
+        from jarvishep2.cardload.task_schema import _schema_catalog
+
+        class FutureAdapter:
+            format_name = "FuturePortalFormat"
+            direction = "input"
+
+        registry = create_default_registry()
+        registry.register("FuturePortalFormat", FutureAdapter())
+
+        def clear_catalog():
+            _schema_catalog.cache_clear()
+            task_card_validator.cache_clear()
+
+        self.addCleanup(clear_catalog)
+        clear_catalog()
+        with patch("jarvishep2.io_portal.get_io_registry", return_value=registry):
             report = validate_task_config(card)
-        self.assertFalse([issue for issue in report.errors() if issue.code == "JV2-SCH-002"])
+            del card["Calculators"]["Modules"][0]["execution"]["input"][0]["path"]
+            missing = validate_task_config(card)
+        self.assertTrue(report.ok, report.issues)
+        self.assertTrue(any("supplies no input schema" in item.message for item in report.notes()))
+        self.assertTrue(any("'path' is a required property" in item.message for item in missing.errors()))
 
     def test_every_portal_format_is_accepted_by_its_direction_schema(self) -> None:
-        with MANIFEST_PATH.open(encoding="utf-8") as handle:
-            manifest = json.load(handle)
+        manifest = schema_manifest()
         for direction, formats in manifest["io"].items():
             for format_name in formats:
                 card = _card()

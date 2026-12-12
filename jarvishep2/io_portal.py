@@ -19,7 +19,6 @@ from jarvishep2.expression import (
 )
 
 _REGISTRY = None
-_PORTAL_IMPORT_ERROR: Exception | None = None
 _IO_EXPRESSIONS: ExpressionContext | None = None
 _IO_OPERAS_LOADED = False
 
@@ -30,7 +29,6 @@ class UnsupportedIOTypeError(ValueError):
 
 def _import_portal():
     """Import the **V2** Portal product surface (not V1 top-level factories)."""
-    global _PORTAL_IMPORT_ERROR
     try:
         # Prefer explicit V2 interface package so V1/V2 surfaces never share factories.
         from jarvis_portal.context import IOContext  # type: ignore import-not-found
@@ -41,23 +39,10 @@ def _import_portal():
             create_entry_point_registry,
         )
     except ImportError as exc:
-        # Older Portal without v2 package: fall back to top-level (V1 surface).
-        try:
-            from jarvis_portal import (  # type: ignore import-not-found
-                IOContext,
-                MissingAdapterError,
-                create_entry_point_registry,
-            )
-        except ImportError as inner:
-            _PORTAL_IMPORT_ERROR = inner
-            raise ImportError(
-                "Calculator I/O requires Jarvis-HEP-Portal>=1.4.1 (V2 surface; "
-                "pyslha/xslha are core deps). "
-                "Install it with `pip install -U Jarvis-HEP-Portal` "
-                "(or `pip install -e ../Jarvis-Portal` for local development)."
-            ) from inner
-        _PORTAL_IMPORT_ERROR = exc
-        return IOContext, MissingAdapterError, create_entry_point_registry
+        raise ImportError(
+            "Calculator I/O requires Jarvis-HEP-Portal>=1.5.5. "
+            "Install it with `pip install -U Jarvis-HEP-Portal`."
+        ) from exc
     return IOContext, MissingAdapterError, create_entry_point_registry
 
 

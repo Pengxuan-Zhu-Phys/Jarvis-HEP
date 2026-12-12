@@ -100,6 +100,30 @@ def _schema_catalog() -> tuple[dict[str, Any], Registry]:
         Draft202012Validator.check_schema(schema)
         schemas.append(schema)
 
+    # The runtime registry resolves overrides before the schema is selected.
+    from jarvishep2.io_portal import get_io_registry
+
+    portal = get_io_registry()
+    if not callable(getattr(portal, "schema_for", None)):
+        raise RuntimeError("Calculator IO schemas require Jarvis-HEP-Portal >= 1.5.5.")
+    manifest["io"] = {}
+    ids = {schema["$id"] for schema in schemas}
+    for direction in ("input", "output"):
+        formats = {}
+        for name in portal.available_formats(direction):
+            schema = portal.schema_for(name, direction)
+            if schema is None:
+                continue
+            Draft202012Validator.check_schema(schema)
+            uri = schema.get("$id")
+            if not isinstance(uri, str) or not uri or uri in ids:
+                raise ValueError(f"Missing or duplicate schema ID for {direction} {name}: {uri!r}")
+            ids.add(uri)
+            formats[name] = uri
+            schemas.append(schema)
+            manifest["schema_files"].append(f"io/{direction}/{name.lower()}.json")
+        manifest["io"][direction] = formats
+
     registry = Registry().with_resources(
         (schema["$id"], Resource.from_contents(schema, default_specification=DRAFT202012))
         for schema in schemas
@@ -108,9 +132,15 @@ def _schema_catalog() -> tuple[dict[str, Any], Registry]:
 
 
 def schema_manifest() -> dict[str, Any]:
-    """Return the bundled schema manifest (read-only view for man / tools)."""
+    """Return the combined HEP and Portal catalog for man and offline tools."""
     manifest, _ = _schema_catalog()
     return dict(manifest)
+
+
+def schema_documents() -> dict[str, Any]:
+    """Export the same locally resolved schemas used for validation."""
+    _, registry = _schema_catalog()
+    return {uri: registry.contents(uri) for uri in sorted(registry)}
 
 
 def schema_by_id(schema_id: str) -> dict[str, Any]:
@@ -302,6 +332,8 @@ def _schema_error_guidance(
             )
         suffix = f" Allowed keys: {_allowed_keys_summary(allowed)}." if isinstance(allowed, Mapping) else ""
         return "Remove or rename unexpected keys: " + "; ".join(fixes) + "." + suffix, example
+    if error.validator == "pattern" and schema.get("description"):
+        return str(schema["description"]), example
     if error.validator in {"enum", "const"}:
         allowed = schema.get("enum")
         if error.validator == "const":
@@ -385,16 +417,13 @@ def _validate_selected_io(
     *,
     suppress_additional_property_keys: frozenset[str] = frozenset(),
 ) -> list[Any]:
-    """Validate Portal I/O vocabulary, then enrich it with bundled schemas.
-
-    Portal owns supported format names.  The manifest is intentionally only an
-    optional local refinement layer, so a newer Portal format cannot be
-    rejected merely because Jarvis has not yet bundled a detailed schema.
-    """
+    """Apply the installed Portal adapter's schema to each calculator IO entry."""
     from jarvishep2.task_validation import issue
     from jarvishep2.io_portal import available_io_formats
 
     manifest, _ = _schema_catalog()
+    calculator_schema = schema_by_id("https://jarvis-hep.org/schema/v2/core/calculators.json")
+    common_validator = Draft202012Validator(calculator_schema["$defs"]["ioEntry"])
     issues: list[Any] = []
     calculators = config.get("Calculators")
     if not isinstance(calculators, Mapping):
@@ -441,15 +470,27 @@ def _validate_selected_io(
                             suggestion="Replace the type with one of the listed Portal formats.",
                         ))
                         continue
+                    common_issues = _issues_for(common_validator, entry, prefix)
                     if not isinstance(schema_uri, str):
-                        # Portal accepts it; a detailed Jarvis schema is optional.
+                        issues.extend(common_issues)
+                        issues.append(issue(
+                            "info", "JV2-SCH-002", prefix,
+                            f"The {kind} adapter supplies no {direction} schema. "
+                            "Only common IO fields were checked.",
+                            suggestion="Consult the adapter documentation for format-specific fields.",
+                        ))
                         continue
                     normalized_entry = dict(entry)
                     normalized_entry["type"] = kind
-                    issues.extend(_issues_for(
+                    format_issues = _issues_for(
                         _validator_for(schema_uri), normalized_entry, prefix,
                         suppress_additional_property_keys=suppress_additional_property_keys,
-                    ))
+                    )
+                    issues.extend(format_issues)
+                    reported = {(item.path, item.message) for item in format_issues}
+                    issues.extend(
+                        item for item in common_issues if (item.path, item.message) not in reported
+                    )
     return issues
 
 

@@ -39,14 +39,14 @@ groups:
       - tests/**/*.csv
       - tests/**/*.sh
       - pyproject.toml
-    distributions: [Jarvis-HEP]
+    distributions: [Jarvis-HEP, Jarvis-HEP-Portal]
     skip_allow: []
     timeout_seconds: 3600
   - id: slow
     markers: slow
     match: [tests/test_*.py]
     inputs: *hep-inputs
-    distributions: [Jarvis-HEP]
+    distributions: [Jarvis-HEP, Jarvis-HEP-Portal]
     # The GMFit native test needs an external GMFit build (JARVIS_GMFIT_ROOT);
     # GMFit's own acceptance covers that path.
     skip_allow:
@@ -60,7 +60,7 @@ groups:
     markers: "not slow"
     match: [tests/test_*.py]
     inputs: [pyproject.toml]
-    distributions: [Jarvis-HEP, Jarvis-HEP-Sampler]
+    distributions: [Jarvis-HEP, Jarvis-HEP-Sampler, Jarvis-HEP-Portal]
     timeout_seconds: 3600
   - id: cli
     markers: "not slow"

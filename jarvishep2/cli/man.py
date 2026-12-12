@@ -409,338 +409,6 @@ _METHOD_EXAMPLE_TOPICS: dict[str, tuple[str, ...]] = {
     "MultiNest": ("multinest",),
 }
 
-# Portal owns the adapter implementation, while Jarvis man owns the task-card
-# writing surface. Keep the direction-specific action vocabulary here so a user
-# does not have to infer input actions from an output variables table.
-_PORTAL_IO_GUIDANCE: dict[str, dict[str, dict[str, Any]]] = {
-    "JSON": {
-        "input": {
-            "summary": "Input writes JSON values; output only reads selected values.",
-            "fields": {
-                "actions": (
-                    "Input-only action list. Supported action: Dump. Each Dump "
-                    "variable uses one of four exact shapes: {name}, {name, entry}, "
-                    "{name, expression}, or {name, expression, entry}."
-                ),
-            },
-            "actions": [
-                "Dump: write each variables item into the JSON object; expression is optional, and entry targets a dotted nested path.",
-                "Dump without expression reads data[name]; Dump with expression evaluates the expression and returns that named value as an observable.",
-            ],
-            "action_rows": [
-                {
-                    "name": "Dump",
-                    "fields": "variables list",
-                    "description": "OneOf four shapes: direct or expression value, each at the root or at a dotted entry path.",
-                }
-            ],
-        },
-        "output": {
-            "summary": "Output reads selected values from a JSON object; it does not run input actions.",
-            "fields": {
-                "variables": "Output bindings use one of two exact shapes: {name} reads a same-named root key; {name, entry} reads a dotted JSON path.",
-            },
-            "example": """name: output
-path: output.json
-type: JSON
-variables:
-  - {name: result}
-  - {name: mass,     entry: observables.mass}
-  - {name: status}
-  - {name: best_fit, entry: results.best_fit}
-  - {name: errors,   entry: results.errors}
-  - {name: labels}""",
-        },
-    },
-    "CSV": {},
-    "DAT": {},
-    "TSV": {},
-    "Wolfram": {
-        "input": {
-            "summary": "Input writes Wolfram Language Association values; output only reads selected values.",
-            "fields": {
-                "actions": (
-                    "Input-only action list. Supported action: Dump. Each variable "
-                    "requires name; expression is optional; entry is an optional "
-                    "dotted Association path, with numeric segments indexing lists."
-                ),
-            },
-            "actions": [
-                "Dump: write values into the Association; expression computes a value, and entry selects a dotted Association/list path.",
-                "Dump without expression reads data[name]; Dump with expression returns the named computed value as an observable.",
-            ],
-            "action_rows": [
-                {
-                    "name": "Dump",
-                    "fields": "variables list",
-                    "description": "Each item: name required; expression optional; entry optional dotted Association path with numeric list indexes.",
-                }
-            ],
-        },
-        "output": {
-            "summary": "Output reads selected values from a Wolfram Language Association; it does not run input actions.",
-            "fields": {
-                "variables": "Output bindings: name is required; entry is an optional dotted Association path with numeric list indexes.",
-            },
-            "extra_fields": {"variables": "list"},
-        },
-    },
-    "Text": {
-        "input": {
-            "summary": "Text is input-only; the adapter performs ordered placeholder replacement or whole-file copy.",
-            "fields": {
-                "actions": "Input-only action list. Supported actions are Replace and File; actions run in order, and File is terminal.",
-                "encoding": "Text encoding passed to the adapter; default: utf-8.",
-            },
-            "extra_fields": {"actions": "list", "encoding": "string"},
-            "actions": [
-                "Replace: variables require name and placeholder; expression is optional and values are written in scientific notation.",
-                "File: source names a runtime file-path value in the sample data and copies that file byte-for-byte; it ends the action sequence.",
-            ],
-            "action_rows": [
-                {
-                    "name": "Replace",
-                    "fields": "variables list",
-                    "description": "Each item: name and placeholder required; expression optional; values use scientific notation.",
-                },
-                {
-                    "name": "File",
-                    "fields": "source string",
-                    "description": "Copy the runtime source file byte-for-byte; terminal action.",
-                },
-            ],
-        },
-    },
-    "SLHA": {
-        "input": {
-            "summary": "Input supports text-template replacement, structured SLHA edits, and whole-file copy; output reads blocks and decays.",
-            "fields": {
-                "actions": "Input action list. Supported actions: Replace, SLHA, and File; actions run in order, and File is terminal.",
-                "encoding": "SLHA text encoding passed to the adapter; default: utf-8.",
-            },
-            "extra_fields": {"actions": "list", "encoding": "string"},
-            "actions": [
-                "Replace: variables use name/value or expression plus placeholder; values are formatted in scientific notation without parsing the whole file.",
-                "SLHA: variables use block and entry, plus value/name/expression; entry may be a scalar or a list for a multi-index block; this performs a structured pyslha block edit.",
-                "File: source names a runtime file-path value and replaces the destination contents; it ends the action sequence.",
-            ],
-            "action_rows": [
-                {
-                    "name": "Replace",
-                    "fields": "variables list of dicts",
-                    "description": "Template replacement: each dict needs placeholder; use value/name or expression; no full SLHA parse.",
-                },
-                {
-                    "name": "SLHA",
-                    "fields": "variables list of dicts",
-                    "description": "Structured edit: each dict needs block and entry; use value/name or expression.",
-                },
-                {
-                    "name": "File",
-                    "fields": "source string",
-                    "description": "Copy the runtime source file into the destination; terminal action.",
-                },
-            ],
-        },
-        "output": {
-            "summary": "Output reads selected SLHA block entries and DECAY widths/branching ratios; it does not run input actions.",
-            "fields": {
-                "variables": "Bindings require name, block, and entry. DECAY entries use an integer parent id for width or a list [parent, daughters...] for branching ratio.",
-                "encoding": "SLHA text encoding passed to the adapter; default: utf-8.",
-            },
-            "extra_fields": {"variables": "list", "encoding": "string"},
-        },
-    },
-    "xSLHA": {
-        "output": {
-            "summary": "Output-only extended SLHA read-back; input writing and input actions are not supported.",
-            "fields": {
-                "variables": "Bindings require name, block, and entry; DECAY/DECAY1L entries support widths or branching ratios.",
-            },
-            "extra_fields": {"variables": "list"},
-        },
-    },
-}
-
-_PORTAL_IO_GUIDANCE.update({
-    fmt: {
-        "input": {
-            "summary": f"Input writes {fmt} tabular data with Dump actions; output reads selected cells or columns.",
-            "fields": {
-                "header": "Whether the first row is a header; default: true.",
-                "columns": "Optional list used to seed column names when the file is missing or empty.",
-                "actions": (
-                    "Input-only action list. Supported action: Dump. Each variable "
-                    "requires name and column; expression is optional; row is optional "
-                    "and defaults to 0."
-                ),
-            },
-            "extra_fields": {"header": "boolean", "columns": "list", "actions": "list"},
-            "actions": [
-                "Dump: write each variables item to one table cell; column is required, row defaults to 0, and expression optionally computes the value.",
-            ],
-            "action_rows": [
-                {
-                    "name": "Dump",
-                    "fields": "variables list",
-                    "description": "Each item: name and column required; row defaults to 0; expression optional.",
-                }
-            ],
-        },
-        "output": {
-            "summary": f"Output reads {fmt} table cells or columns; it does not run input actions.",
-            "fields": {
-                "header": "Whether the first row is a header; default: true.",
-                "columns": "Optional list used to name columns when the file is missing or empty.",
-                "variables": "Each binding requires name; column defaults to name, row is optional, and omitting row returns the whole column.",
-            },
-            "extra_fields": {"header": "boolean", "columns": "list", "variables": "list"},
-        },
-    }
-    for fmt in ("CSV", "DAT", "TSV")
-})
-
-_PORTAL_IO_GUIDANCE["DAT"]["input"]["fields"] = {
-    **_PORTAL_IO_GUIDANCE["DAT"]["input"]["fields"],
-    "comment": "Comment prefix ignored while reading; default: #.",
-}
-_PORTAL_IO_GUIDANCE["DAT"]["input"]["extra_fields"] = {"header": "boolean", "columns": "list", "actions": "list", "comment": "string"}
-_PORTAL_IO_GUIDANCE["DAT"]["output"]["fields"] = {
-    **_PORTAL_IO_GUIDANCE["DAT"]["output"]["fields"],
-    "comment": "Comment prefix ignored while reading; default: #.",
-}
-_PORTAL_IO_GUIDANCE["DAT"]["output"]["extra_fields"] = {"header": "boolean", "columns": "list", "variables": "list", "comment": "string"}
-
-_PORTAL_IO_GUIDANCE["CSV"]["input"]["example"] = """\
-name: input
-path: input.csv
-type: CSV
-header: true
-actions:
-  - type: Dump
-    variables:
-      - name: mass
-        expression: \"x * 125\"
-        column: mass"""
-_PORTAL_IO_GUIDANCE["DAT"]["input"]["example"] = """\
-name: input
-path: input.dat
-type: DAT
-header: true
-actions:
-  - type: Dump
-    variables:
-      - name: mass
-        expression: \"x * 125\"
-        column: mass"""
-_PORTAL_IO_GUIDANCE["TSV"]["input"]["example"] = """\
-name: input
-path: input.tsv
-type: TSV
-header: true
-actions:
-  - type: Dump
-    variables:
-      - name: mass
-        expression: \"x * 125\"
-        column: mass"""
-_PORTAL_IO_GUIDANCE["CSV"]["output"]["example"] = """\
-name: output
-path: output.csv
-type: CSV
-header: true
-variables:
-  - {name: chi2,       column: chi2,          row: 0}
-  - {name: best_mass,  column: mass,          row: 0}
-  - {name: samples,    column: samples}
-  - {name: likelihood, column: log_likelihood, row: 0}
-  - {name: point,      column: point}
-  - {name: weights,    column: weight}"""
-_PORTAL_IO_GUIDANCE["DAT"]["output"]["example"] = _PORTAL_IO_GUIDANCE["CSV"]["output"]["example"].replace("output.csv", "output.dat").replace("type: CSV", "type: DAT")
-_PORTAL_IO_GUIDANCE["TSV"]["output"]["example"] = _PORTAL_IO_GUIDANCE["CSV"]["output"]["example"].replace("output.csv", "output.tsv").replace("type: CSV", "type: TSV")
-_PORTAL_IO_GUIDANCE["Wolfram"]["input"]["example"] = """\
-name: input
-path: input.wl
-type: Wolfram
-actions:
-  - type: Dump
-    variables:
-      - name: mass
-        expression: \"x * 125\"
-        entry: SMParameters.HiggsMass"""
-_PORTAL_IO_GUIDANCE["Wolfram"]["output"]["example"] = """\
-name: output
-path: output.wl
-type: Wolfram
-variables:
-  - {name: BR_bb,   entry: Channels.0.BR}
-  - {name: mh1,     entry: Masses.0}
-  - {name: status,  entry: Status}
-  - {name: central, entry: Results.Central}
-  - {name: errors,  entry: Results.Errors}
-  - {name: points,  entry: Scan.0.Point}"""
-_PORTAL_IO_GUIDANCE["Text"]["input"]["example"] = """\
-name: input
-path: hdecay.in
-type: Text
-actions:
-  - type: Replace
-    variables:
-      - name: HiggsMass
-        placeholder: \">>>HIGGS_MASS<<<\"
-  - type: File
-    source: upstream_output"""
-_PORTAL_IO_GUIDANCE["SLHA"]["input"]["example"] = """\
-name: input
-path: input.slha
-type: SLHA
-actions:
-  - type: Replace
-    variables:
-      - {name: M1, placeholder: \">>>>>M1<<<<<\"}
-      - {name: M2, placeholder: \">>>>>M2<<<<<\", expression: \"2000\"}
-      - {name: Mu, placeholder: \">>>>>Mu<<<<<\", expression: \"100\"}
-      - {name: Tb, placeholder: \">>>>>Tb<<<<<\", expression: \"7\"}
-  - type: SLHA
-    variables:
-      - {name: tanbeta, block: MINPAR, entry: 3,     expression: \"7\"}
-      - {name: m0,      block: MINPAR, entry: 1,     value: 1000.0}
-      - {name: mix,     block: NMIX,   entry: [1, 1], value: 0.99}"""
-_PORTAL_IO_GUIDANCE["SLHA"]["input"]["examples"] = [
-    _PORTAL_IO_GUIDANCE["SLHA"]["input"]["example"],
-    """name: input
-path: input.slha
-type: SLHA
-actions:
-  - type: File
-    source: flexop
-save: false""",
-]
-_PORTAL_IO_GUIDANCE["SLHA"]["output"]["example"] = """\
-name: output
-path: output.slha
-type: SLHA
-variables:
-  - {name: mh1,          block: MASS,  entry: 25}
-  - {name: width,        block: DECAY, entry: 1000024}
-  - {name: br,           block: DECAY, entry: [1000024, 23, 1000022]}
-  - {name: m_neutralino, block: MASS,  entry: 1000022}
-  - {name: m_chargino,   block: MASS,  entry: 1000024}
-  - {name: width2,       block: DECAY, entry: 1000024}
-  - {name: n11,          block: NMIX,   entry: [1, 1]}
-  - {name: n12,          block: NMIX,   entry: [1, 2]}
-  - {name: n22,          block: NMIX,   entry: [2, 2]}"""
-_PORTAL_IO_GUIDANCE["xSLHA"]["output"]["example"] = """\
-name: output
-path: spectrum.xslha
-type: xSLHA
-variables:
-  - {name: mH,         block: MASS,  entry: 25}
-  - {name: width,      block: DECAY, entry: 25}
-  - {name: neutralino, block: MASS,  entry: 1000022}
-  - {name: chargino,   block: MASS,  entry: 1000024}
-  - {name: higgs,      block: MASS,  entry: 25}"""
-
 # Diagnostic codes most relevant to sampler Bounds (subset; D24.10 expands fully).
 _METHOD_DIAGNOSTICS: dict[str, list[str]] = {
     "Bridson": ["JV2-MTH-010", "JV2-MTH-011", "JV2-MTH-012", "JV2-MTH-013"],
@@ -2422,39 +2090,23 @@ def _io_format_page(direction: str, fmt: str) -> dict[str, Any]:
     direction = str(direction).strip().lower()
     if direction not in {"input", "output"}:
         raise KeyError(f"direction must be input|output, got {direction!r}")
-    manifest = schema_manifest()
-    io_map = dict((manifest.get("io") or {}).get(direction) or {})
-    # Runtime file-type list (A10): Portal may expose types beyond the catalog.
-    runtime_names: set[str] = set()
-    try:
-        from jarvishep2.io_portal import available_io_formats
+    from jarvishep2.io_portal import available_io_formats
 
-        runtime_names = {str(x) for x in (available_io_formats(direction) or [])}
-    except Exception:
-        runtime_names = set(io_map)
+    runtime_names = available_io_formats(direction)
+    canonical = next((name for name in runtime_names if name.casefold() == fmt.casefold()), None)
+    if canonical is None:
+        raise KeyError(f"Portal file type {fmt} does not support {direction}.")
 
-    uri = None
-    canonical = fmt
-    for name, target in io_map.items():
-        if name.casefold() == fmt.casefold():
-            canonical = name
-            uri = target
-            break
-    if uri is None:
-        for name in runtime_names:
-            if name.casefold() == fmt.casefold():
-                canonical = name
-                break
-
-    known_directions = _PORTAL_IO_GUIDANCE.get(canonical, {})
-    if known_directions and direction not in known_directions and uri is None:
-        raise KeyError(f"Portal file type {canonical} does not support {direction}.")
-
-    keys: list[dict[str, Any]] = []
-    schema: dict[str, Any] = {}
-    example = None
-    summary = f"{direction} file type {canonical}"
-    guidance = _PORTAL_IO_GUIDANCE.get(canonical, {}).get(direction, {})
+    uri = schema_manifest()["io"][direction].get(canonical)
+    schema = schema_by_id(uri) if uri else {}
+    keys = _key_entries(schema) if schema else []
+    example = schema.get("x-jarvis-example")
+    page_examples = schema.get("x-jarvis-examples") or ([example] if example else [])
+    action_rows = schema.get("x-jarvis-actions", [])
+    summary = _clean_man_prose(schema.get("description", "")) if uri else (
+        f"File type {canonical!r} has no bundled field schema from its registered adapter."
+    )
+    other = "output" if direction == "input" else "input"
     further = {
         "command": f"Jarvis portal man {canonical}",
         "topic": (
@@ -2462,89 +2114,12 @@ def _io_format_page(direction: str, fmt: str) -> dict[str, Any]:
             "Jarvis man only lists YAML keys needed to write the card."
         ),
     }
-    status = "stable"
-    if uri is None:
-        summary = (
-            f"File type {canonical!r} is available from Portal at runtime, but this Jarvis "
-            "build has no bundled field schema for it (field manual missing in this build)."
-        )
-    else:
-        schema = schema_by_id(str(uri))
-        _IO_FALLBACK = {
-            "name": "Logical name of this IO slot.",
-            "path": "File path relative to execution.path (quote tokens like \"&J/...\").",
-            "type": f"Portal file type name ({canonical}).",
-            "save": "When true, keep the file after the sample finishes.",
-            "actions": "Ordered write actions (input). Dump variables may use a direct name or an expression.",
-            "variables": (
-                "Output bindings: {name, entry} map file payload keys into observables. "
-                "Input Dump actions use variables with expression instead."
-            ),
-        }
-        keys = _key_entries(schema, fallback_help=_IO_FALLBACK)
-        for key in keys:
-            if not key.get("description"):
-                key["description"] = _IO_FALLBACK.get(str(key.get("name")), "")
-        example = schema.get("x-jarvis-example")
-        summary = _clean_man_prose(schema.get("description") or summary)
-        # Ensure example tokens that start with & are shown quoted in man prose when possible
-        if example and "path: &" in str(example):
-            example = str(example).replace("path: &", 'path: "&')
-            # naive close — only if single-token path
-            # leave schema examples as-is if complex
-    field_help = guidance.get("fields") or {}
-    for key in keys:
-        field_name = str(key.get("name") or "")
-        if field_name in field_help:
-            key["description"] = str(field_help[field_name])
-        if field_name == "type":
-            key["description"] = f"Portal file type name ({canonical})."
-    existing_names = {str(key.get("name") or "") for key in keys}
-    for field_name, field_type in (guidance.get("extra_fields") or {}).items():
-        if field_name in existing_names:
-            continue
-        keys.append(
-            {
-                "name": field_name,
-                "type": field_type,
-                "required": False,
-                "default": None,
-                "aliases": [],
-                "description": str(field_help.get(field_name) or ""),
-                "nav": False,
-            }
-        )
-    if guidance.get("summary"):
-        summary = f"{summary} {guidance['summary']}"
-    if guidance.get("example"):
-        example = str(guidance["example"])
-    other = "output" if direction == "input" else "input"
-    if uri is None:
-        summary = f"• File type: {summary}"
-    else:
-        summary = f"• Schema: {summary}"
-    if guidance.get("summary"):
-        # The schema and Portal adapter explain different layers of the same
-        # YAML entry; keep both as separate bullets in the human card.
-        schema_summary = _clean_man_prose(
-            schema.get("description")
-            if uri is not None
-            else str(summary).removeprefix("• File type: ")
-        )
-        adapter_summary = str(guidance["summary"])
-        summary = (
-            f"• Schema: {schema_summary or summary}\n"
-            f"• Adapter: {adapter_summary}"
-        )
-    summary += f"\n• Other direction: use --direction {other}."
-    page_examples = [str(example)] if example else []
-    if guidance.get("examples"):
-        page_examples = [str(item) for item in guidance["examples"]]
+    summary = f"• Schema: {summary}\n• Other direction: use --direction {other}."
     return {
         "path": f"$.Calculators.Modules.execution.{direction}",
         "context": {"type": canonical, "direction": direction},
         "zone": "delegated",
-        "status": status,
+        "status": "stable",
         "summary": summary,
         "keys": keys,
         "examples": page_examples,
@@ -2556,8 +2131,8 @@ def _io_format_page(direction: str, fmt: str) -> dict[str, Any]:
         ],
         "further_reading": further,
         "runtime_types": sorted(runtime_names),
-        "action_help": list(guidance.get("actions") or []),
-        "action_rows": list(guidance.get("action_rows") or []),
+        "action_help": [f"{row['name']}: {row['description']}" for row in action_rows],
+        "action_rows": action_rows,
         "item_schema": schema,
     }
 

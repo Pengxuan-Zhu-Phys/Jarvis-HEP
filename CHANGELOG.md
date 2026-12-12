@@ -7,6 +7,8 @@ User guides and reference documentation are available in
 
 ### Changed
 
+- `Jarvis validate` checks calculator file actions and output bindings with schemas from the installed Jarvis-HEP-Portal (1.5.5 or later). `Jarvis man` and `Jarvis agent schema` expose the same rules.
+
 - Generate all pairwise scan projections in `images/<scan>/plot.yaml` using
   JarvisPLOT's default styles. The card references sample and nested-result
   CSV files by relative path and shares one sample dataset across figures.

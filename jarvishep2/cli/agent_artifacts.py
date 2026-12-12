@@ -19,13 +19,13 @@ from urllib.parse import unquote, urldefrag
 import yaml
 
 from jarvishep2 import __version__
-from jarvishep2.cardload.task_schema import SCHEMA_DIR, schema_manifest
+from jarvishep2.cardload.task_schema import schema_documents, schema_manifest
 from jarvishep2.cli.man import resolve_man_request
 
 
 CONTRACT_VERSION = 1
 SCHEMA_SCOPE = (
-    "bundled task-card schemas; runtime/delegated/plugin metadata require man and validate"
+    "local task-card and installed Portal adapter schemas; runtime/delegated/plugin metadata require man and validate"
 )
 _TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "project_template"
 # Facts about shipped examples, not a classifier for arbitrary dotted names.
@@ -67,13 +67,7 @@ def _emit_error(
 def schema_bundle() -> dict[str, Any]:
     """Return all manifest-selected documents, keyed by their local schema IDs."""
     manifest = schema_manifest()
-    schemas: dict[str, Any] = {}
-    for relative_path in manifest["schema_files"]:
-        document = json.loads((SCHEMA_DIR / relative_path).read_text(encoding="utf-8"))
-        schema_id = document["$id"]
-        if schema_id in schemas:
-            raise RuntimeError(f"Duplicate bundled schema ID: {schema_id}")
-        schemas[schema_id] = document
+    schemas = schema_documents()
     if manifest["root"] not in schemas:
         raise RuntimeError("Bundled root schema is missing from the manifest")
     return {
