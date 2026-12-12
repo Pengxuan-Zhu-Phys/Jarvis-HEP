@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+from uuid import uuid4
 
+import yaml
 from fakeredis import TcpFakeServer
 
 from jarvishep2.core import Jarvis2Core
@@ -36,7 +38,12 @@ def _copy_check_project(tmpdir):
     project.mkdir()
     for directory in ("calculators", "data"):
         shutil.copytree(source / directory, project / directory)
-    return shutil.copy2(CHECK_MODULES_YAML, project)
+    card = yaml.safe_load(Path(CHECK_MODULES_YAML).read_text(encoding="utf-8"))
+    # Scan names identify live controllers across projects on the same host.
+    card["Scan"]["name"] = f"check-modules-{uuid4().hex}"
+    task = project / "check_modules.yaml"
+    task.write_text(yaml.safe_dump(card), encoding="utf-8")
+    return str(task)
 
 
 def _stop_factory_workers() -> None:
