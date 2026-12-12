@@ -3,8 +3,7 @@
 User guides and reference documentation are available in
 [Jarvis-Books/Docs/Jarvis-HEP](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/README.md).
 
-## Unreleased
-
+## 2.1.4 — 2026-12-13
 ### Changed
 
 - `Jarvis validate` checks calculator file actions and output bindings with schemas from the installed Jarvis-HEP-Portal (1.5.5 or later). `Jarvis man` and `Jarvis agent schema` expose the same rules.
