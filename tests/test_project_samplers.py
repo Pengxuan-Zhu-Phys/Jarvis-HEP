@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import tarfile
 from pathlib import Path
 
@@ -166,5 +167,10 @@ def test_actual_fetch_verifies_before_installing_project(
         assert (target / INDEX).is_file()
         output = capsys.readouterr().out
         assert "Jarvis sampler load" in output and str(target) in output
+        # The printed command must name the installed file, also where the
+        # temporary directory is behind a symlink (macOS /var -> /private/var).
+        command = next(line for line in output.splitlines() if "Jarvis sampler load" in line)
+        printed = shlex.split(command.split("Jarvis sampler load", 1)[1])[0]
+        assert Path(printed).is_file()
     assert not marker.exists()
     assert SamplerRegistry().get("HalfCube") is None

@@ -27,6 +27,9 @@ User guides and reference documentation are available in
   rejects `--man --encrypt` before writing an archive or manifest.
 - Concurrent `Jarvis project fetch` commands targeting the same directory can
   install only one copy. A failed or later fetch leaves the installed project intact.
+- On macOS, `Jarvis project fetch` printed the `Jarvis sampler load` command for
+  a packaged sampler with an extra `/private` at the start of the path. The
+  command now names the installed file.
 - Project downloads now cache each index separately and keep its last valid catalog
   when a refresh fails. The official project name and default download directory are now `EggBox`.
 - Pass physical coordinates from fixed `Jarvis check` CSV files to CSV

@@ -874,7 +874,9 @@ def fetch_official_project(
             if plain_path != archive_path:
                 plain_tmp = plain_path
             _extract_archive(plain_path, extract_root)
-            source_root = _resolve_archive_project_root(extract_root, project)
+            # Notices name resolved paths; resolve the root too so the prefix
+            # swap below works when the temp dir is behind a symlink (macOS).
+            source_root = os.path.realpath(_resolve_archive_project_root(extract_root, project))
             from jarvishep2.project_samplers import inspect_packaged_samplers
             sampler_notices = inspect_packaged_samplers(source_root)
             _install_fetched_project(source_root, resolved_target)
