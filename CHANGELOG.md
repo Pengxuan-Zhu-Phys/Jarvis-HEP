@@ -3,6 +3,14 @@
 User guides and reference documentation are available in
 [Jarvis-Books/Docs/Jarvis-HEP](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/README.md).
 
+## Unreleased
+
+- Jarvis orders per-point Calculator and Operas steps from their declared files,
+  observables and expressions. The flowchart shows the same dependencies used by
+  Workers. Existing `required_modules` entries still specify library prerequisites
+  or additional execution order. Validation reports dependency cycles and
+  ambiguous producers before a scan starts.
+
 ## 2.1.4 — 2026-12-13
 ### Changed
 

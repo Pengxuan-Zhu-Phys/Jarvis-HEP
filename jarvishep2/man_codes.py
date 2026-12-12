@@ -157,6 +157,7 @@ _CODE_INDEX: dict[str, dict[str, Any]] = {
     "JV2-MOD-006": {"kind": "calculator", "topic": "modes"},
     "JV2-MOD-007": {"kind": "calculator", "topic": "pools"},
     "JV2-MOD-008": {"kind": "calculator", "topic": "pools"},
+    "JV2-MOD-010": {"kind": "calculator", "topic": "module"},
     "JV2-MOD-009": {"kind": "calculator", "topic": "pools"},
     # Archiver / Env (operational)
     "JV2-ARC-001": {"kind": "yaml", "path": "EnvReqs.V2.archiver"},

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import os
 import tempfile
 import threading
@@ -167,6 +168,16 @@ class LayerConcurrencyIntegrationTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_worker_waits_for_inferred_upstream_observable(self) -> None:
+        downstream = deepcopy(SLOW_B_MODULE)
+        var = downstream["execution"]["input"][0]["actions"][0]["variables"][0]
+        var.update(name="from_a", expression="a + 7")
+        result, _ = self._run_dual_calculator_sample(
+            [downstream, SLOW_A_MODULE], serial_layers=False
+        )
+        self.assertEqual(result["status"], "Completed")
+        self.assertEqual(result["observables"]["from_a"], 8)
 
     def test_same_layer_runs_faster_than_serial(self) -> None:
         modules = [SLOW_A_MODULE, SLOW_B_MODULE]

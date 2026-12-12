@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import pickle
 import unittest
 
+from jarvishep2.flowchart import build_flowchart_scene_from_config
+from jarvishep2.task_validation import validate_task_config
 from jarvishep2.mp_context import get_spawn_context
 from jarvishep2.runtime_config import workflow_has_calculator, workflow_references_sdir
 from jarvishep2.workflow import (
@@ -51,6 +54,85 @@ class WorkflowExecutionPlanTests(unittest.TestCase):
             layer_buckets.setdefault(layer, []).append(name)
         expected = [sorted(layer_buckets[layer]) for layer in sorted(layer_buckets)]
         self.assertEqual([sorted(group) for group in grouped], expected)
+
+    def test_file_handoff_from_mode_through_opera_uses_same_plan_and_chart(self):
+        spectrum = {
+            "name": "Generator", "required_modules": ["LoopTools"],
+            "modes": [{"name": "spectrum", "execution": {"output": [
+                {"name": "spectrum", "path": "out.slha", "type": "SLHA",
+                 "variables": [{"name": "mh", "block": "MASS", "entry": 25}]}
+            ]}}],
+        }
+        relic = {"name": "Relic", "selection": "mass > 0", "execution": {"input": [
+            {"name": "relic_input", "path": "in.slha", "type": "SLHA",
+             "actions": [{"type": "File", "source": "spectrum"}]}
+        ]}}
+        transform = {"name": "Transform", "operator": "helper.identity",
+                     "input": [{"name": "x", "entry": "mh"}], "output": [{"name": "mass"}]}
+        cfg = {"Calculators": {"Modules": [relic, spectrum, {"name": "Independent"}]},
+               "Operas": {"Modules": [transform]}, "LibDeps": {"Modules": [{"name": "LoopTools"}]}}
+        original = deepcopy(cfg)
+        plan = build_execution_plan(calculator_modules=cfg["Calculators"]["Modules"],
+                                    opera_modules=[transform], config=cfg, include_likelihood=False)
+        self.assertEqual({s.name: s.layer for s in plan},
+                         {"Generator.spectrum": 0, "Independent": 0, "Transform": 1, "Relic": 2})
+        scene = build_flowchart_scene_from_config(cfg)
+        nodes = {n["id"]: n for n in scene["nodes"]}
+        for step in plan:
+            self.assertEqual(nodes[step.name]["layer"], f"layer_{step.layer + 2}")
+        self.assertEqual(nodes["Relic"]["metadata"]["input_producers"],
+                         {"spectrum": "Generator.spectrum", "mass": "Transform"})
+        self.assertIn(("lib::LoopTools", "Generator.spectrum"), {
+            (edge["source"]["node"], edge["target"]["node"]) for edge in scene["edges"]
+        })
+        self.assertEqual(cfg, original)
+        from jarvishep2.flowchart import build_flowchart_scene
+        simple = {n["id"]: n["layer"] for n in build_flowchart_scene(plan)["nodes"]}
+        self.assertEqual(simple["Relic"], nodes["Relic"]["layer"])
+
+    def test_dependency_errors_are_shared_by_validation_plan_and_flowchart(self):
+        def opera(name, reads, writes):
+            return {"name": name, "operator": "helper.eggbox2d",
+                    "input": [{"name": "x", "entry": reads}], "output": [{"name": writes}]}
+
+        a, b = opera("A", "x", "y"), opera("B", "y", "x")
+        for modules, diagnostic in [
+            ([a, b], "cycle"),
+            ([a, dict(a, name="Other"), opera("Reader", "y", "z")], "ambiguous producers"),
+            ([dict(a, required_modules=["MissingLibrary"])], "unknown module"),
+        ]:
+            with self.subTest(diagnostic=diagnostic):
+                cfg = {"Scan": {"name": "bindings"}, "EnvReqs": {},
+                       "Sampling": {"Method": "Random", "Bounds": {"point_number": 1},
+                                    "Variables": [{"name": "p", "distribution": {"type": "Flat",
+                                                  "parameters": {"min": 0, "max": 1}}}]},
+                       "Operas": {"Modules": modules}}
+                issues = validate_task_config(cfg, strict=True).errors()
+                self.assertTrue(any(diagnostic in i.message for i in issues), issues)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    build_execution_plan(opera_modules=modules)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    build_flowchart_scene_from_config(cfg)
+
+    def test_literals_and_local_aliases_do_not_create_dependencies(self):
+        calc = {"name": "Calc", "execution": {"input": [
+            {"name": "alias", "path": "in", "actions": [{"type": "Dump", "variables": [
+                {"name": "alias", "value": 7}, {"name": "v", "expression": "2"}
+            ]}]}]}}
+        reader = {"name": "Read", "operator": "op", "input": [
+            {"name": "alias", "entry": "parameter"}, {"name": "scaled", "expression": "2 * alias"}]}
+        producer = {"name": "Other", "operator": "other", "required_modules": ["Read", "Calc"],
+                    "output": [{"name": "alias"}, {"name": "v"}]}
+        plan = build_execution_plan(calculator_modules=[calc], opera_modules=[producer, reader])
+        self.assertEqual(concurrency_groups(plan), [["Calc", "Read"], ["Other"], ["LogLikelihood"]])
+
+    def test_opaque_opera_waits_for_calculators_and_can_feed_a_consumer(self):
+        producer = {"name": "Spectrum", "execution": {"output": [{"name": "spectrum"}]}}
+        opaque = {"name": "WholeSample", "operator": "op", "output": [{"name": "mass"}]}
+        consumer = {"name": "Consumer", "selection": "mass > 0"}
+        plan = build_execution_plan(calculator_modules=[consumer, producer], opera_modules=[opaque],
+                                    include_likelihood=False)
+        self.assertEqual(concurrency_groups(plan), [["Spectrum"], ["WholeSample"], ["Consumer"]])
 
     def test_workflow_flags_on_calculator_vs_opera_configs(self) -> None:
         calc_config = {

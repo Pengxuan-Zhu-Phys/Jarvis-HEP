@@ -14,15 +14,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from jarvishep2.calculator_modes import expand_calculator_modes, mode_info
 from jarvishep2.sample import ExecutionStep
 from jarvishep2.task_config import sampling_parameter_names
 from jarvishep2.versioning import get_runtime_version
-from jarvishep2.workflow import resolve_module_layers
+from jarvishep2.workflow import resolve_workflow
+from jarvishep2.workflow_io import expression_free_names, _unique_names
 
 FLOWCHART_SCHEMA = "jarvisplot.scene/v1"
 FLOWCHART_SCENE_TYPE = "flowchart"
@@ -30,21 +29,6 @@ FLOWCHART_SCENE_ID = "workflow_main"
 
 _EDGE_ROLES = frozenset(
     {"parameterflow", "dataflow", "fileflow", "bridgeflow", "selectionflow"}
-)
-_KNOWN_CONSTANTS = frozenset(
-    {
-        "Pi",
-        "pi",
-        "E",
-        "e",
-        "I",
-        "True",
-        "False",
-        "None",
-        "nan",
-        "inf",
-        "Infinity",
-    }
 )
 
 
@@ -90,168 +74,6 @@ def _port(port_id: Any, role: str, label: Any = None, metadata: Any = None) -> d
     if metadata:
         port["metadata"] = _jsonable(metadata)
     return port
-
-
-def _unique_names(values: Any) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for value in values or []:
-        text = str(value)
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        ordered.append(text)
-    return ordered
-
-
-def _expression_free_names(expression: str) -> list[str]:
-    """Best-effort free-symbol names (V1 Dump ``inc`` semantics)."""
-    text = str(expression or "").strip()
-    if not text:
-        return []
-    try:
-        from jarvishep2.expression import ExpressionContext
-
-        compiled = ExpressionContext(maxsize=32).compile(text)
-        return list(compiled.variable_names)
-    except Exception:
-        pass
-    # Fallback: identifier scan, drop common constants / bare numbers.
-    names: list[str] = []
-    for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
-        if token in _KNOWN_CONSTANTS:
-            continue
-        names.append(token)
-    return _unique_names(names)
-
-
-def _input_source_names(spec: Any) -> list[str]:
-    """Names of upstream variables that feed this input port (V1 parity).
-
-    For Operas/calculator ports like ``{name: x, expression: "xx * Pi"}``, the
-    **port** is ``x`` but the **sources** are free symbols of the expression
-    (``xx``), not the port name. Falling back to ``name`` wrongly invents
-    ``var::x`` and disconnects ``var::xx`` (see EggBox_Bridson_05 vs V2).
-    """
-    source_names: list[str] = []
-    if isinstance(spec, str):
-        return [str(spec)]
-    if not isinstance(spec, Mapping):
-        return [str(spec)]
-
-    # Top-level expression on the port itself (typical Operas input).
-    if "expression" in spec and str(spec.get("expression") or "").strip():
-        free = _expression_free_names(str(spec["expression"]))
-        if free:
-            source_names.extend(free)
-
-    variables = spec.get("variables")
-    if isinstance(variables, Mapping):
-        for item in variables.values():
-            if isinstance(item, Mapping) and "inc" in item:
-                source_names.extend(str(val) for val in item.get("inc") or [])
-            elif isinstance(item, Mapping) and item.get("name"):
-                if "expression" in item:
-                    source_names.extend(_expression_free_names(str(item["expression"])))
-                else:
-                    source_names.append(str(item["name"]))
-            elif isinstance(item, str):
-                source_names.append(str(item))
-    elif isinstance(variables, list):
-        for item in variables:
-            if isinstance(item, Mapping):
-                if "expression" in item:
-                    free = _expression_free_names(str(item["expression"]))
-                    if free:
-                        source_names.extend(free)
-                    elif item.get("name"):
-                        source_names.append(str(item["name"]))
-                elif item.get("name"):
-                    source_names.append(str(item["name"]))
-            elif isinstance(item, str):
-                source_names.append(str(item))
-
-    # V1 calculator analyze_config rewrites Dump vars into dict with ``inc``.
-    actions = spec.get("actions")
-    if isinstance(actions, list):
-        for action in actions:
-            if not isinstance(action, Mapping):
-                continue
-            action_type = str(action.get("type") or "").strip()
-            if action_type == "File" and action.get("source"):
-                source_names.append(str(action["source"]))
-            vars_list = action.get("variables")
-            if not isinstance(vars_list, list):
-                continue
-            for var in vars_list:
-                if not isinstance(var, Mapping):
-                    continue
-                if "expression" in var:
-                    source_names.extend(_expression_free_names(str(var["expression"])))
-                elif var.get("name"):
-                    source_names.append(str(var["name"]))
-
-    if not source_names and spec.get("_inc"):
-        source_names.extend(str(val) for val in spec.get("_inc") or [])
-    if not source_names and spec.get("entry"):
-        source_names.append(str(spec["entry"]))
-    # Only if there is still no expression-derived source: use the port name
-    # (plain passthrough ports without expression).
-    if not source_names and spec.get("name") and "expression" not in spec:
-        source_names.append(str(spec["name"]))
-    return _unique_names(source_names)
-
-
-def _output_produced_names(spec: Any) -> list[str]:
-    output_names: list[str] = []
-    if isinstance(spec, str):
-        return [str(spec)]
-    if not isinstance(spec, Mapping):
-        return [str(spec)]
-
-    variables = spec.get("variables")
-    if isinstance(variables, Mapping):
-        output_names.extend(str(key) for key in variables.keys())
-    elif isinstance(variables, list):
-        for item in variables:
-            if isinstance(item, Mapping) and item.get("name"):
-                output_names.append(str(item["name"]))
-            elif isinstance(item, str):
-                output_names.append(str(item))
-
-    if not output_names and spec.get("name"):
-        output_names.append(str(spec["name"]))
-    return _unique_names(output_names)
-
-
-def _spec_is_file(spec: Any, module_type: str, *, direction: str) -> bool:
-    if isinstance(spec, str) or not isinstance(spec, Mapping):
-        return False
-    spec_type = str(spec.get("type", "") or "").strip().lower()
-    if spec.get("path"):
-        return True
-    if spec_type in {"file", "slha", "xslha", "json", "csv", "tsv", "dat", "wolfram"}:
-        return True
-    if direction == "input":
-        return (
-            module_type == "Calculator"
-            and bool(spec.get("variables") or spec.get("actions"))
-            and not spec.get("expression")
-        )
-    return bool(spec.get("variables"))
-
-
-def _module_role(module_type: str) -> tuple[str, str]:
-    normalized = str(module_type or "Module").strip().lower().replace(" ", "_")
-    if normalized == "parameter":
-        return "source", "parameter_source"
-    if normalized in {"operas", "opera"}:
-        return "module", "operas"
-    if normalized == "calculator":
-        return "module", "calculator"
-    if normalized == "likelihood":
-        return "module", "likelihood"
-    return "module", normalized or "module"
 
 
 # ---------------------------------------------------------------------------
@@ -411,108 +233,6 @@ def _bridge_chain(
 # ---------------------------------------------------------------------------
 
 
-def _selection_spec(module: Mapping[str, Any]) -> dict[str, Any] | None:
-    expression = module.get("selection")
-    if expression is None or str(expression).strip() == "":
-        return None
-    text = str(expression)
-    return {
-        "expression": text,
-        "variables": _expression_free_names(text),
-    }
-
-
-def _calculator_io_lists(module: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
-    """Resolve calculator input/output lists from V1 execution.layout or flat keys."""
-    execution = module.get("execution") if isinstance(module.get("execution"), Mapping) else {}
-    raw_inputs = list(execution.get("input") or module.get("input") or [])
-    raw_outputs = list(execution.get("output") or module.get("output") or [])
-    return raw_inputs, raw_outputs
-
-
-def _build_io_specs(
-    raw_items: Sequence[Any],
-    *,
-    module_type: str,
-    direction: str,
-) -> list[dict[str, Any]]:
-    specs: list[dict[str, Any]] = []
-    for index, item in enumerate(raw_items or []):
-        if isinstance(item, str):
-            name = item
-            is_file = False
-            source_or_produced = [item]
-            metadata: dict[str, Any] = {}
-        elif isinstance(item, Mapping):
-            name = str(item.get("name", f"{direction}_{index}"))
-            is_file = _spec_is_file(item, module_type, direction=direction)
-            if direction == "input":
-                source_or_produced = _input_source_names(item)
-            else:
-                source_or_produced = _output_produced_names(item)
-            metadata = {}
-            file_type = str(item.get("type", "") or "").strip()
-            if file_type:
-                metadata["file_type"] = file_type
-            if item.get("entry"):
-                metadata["entry"] = str(item["entry"])
-            if item.get("expression"):
-                metadata["expression"] = str(item["expression"])
-        else:
-            continue
-        entry: dict[str, Any] = {
-            "id": str(name),
-            "label": str(name),
-            "kind": "file" if is_file else "variable",
-            "metadata": metadata,
-        }
-        if direction == "input":
-            entry["source_names"] = _unique_names(source_or_produced)
-        else:
-            entry["produced_names"] = _unique_names(source_or_produced)
-        specs.append(entry)
-    return specs
-
-
-def _module_specs_from_yaml(
-    module: Mapping[str, Any],
-    *,
-    module_type: str,
-) -> dict[str, Any]:
-    if module_type == "Calculator":
-        raw_inputs, raw_outputs = _calculator_io_lists(module)
-    else:
-        raw_inputs = list(module.get("input") or module.get("inputs") or [])
-        raw_outputs = list(module.get("output") or module.get("outputs") or [])
-        # Operas may use mapping form for inputs/outputs.
-        if isinstance(module.get("inputs"), Mapping):
-            raw_inputs = list(module["inputs"].keys())
-        if isinstance(module.get("outputs"), Mapping):
-            raw_outputs = list(module["outputs"].keys())
-
-    required = [
-        str(val).strip()
-        for val in (module.get("required_modules") or [])
-        if str(val).strip()
-    ]
-    if not required and module_type in {"Calculator", "Operas", "Likelihood"}:
-        required = ["Parameters"]
-
-    kind, role = _module_role(module_type)
-    return {
-        "name": str(module.get("name") or module_type),
-        "type": module_type,
-        "kind": kind,
-        "role": role,
-        "inputs": _build_io_specs(raw_inputs, module_type=module_type, direction="input"),
-        "outputs": _build_io_specs(raw_outputs, module_type=module_type, direction="output"),
-        "selection": _selection_spec(module),
-        "required_modules": required,
-        "operator": str(module.get("operator") or "") if module.get("operator") else None,
-        "call_mode": str(module.get("call_mode") or "") if module.get("call_mode") else None,
-    }
-
-
 def _likelihood_module_from_config(config: Mapping[str, Any]) -> dict[str, Any] | None:
     sampling = config.get("Sampling") if isinstance(config.get("Sampling"), Mapping) else {}
     entries = []
@@ -528,7 +248,7 @@ def _likelihood_module_from_config(config: Mapping[str, Any]) -> dict[str, Any] 
     for item in entries:
         name = str(item.get("name") or "LogL")
         expr = str(item.get("expression") or "")
-        free = _expression_free_names(expr) if expr else []
+        free = expression_free_names(expr) if expr else []
         source_names.extend(free)
         outputs.append(
             {
@@ -571,54 +291,11 @@ def _collect_modules_and_layers(
     """Return module_specs_by_name and layer_id → module name list (1-based layers)."""
     calculators = (config.get("Calculators") or {}).get("Modules") or []
     operas = (config.get("Operas") or {}).get("Modules") or []
-    # Match the execution plan: a multi-mode calculator is one physical
-    # PackID pool but several logical workflow steps with independent I/O.
-    calc_list = expand_calculator_modes(
-        [dict(item) for item in calculators if isinstance(item, Mapping)]
-    )
-    opera_list = [dict(item) for item in operas if isinstance(item, Mapping)]
-
-    calc_layers = resolve_module_layers(calc_list)
-    opera_layers = resolve_module_layers(opera_list)
-    max_calc = max(calc_layers.values()) if calc_layers else -1
-    opera_base = max_calc + 1 if calc_layers else 0
-
-    specs: dict[str, dict[str, Any]] = {}
+    graph = resolve_workflow(calculators, operas, config=config)
+    specs = graph.modules
     layer_map: dict[int, list[str]] = {}
-
-    # V1: Parameters occupy layer 1; first workflow modules start at layer 2.
-    for module in calc_list:
-        name = str(module.get("name") or "").strip()
-        if not name:
-            continue
-        plan_layer = int(calc_layers.get(name, 0))
-        layer_id = plan_layer + 2
-        spec = _module_specs_from_yaml(module, module_type="Calculator")
-        shared_mode = mode_info(module)
-        if shared_mode is not None:
-            parent, mode = shared_mode
-            # Same-layer sibling modes are logically independent but cannot
-            # execute concurrently: they acquire one shared physical pool.
-            spec["shared_runtime"] = {
-                "parent": parent,
-                "mode": mode,
-                "pool": parent,
-                "execution_constraint": "serialized_with_sibling_modes",
-            }
-            spec["display_label"] = (
-                f"{name}\n(shared PackID: {parent}; serialized)"
-            )
-        specs[name] = spec
-        layer_map.setdefault(layer_id, []).append(name)
-
-    for module in opera_list:
-        name = str(module.get("name") or "").strip()
-        if not name:
-            continue
-        plan_layer = int(opera_layers.get(name, 0))
-        layer_id = opera_base + plan_layer + 2
-        specs[name] = _module_specs_from_yaml(module, module_type="Operas")
-        layer_map.setdefault(layer_id, []).append(name)
+    for name, layer in graph.layers.items():
+        layer_map.setdefault(layer + 2, []).append(name)
 
     last_module_layer = max(layer_map.keys()) if layer_map else 1
 
@@ -653,7 +330,7 @@ def _collect_modules_and_layers(
         last_module_layer = nuis_layer
 
     # Likelihood is optional on the flowchart (off by default).
-    if include_likelihood and (calc_list or opera_list or nuisance_block):
+    if include_likelihood and (specs or nuisance_block):
         likelihood = _likelihood_module_from_config(config)
         if likelihood is None:
             likelihood = {
@@ -702,18 +379,38 @@ def build_flowchart_scene_from_config(
         config, include_likelihood=include_likelihood
     )
 
+    return _build_scene(config, module_specs, module_layers)
+
+
+def _build_scene(
+    config: Mapping[str, Any],
+    module_specs: Mapping[str, dict[str, Any]],
+    module_layers: Mapping[int, list[str]],
+) -> dict[str, Any]:
     nodes_by_id: dict[str, dict[str, Any]] = {}
     layer_nodes: dict[int, list[str]] = {}
     edges: list[dict[str, Any]] = []
     edge_keys: set[tuple[Any, ...]] = set()
     variable_nodes: dict[str, str] = {}
 
-    file_input_names = {
+    consumed_names = {
         source_name
         for specs in module_specs.values()
         for spec in specs.get("inputs") or []
-        if spec.get("kind") == "file"
         for source_name in (spec.get("source_names") or [])
+    }
+
+    for module in module_specs.values():
+        consumed_names.update((module.get("selection") or {}).get("variables", ()))
+    produced_inputs = {
+        (producer, variable)
+        for module in module_specs.values()
+        for variable, producer in module.get("input_producers", {}).items()
+    }
+    likelihood_inputs = {
+        variable
+        for port in module_specs.get("LogLikelihood", {}).get("inputs", [])
+        for variable in port.get("source_names", [])
     }
 
     def ensure_variable_node(variable_name: str, layer: int, role: str = "observable", metadata=None):
@@ -809,6 +506,8 @@ def build_flowchart_scene_from_config(
                 metadata={
                     "module_type": specs["type"],
                     "required_modules": list(specs.get("required_modules") or []),
+                    "upstream_modules": list(specs.get("upstream_modules") or []),
+                    "input_producers": dict(specs.get("input_producers") or {}),
                 },
             )
             if specs.get("operator"):
@@ -888,6 +587,10 @@ def build_flowchart_scene_from_config(
                     )
                     _add_port(file_node, "in", _port("in", "file_input"))
                     _add_port(file_node, "out", _port("out", "file_output"))
+                    for published in spec.get("published_names", []):
+                        if (module_name, published) in produced_inputs or published in likelihood_inputs:
+                            node = get_variable_node(published, layer_id, role="observable")
+                            _add_edge(edges, edge_keys, file_id, "out", node, "in", "fileflow")
                     for source_name in spec.get("source_names") or []:
                         source_node = get_variable_node(
                             source_name,
@@ -998,7 +701,7 @@ def build_flowchart_scene_from_config(
                         },
                     )
                     produced_names = list(spec.get("produced_names") or [])
-                    if spec["id"] in file_input_names:
+                    if spec["id"] in consumed_names:
                         produced_names.append(spec["id"])
                     for target_name in _unique_names(produced_names):
                         target_node = get_variable_node(
@@ -1045,6 +748,22 @@ def build_flowchart_scene_from_config(
                             metadata={"module": module_name, "output": spec["id"]},
                         )
 
+    # Data dependencies already have their variable/file paths. Draw an
+    # explicit ordering or installation edge only when no such path exists.
+    for name, spec in module_specs.items():
+        producers = set(spec.get("input_producers", {}).values())
+        libraries = spec.get("library_prerequisites", [])
+        for prerequisite in [*libraries, *sorted(set(spec.get("upstream_modules", [])) - producers)]:
+            source = prerequisite
+            if prerequisite in libraries:
+                source = f"lib::{prerequisite}"
+                _add_node(nodes_by_id, layer_nodes, source, kind="module", role="library",
+                          layer=1, label=prerequisite, metadata={"module_type": "LibDeps"})
+            target_port = f"requires::{source}"
+            _add_port(nodes_by_id[source], "out", _port("ready", "dependency"))
+            _add_port(nodes_by_id[name], "in", _port(target_port, "dependency", label=prerequisite))
+            _add_edge(edges, edge_keys, source, "ready", name, target_port, "dataflow",
+                      metadata={"relation": "required_modules"})
     nodes: list[dict[str, Any]] = []
     for node in nodes_by_id.values():
         node.pop("_port_keys", None)
@@ -1061,7 +780,7 @@ def build_flowchart_scene_from_config(
         ]
         layer_name = _layer_name(layer_id)
         if layer_id == 1:
-            label = "Parameters"
+            label = "Parameters / LibDeps" if any(n.startswith("lib::") for n in layer_nodes[layer_id]) else "Parameters"
         elif labels:
             label = ", ".join(labels)
         else:
@@ -1167,9 +886,12 @@ def build_flowchart_scene(
             "Operas": {"Modules": opera} if opera else {},
         }
         # Plan-only fallback also omits Likelihood nodes by default.
-        scene = build_flowchart_scene_from_config(
-            synthetic, include_likelihood=False
-        )
+        specs, _ = _collect_modules_and_layers(synthetic, include_likelihood=False)
+        layers = {}
+        for step in normalized:
+            if step.name in specs:
+                layers.setdefault(step.layer + 2, []).append(step.name)
+        scene = _build_scene(synthetic, specs, layers)
         scene.setdefault("metadata", {})["producer"] = producer
         return scene
 

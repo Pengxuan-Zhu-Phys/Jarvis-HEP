@@ -461,6 +461,25 @@ def validate_task_config(
         )
     )
 
+    if report.ok:
+        from jarvishep2.workflow import dependency_layers, resolve_workflow
+
+        try:
+            dependency_layers({
+                lib["name"]: set(lib.get("required_modules") or [])
+                for lib in (config.get("LibDeps") or {}).get("Modules") or []
+            })
+        except ValueError as exc:
+            report.add(issue("error", "JV2-MOD-010", "LibDeps.Modules", str(exc)))
+        try:
+            resolve_workflow(
+                (config.get("Calculators") or {}).get("Modules"),
+                (config.get("Operas") or {}).get("Modules"),
+                config=config,
+            )
+        except ValueError as exc:
+            report.add(issue("error", "JV2-MOD-010", "$", str(exc)))
+
     cm = bool(check_modules)
 
     from jarvishep2.operas_units import static_issues

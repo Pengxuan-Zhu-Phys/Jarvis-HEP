@@ -43,7 +43,6 @@ from jarvishep2.redis_queue import (
 from jarvishep2.log_kv import is_expected_failure
 from jarvishep2.sample import Sample, materialize_failure_artifacts
 from jarvishep2.sample import ExecutionStep
-from jarvishep2.workflow import max_layer_width, resolve_module_layers
 
 from jarvishep2.runtime.sample_executor import SampleExecutor, stamp_task_sample_bucket
 
@@ -268,7 +267,9 @@ class Worker(Process):
         layer_width = max(
             1,
             int(self.worker_config.get("subprocess_max_concurrency", 0) or 0),
-            max_layer_width(resolve_module_layers(calculator_configs)),
+            # The task already carries its resolved layers. Only calculators in
+            # the current layer are submitted to this subprocess scheduler.
+            len(self._calculators),
         )
         self._scheduler = AsyncSubprocessScheduler(
             SubprocessRuntimeConfig(

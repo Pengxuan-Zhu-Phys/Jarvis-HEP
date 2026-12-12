@@ -50,7 +50,7 @@ _CALC_MODULE_FIELD_HELP: dict[str, str] = {
     "path": "Install / pack path for this calculator (tokens allowed, quote &J/...).",
     "source": "Optional source tree copied or linked into path.",
     "clone_shadow": "When true, use a shadow clone of the pack for this sample.",
-    "required_modules": "Other Calculators.Modules names that must run first.",
+    "required_modules": "Explicit module or LibDeps prerequisites. Matching IO names supply workflow dependencies automatically.",
     "installation": "One-time install commands (string or {cmd,cwd}).",
     "initialization": "Per-run init commands before execution.",
     "timeout": "Wall-clock timeout seconds for this module.",
@@ -70,7 +70,7 @@ _OPERAS_FIELD_HELP: dict[str, str] = {
     ),
     "call_mode": "call (sync) or acall (async wrapper).",
     "selection": "Optional expression; false skips this Opera for the sample.",
-    "required_modules": "Calculator/Opera names that must finish first.",
+    "required_modules": "Explicit module or LibDeps prerequisites in addition to dependencies inferred from IO.",
     "kwargs": "Static keyword args merged into the operator call.",
     "timeout_sec": "Optional timeout seconds.",
     "input": (

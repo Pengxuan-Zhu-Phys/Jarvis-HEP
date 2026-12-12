@@ -296,16 +296,17 @@ def execution_identity(config: Mapping[str, Any]) -> dict[str, Any] | None:
         first = problems[0]
         raise UnitBridgeError(first.message, code=first.code, path=first.path)
     from importlib.metadata import version
-    from jarvishep2.workflow import resolve_module_layers
+    from jarvishep2.workflow import resolve_workflow
+    from jarvishep2.calculator_modes import expand_calculator_modes
 
-    layers = resolve_module_layers(modules(config))
     owners: dict[tuple[int, str], str] = {}
     declarations = []
     calculators = config.get("Calculators") or {}
     calc_modules = (
         specs(calculators, "Modules") if isinstance(calculators, Mapping) else []
     )
-    calc_layers = resolve_module_layers(calc_modules)
+    layers = resolve_workflow(calc_modules, modules(config), config=config).layers
+    calc_modules = expand_calculator_modes(calc_modules)
     calc_owners = {}
     for module in calc_modules:
         execution = module.get("execution") or {}
@@ -314,7 +315,7 @@ def execution_identity(config: Mapping[str, Any]) -> dict[str, Any] | None:
                 name = variable.get("name")
                 if not name:
                     continue
-                key = (calc_layers[module["name"]], name)
+                key = (layers[module["name"]], name)
                 if key in calc_owners and calc_owners[key] != module["name"]:
                     raise UnitBridgeError(
                         f"same-layer calculator output {name!r}", code="JV2-UNIT-001"

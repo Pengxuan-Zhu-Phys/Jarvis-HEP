@@ -20,7 +20,7 @@ from jarvishep2.base import decode_path
 from jarvishep2.command_parser import DEFAULT_LIBDEPS_PATH, CommandParser, ResolvedExecutable
 from jarvishep2.log_kv import format_command_header, format_command_summary
 from jarvishep2.sample_logger import SampleLogger
-from jarvishep2.workflow import resolve_module_layers
+from jarvishep2.workflow import dependency_layers
 
 
 LIBRARY_INSTALL_STAMP_BASENAME = ".jarvis_install_stamp.json"
@@ -301,9 +301,7 @@ class LibraryInstaller:
                     f"Library '{spec.name}' requires unknown module(s): {', '.join(unknown)}"
                 )
         try:
-            layer_map = resolve_module_layers(
-                [{"name": spec.name, "required_modules": list(spec.required_modules)} for spec in self.modules]
-            )
+            layer_map = dependency_layers({spec.name: set(spec.required_modules) for spec in self.modules})
         except ValueError as exc:
             raise LibraryInstallError(str(exc)) from exc
         for spec in self.modules:

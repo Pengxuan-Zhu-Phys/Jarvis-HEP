@@ -145,7 +145,6 @@ def expand_calculator_modes(modules: Sequence[Mapping[str, Any]] | None) -> list
                 expanded.append(_final_mode_config(parent, mode))
 
     children = _module_children(source)
-    known = {str(item.get("name") or "").strip() for item in expanded}
     for child in expanded:
         own_name = str(child.get("name") or "").strip()
         raw_deps = child.get("required_modules")
@@ -162,9 +161,6 @@ def expand_calculator_modes(modules: Sequence[Mapping[str, Any]] | None) -> list
                     for dependency in children[name]
                     if dependency != own_name
                 )
-            elif name in known or name in children:
-                if name != own_name:
-                    dependencies.append(name)
             else:
                 dependencies.append(name)
         child["required_modules"] = list(dict.fromkeys(dependencies))

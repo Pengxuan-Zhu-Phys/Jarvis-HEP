@@ -69,6 +69,7 @@ class SamplingVirtual:
             calculator_modules=self._calculator_modules,
             include_likelihood=include_likelihood,
             include_nuisance=include_nuisance,
+            config=self.config,
         )
 
     def _build_sample(self, u_coords: np.ndarray | list[float] | None = None) -> Sample:
