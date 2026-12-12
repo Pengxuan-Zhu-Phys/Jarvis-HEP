@@ -189,14 +189,14 @@ def test_output_copy_survives_pack_reuse_only_until_sample_finishes(tmp_path, sa
 
 
 def test_real_calculator_check_keeps_physics_without_sample_tree(tmp_path):
-    from test_core_run_distributed import CHECK_MODULES_YAML, FIXTURES, _stop_factory_workers
+    from test_core_run_distributed import FIXTURES, _copy_check_project, _stop_factory_workers
     from test_worker_calculator import _start_tcp_fakeredis, _normalize_database_records
 
     _stop_factory_workers()
     server, redis_config = _start_tcp_fakeredis()
     core = Jarvis2Core()
     try:
-        core.load_task_yaml(CHECK_MODULES_YAML, check_modules=True)
+        core.load_task_yaml(_copy_check_project(tmp_path), check_modules=True)
         core.config["EnvReqs"].setdefault("V2", {})["store_samples"] = False
         core.config["task_result_dir"] = str(tmp_path)
         core.config["Runtime"]["redis"] = redis_config

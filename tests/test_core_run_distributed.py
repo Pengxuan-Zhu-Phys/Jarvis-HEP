@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -25,6 +27,16 @@ TESTS_ROOT = os.path.dirname(__file__)
 PARITY_PROJECT = os.path.join(TESTS_ROOT, "parity_project")
 FIXTURES = os.path.join(TESTS_ROOT, "fixtures", "parity_m1")
 CHECK_MODULES_YAML = os.path.join(PARITY_PROJECT, "check_modules.yaml")
+
+
+def _copy_check_project(tmpdir):
+    """Keep the runtime's flowchart and other scan products outside the fixtures."""
+    source = Path(PARITY_PROJECT)
+    project = Path(tmpdir) / "project"
+    project.mkdir()
+    for directory in ("calculators", "data"):
+        shutil.copytree(source / directory, project / directory)
+    return shutil.copy2(CHECK_MODULES_YAML, project)
 
 
 def _stop_factory_workers() -> None:
@@ -64,7 +76,7 @@ class CoreRunDistributedTests(unittest.TestCase):
                     expected_files = json.load(handle)
 
                 core = Jarvis2Core()
-                core.load_task_yaml(CHECK_MODULES_YAML, check_modules=True)
+                core.load_task_yaml(_copy_check_project(tmpdir), check_modules=True)
                 core.config["task_result_dir"] = tmpdir
                 core.config["Runtime"]["redis"] = redis_config
                 core.runtime = core.config["Runtime"]
