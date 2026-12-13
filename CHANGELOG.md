@@ -5,11 +5,17 @@ User guides and reference documentation are available in
 
 ## Unreleased
 
+- Task cards can add packages to `EnvReqs.Python.Dependencies` while retaining
+  project requirements. For a matching package name, only fields specified by the
+  task override the defaults. An explicit empty list still clears the package checks.
 - Jarvis orders per-point Calculator and Operas steps from their declared files,
   observables and expressions. The flowchart shows the same dependencies used by
   Workers. Existing `required_modules` entries still specify library prerequisites
   or additional execution order. Validation reports dependency cycles and
   ambiguous producers before a scan starts.
+- `Jarvis run --resume` on a scan that has no points left to calculate keeps the
+  existing `run_summary` files. Before, it replaced the point counts, run time and
+  speed of the original run.
 
 ## 2.1.4 — 2026-12-13
 ### Changed

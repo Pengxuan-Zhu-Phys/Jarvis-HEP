@@ -6,11 +6,13 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
 import yaml
+from packaging.utils import canonicalize_name
 
 from jarvishep2.cardload.yaml_loader import DuplicateYamlKeyError, UniqueKeySafeLoader
 
@@ -80,6 +82,32 @@ def _deep_merge(defaults: Mapping[str, Any], overrides: Mapping[str, Any]) -> di
             merged[key] = _deep_merge(current, value)
         else:
             merged[key] = deepcopy(value)
+    return merged
+
+
+def _merge_python_requirements(defaults: Mapping[str, Any], task: Mapping[str, Any]) -> dict[str, Any]:
+    merged = _deep_merge(defaults, task)
+    baseline = defaults.get("Dependencies")
+    overrides = task.get("Dependencies")
+    if not isinstance(baseline, list) or not isinstance(overrides, list) or not overrides:
+        return merged
+
+    def package_name(entry: Any) -> str:
+        name = entry.get("name") if isinstance(entry, Mapping) else None
+        return canonicalize_name(name.strip()) if isinstance(name, str) else ""
+
+    dependencies = deepcopy(baseline)
+    positions: dict[str, deque[int]] = defaultdict(deque)
+    for index, entry in enumerate(dependencies):
+        if name := package_name(entry):
+            positions[name].append(index)
+    for entry in overrides:
+        matches = positions.get(package_name(entry))
+        if matches:
+            dependencies[matches.popleft()].update(deepcopy(entry))
+        else:
+            dependencies.append(deepcopy(entry))
+    merged["Dependencies"] = dependencies
     return merged
 
 
@@ -371,7 +399,10 @@ def load_task_yaml(path: str) -> dict[str, Any]:
             continue
         existing = resolved_envreqs[key]
         if isinstance(default, Mapping) and isinstance(existing, Mapping):
-            resolved_envreqs[key] = _deep_merge(default, existing)
+            if key == "Python":
+                resolved_envreqs[key] = _merge_python_requirements(default, existing)
+            else:
+                resolved_envreqs[key] = _deep_merge(default, existing)
     if v2_settings:
         resolved_envreqs["V2"] = v2_settings
     if resolved_envreqs:

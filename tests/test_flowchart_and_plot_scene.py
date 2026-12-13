@@ -707,7 +707,8 @@ class PlotSceneEmitTests(unittest.TestCase):
                 planes.append(pair)
                 self.assertEqual(coords["c"], {"expr": "LogL"})
                 self.assertEqual(layer["data"], [{"source": "samples"}])
-                self.assertTrue(all("style" not in item for item in fig["layers"]))
+                self.assertEqual(layer["style"], {"marker": "."})
+                self.assertTrue(all("style" not in item for item in fig["layers"][1:]))
                 self.assertEqual(len(fig["layers"]), 2 if pair == ("mu", "m12") else 1)
             self.assertEqual(planes, [("mu", "m12"), ("m0", "m12"), ("m0", "mu")])
 

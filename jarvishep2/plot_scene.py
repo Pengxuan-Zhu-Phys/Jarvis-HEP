@@ -505,6 +505,7 @@ def _projection_figure(
         layers.append({
             "name": "scatter", "data": [{"source": "samples"}],
             "axes": "ax", "method": "scatter", "coordinates": coordinates,
+            "style": {"marker": "."},
         })
 
     for index, poly in enumerate(polylines):

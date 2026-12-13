@@ -67,6 +67,9 @@ class TaskConfigCompatibilityTests(unittest.TestCase):
                     "      version: '>=3.10'\n"
                     "  Python:\n"
                     "    version: '>=3.10'\n"
+                    "    Dependencies:\n"
+                    "      - {name: numpy, required: true}\n"
+                    "      - {name: example_pkg, version: '>=2', required: false}\n"
                     "  CERN_ROOT:\n"
                     "    required: true\n"
                     "    version: '>=6.20'\n"
@@ -86,6 +89,21 @@ class TaskConfigCompatibilityTests(unittest.TestCase):
                 )
 
             config = load_task_yaml(task_path)
+            defaults = [
+                {"name": "numpy", "required": True},
+                {"name": "example_pkg", "version": ">=2", "required": False},
+            ]
+            self.assertEqual(config["EnvReqs"]["Python"]["Dependencies"], defaults)
+            local = [{"name": "Example-Pkg", "required": True}, {"name": "torch", "version": ">=2"}]
+            expected = [defaults[0], {**defaults[1], **local[0]}, local[1]]
+            for entries, result in ((local, expected), ([], [])):
+                with self.subTest(entries=entries):
+                    task = {**config.raw_task_card["EnvReqs"], "Python": {"Dependencies": entries}}
+                    with open(task_path, "w", encoding="utf-8") as handle:
+                        yaml.safe_dump({"EnvReqs": task}, handle)
+                    loaded = load_task_yaml(task_path)
+                    self.assertEqual(loaded["EnvReqs"]["Python"]["Dependencies"], result)
+                    self.assertEqual(loaded.raw_task_card["EnvReqs"]["Python"]["Dependencies"], entries)
 
         self.assertEqual(config["Runtime"]["mode"], "redis")
         self.assertEqual(config["Runtime"]["workers"], 4)

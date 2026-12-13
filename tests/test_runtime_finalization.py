@@ -52,6 +52,33 @@ def test_summary_failure_still_releases_lock_and_stops_workers():
     assert core._shutdown_done is True
 
 
+def test_resume_without_new_points_keeps_the_existing_run_summary(tmp_path, subtests):
+    from jarvishep2.runtime.core import Jarvis2Core
+    cases = (
+        # policy, restored points, points counted now, summary exists, summary kept
+        ("resume", 0, 0, True, True),    # nested and MCMC restore no point count
+        ("resume", 16, 16, True, True),  # Grid, Random, Bridson and CSV restore it
+        ("resume", 16, 20, True, False),
+        ("resume", 0, 0, False, False),
+        ("fresh", 0, 0, True, False),
+    )
+    for number, (policy, restored, counted, exists, kept) in enumerate(cases):
+        with subtests.test(policy=policy, restored=restored, counted=counted, exists=exists):
+            output = tmp_path / str(number)
+            output.mkdir()
+            files = {kind: output / f"run_summary.{kind}" for kind in ("json", "csv", "txt")}
+            if exists:
+                for path in files.values():
+                    path.write_text("previous")
+            core = Jarvis2Core({"Sampling": {"Method": "Grid"}, "task_result_dir": str(output)})
+            core._resume_policy, core._persisted_records_count = policy, restored
+            core.factory = mock.Mock(workers=[])
+            core.factory.get_run_metrics.return_value = {"submitted": counted, "ok": counted, "failed": 0}
+            paths = core.write_run_summary()
+            assert paths == {kind: str(path) for kind, path in files.items()}
+            assert all((path.read_text() == "previous") == kept for path in files.values())
+
+
 def test_archiver_timeout_forces_cleanup_and_reports_unclean_exit_on_retry():
     core = _core()
     factory = core.factory

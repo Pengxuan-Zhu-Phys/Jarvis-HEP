@@ -1497,6 +1497,19 @@ class Jarvis2Core:
                         summary["niter"] = int(sampler_summary["niter"])
             except Exception as exc:
                 self._logger.warning("sampler_summary export failed -> %s", exc)
+        previous = os.path.join(os.path.abspath(os.path.expanduser(task_result_dir)), "run_summary.json")
+        # The sample counters start from the restored count, so an equal count
+        # means that this run calculated nothing.
+        if (
+            self._resume_policy == "resume"
+            and int(metrics.get("submitted") or 0) <= self._persisted_records_count
+            and os.path.isfile(previous)
+        ):
+            self._logger.warning(
+                "This resume calculated no new points. Keeping the existing run summary: %s", previous
+            )
+            root = os.path.splitext(previous)[0]
+            return {kind: f"{root}.{kind}" for kind in ("json", "csv", "txt")}
         paths = RunSummaryRenderer().write_outputs(summary, task_result_dir)
         try:
             # End-of-scan performance block in the main Jarvis-HEP log / console.

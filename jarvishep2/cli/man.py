@@ -184,7 +184,10 @@ _ENVREQS_NESTED_PAGES: dict[str, tuple[str, dict[str, str], str]] = {
         "V1-compatible Python requirement block. Values are commonly inherited from the project default YAML.",
         {
             "version": "Minimum Python version, for example >=3.10.",
-            "Dependencies": "Python package requirement entries (list).",
+            "Dependencies": (
+                "Task entries add packages to the project defaults or override fields for a matching "
+                "package name. Omit this list to inherit all entries. Use [] to clear it."
+            ),
         },
         "Python:\n  version: \">=3.10\"",
     ),
