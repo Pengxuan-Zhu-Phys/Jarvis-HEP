@@ -3,6 +3,12 @@ name: Verify Jarvis-HEP release
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to verify (e.g. v2.1.5)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,6 +21,8 @@ jobs:
     steps:
       - name: Check out the release tag
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v7
@@ -22,16 +30,16 @@ jobs:
           python-version: "3.10"
           cache: pip
 
-      - name: Install release test tools and Redis
+      - name: Install release test tools, Redis and Fira Code
         run: |
           python -m pip install --upgrade pip
           python -m pip install pytest fakeredis colorlog tomli
           sudo apt-get update
-          sudo apt-get install -y redis-server
+          sudo apt-get install -y redis-server fonts-firacode
 
       - name: Verify release identity
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
           python - <<'PY'
           import os
