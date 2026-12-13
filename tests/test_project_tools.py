@@ -345,6 +345,7 @@ class OfficialLibraryTests(unittest.TestCase):
         self.assertTrue(projects)
         names = {p["name"] for p in projects}
         self.assertIn("EggBox", names)
+        self.assertIn("CMSSM-DM", names)
         egg = next(p for p in projects if p["name"] == "EggBox")
         self.assertEqual(egg["access"], "public")
         self.assertFalse(egg["requires_key"])
@@ -614,7 +615,7 @@ class OfficialLibraryTests(unittest.TestCase):
         self.assertIn("EggBox", rendered)
         self.assertIn("KEY REQUIRED", rendered)
         self.assertIn("COMPATIBILITY", rendered)
-        self.assertIn("bin/Example_Bridson_Operas.yaml", rendered)
+        self.assertIn("bin/Example_Bridson_Opera.yaml", rendered)
 
     def test_main_project_passthrough(self) -> None:
         code = main(["project", "-h"])

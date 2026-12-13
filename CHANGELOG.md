@@ -5,6 +5,11 @@ User guides and reference documentation are available in
 
 ## Unreleased
 
+- Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card
+  to score proposals.
+- The bundled project catalog includes the updated EggBox example and the
+  CMSSM-DM scans from the paper.
+
 - Task cards can add packages to `EnvReqs.Python.Dependencies` while retaining
   project requirements. For a matching package name, only fields specified by the
   task override the defaults. An explicit empty list still clears the package checks.

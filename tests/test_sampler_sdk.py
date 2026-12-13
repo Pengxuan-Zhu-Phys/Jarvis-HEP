@@ -1,4 +1,4 @@
-"""Jarvis-HEP requires the SDK release that externalizes LatinHypercube (1.1.2)."""
+"""Check the installed sampler SDK and the version bounds advertised by Jarvis-HEP."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ def test_installed_sdk_meets_minimum() -> None:
 
     installed = require_sampler_sdk()
     assert installed == version("Jarvis-HEP-Sampler") == jarvis_hep_sampler.__version__
-    assert SDK_SPECIFIER == ">=1.2.1"
+    assert SDK_SPECIFIER == ">=1.2.2"
 
 
 def test_sdk_requirement_rejects_older_releases(subtests, monkeypatch):
-    for installed in ["0.1.0", "1.0.0", "1", "1.0.2", "1.0.3", "1.1.0", "1.1.1", "1.1.2", "1.1.3", "1.2.0rc1"]:
+    for installed in ["0.1.0", "1.0.0", "1", "1.0.2", "1.0.3", "1.1.0", "1.1.1", "1.1.2", "1.1.3", "1.2.0rc1", "1.2.1", "1.2.2rc1"]:
         with subtests.test(installed=installed):
             monkeypatch.setattr("jarvishep2.sampler_sdk.version", lambda name: installed)
             with pytest.raises(SamplerSDKError, match=SDK_SPECIFIER):
@@ -28,7 +28,7 @@ def test_sdk_requirement_rejects_older_releases(subtests, monkeypatch):
 
 
 def test_sdk_requirement_accepts_minimum_and_newer(subtests, monkeypatch):
-    for installed in ["1.2.1", "1.3.0", "2.0.0"]:
+    for installed in ["1.2.2", "1.3.0", "2.0.0"]:
         with subtests.test(installed=installed):
             monkeypatch.setattr("jarvishep2.sampler_sdk.version", lambda name: installed)
             assert require_sampler_sdk() == installed

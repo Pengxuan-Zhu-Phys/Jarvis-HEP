@@ -59,7 +59,7 @@ From a source checkout:
 python3 -m pip install -e .
 ```
 
-Jarvis-HEP requires `Jarvis-HEP-Sampler>=1.2.1` (no upper bound); pip installs it with Jarvis-HEP. For development, install the sibling SDK checkout if you are changing it, then this checkout and the test tools:
+Jarvis-HEP requires `Jarvis-HEP-Sampler>=1.2.2` (no upper bound); pip installs it with Jarvis-HEP. For development, install the sibling SDK checkout if you are changing it, then this checkout and the test tools:
 
 ```bash
 python3 -m pip install -e ../Jarvis-HEP-Sampler

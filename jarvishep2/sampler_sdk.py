@@ -1,7 +1,7 @@
 """Installed Jarvis-HEP-Sampler release required by this Jarvis-HEP.
 
 The plug-in CLI, registry, and scan identity all use this package. The floor is
-1.2.1, which adds the optional checkpoint hooks; there is no upper bound.
+1.2.2, which supports card-aware proposals for generational samplers; there is no upper bound.
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ from importlib.metadata import PackageNotFoundError, version
 from packaging.version import InvalidVersion, Version
 
 SDK_DISTRIBUTION = "Jarvis-HEP-Sampler"
-SDK_SPECIFIER = ">=1.2.1"
-_MIN_VERSION = Version("1.2.1")
+SDK_SPECIFIER = ">=1.2.2"
+_MIN_VERSION = Version("1.2.2")
 
 
 class SamplerSDKError(RuntimeError):

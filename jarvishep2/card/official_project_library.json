@@ -10,16 +10,30 @@
     {
       "name": "EggBox",
       "category": "sampling",
-      "summary": "Bridson + Jarvis-Operas standalone example (public share package).",
-      "entrypoint": "bin/Example_Bridson_Operas.yaml",
-      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/Eggbox_share_081916_01.tar.gz",
+      "summary": "EggBox sampling examples with Calculator and Opera scan cards and the DNN and SliceMCMC plugins.",
+      "entrypoint": "bin/Example_Bridson_Opera.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/EggBox_share_121312_02.tar.gz",
       "archive_root": ".",
       "access": "public",
       "requires_key": false,
       "encryption": {
         "scheme": "none"
       },
-      "compatibility_notes": "Open share example; runtime outputs and generated images are excluded."
+      "compatibility_notes": "Includes deps/DNN.py and deps/SliceMCMC.py. Only the DNN cards require PyTorch (torch >= 2.0)."
+    },
+    {
+      "name": "CMSSM-DM",
+      "category": "physics",
+      "summary": "CMSSM neutralino relic-density scans with three spectrum generators and micrOMEGAs, including paired results and figures.",
+      "entrypoint": "bin/CMSSM_SPheno.yaml",
+      "archive_url": "https://github.com/Pengxuan-Zhu-Phys/Jarvis-Examples/releases/download/latest/CMSSM-DM_share_121306_01.tar.gz",
+      "archive_root": ".",
+      "access": "public",
+      "requires_key": false,
+      "encryption": {
+        "scheme": "none"
+      },
+      "compatibility_notes": "Six cards for SPheno, SOFTSUSY and FlexibleSUSY with micrOMEGAs, source archives, three matched 10,000-point CSV tables and the Figure 10 plots."
     },
     {
       "name": "Eggbox-V1",
