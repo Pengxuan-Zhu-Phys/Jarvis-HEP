@@ -3,8 +3,7 @@
 User guides and reference documentation are available in
 [Jarvis-Books/Docs/Jarvis-HEP](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/README.md).
 
-## Unreleased
-
+## 2.1.5 — 2026-12-13
 - Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card
   to score proposals.
 - Require Jarvis-HEP-Portal 1.5.6 or later, which keeps SLHA blocks at several
