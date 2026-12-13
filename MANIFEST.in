@@ -4,6 +4,7 @@ recursive-include tests *.py *.yaml *.csv
 
 # Git ignores do not control source distributions.
 exclude jhrel
+exclude tests/jforge-tests.yaml
 prune docs
 prune .github
 prune .claude
