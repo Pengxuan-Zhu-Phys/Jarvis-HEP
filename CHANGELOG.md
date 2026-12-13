@@ -9,6 +9,8 @@ User guides and reference documentation are available in
   to score proposals.
 - Require Jarvis-HEP-Portal 1.5.6 or later, which keeps SLHA blocks at several
   scales and labels mixed sfermions, and JarvisPLOT 2.1.17 or later.
+- Require Jarvis-Operas 1.6.1 or later. With Typer 0.27 or later, the help pages
+  of `Jarvis operas` stopped with an error in earlier versions.
 - The bundled project catalog includes the updated EggBox example and the
   CMSSM-DM scans from the paper.
 - Task cards can add packages to `EnvReqs.Python.Dependencies` while retaining

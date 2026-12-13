@@ -87,7 +87,7 @@ EnvReqs:
         version: ">=1.2.2"
       - name: Jarvis-Operas
         required: true
-        version: ">=1.6.0"
+        version: ">=1.6.1"
       - name: JarvisPLOT
         required: true
         version: ">=2.1.17"
