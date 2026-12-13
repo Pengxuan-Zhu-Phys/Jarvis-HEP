@@ -81,7 +81,7 @@ EnvReqs:
       # V2 ecosystem packages promoted to core install dependencies.
       - name: Jarvis-HEP-Portal
         required: true
-        version: ">=1.5.5"
+        version: ">=1.5.6"
       - name: Jarvis-HEP-Sampler
         required: true
         version: ">=1.2.2"
@@ -90,7 +90,7 @@ EnvReqs:
         version: ">=1.6.0"
       - name: JarvisPLOT
         required: true
-        version: ">=2.1.14"
+        version: ">=2.1.17"
       - name: typer
         required: true
         version: ">=0.25.0"

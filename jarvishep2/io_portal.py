@@ -40,7 +40,7 @@ def _import_portal():
         )
     except ImportError as exc:
         raise ImportError(
-            "Calculator I/O requires Jarvis-HEP-Portal>=1.5.5. "
+            "Calculator I/O requires Jarvis-HEP-Portal>=1.5.6. "
             "Install it with `pip install -U Jarvis-HEP-Portal`."
         ) from exc
     return IOContext, MissingAdapterError, create_entry_point_registry

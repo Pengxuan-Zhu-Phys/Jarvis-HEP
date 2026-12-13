@@ -7,9 +7,10 @@ User guides and reference documentation are available in
 
 - Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card
   to score proposals.
+- Require Jarvis-HEP-Portal 1.5.6 or later, which keeps SLHA blocks at several
+  scales and labels mixed sfermions, and JarvisPLOT 2.1.17 or later.
 - The bundled project catalog includes the updated EggBox example and the
   CMSSM-DM scans from the paper.
-
 - Task cards can add packages to `EnvReqs.Python.Dependencies` while retaining
   project requirements. For a matching package name, only fields specified by the
   task override the defaults. An explicit empty list still clears the package checks.

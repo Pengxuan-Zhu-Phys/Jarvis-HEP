@@ -105,7 +105,7 @@ def _schema_catalog() -> tuple[dict[str, Any], Registry]:
 
     portal = get_io_registry()
     if not callable(getattr(portal, "schema_for", None)):
-        raise RuntimeError("Calculator IO schemas require Jarvis-HEP-Portal >= 1.5.5.")
+        raise RuntimeError("Calculator IO schemas require Jarvis-HEP-Portal >= 1.5.6.")
     manifest["io"] = {}
     ids = {schema["$id"] for schema in schemas}
     for direction in ("input", "output"):
