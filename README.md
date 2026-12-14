@@ -123,11 +123,11 @@ your detected system.
 
 The default install includes every Jarvis runtime dependency: the Redis Python
 client, `msgpack`, `aiofiles`, Textual Monitor, `Jarvis-HEP-Portal`,
-`Jarvis-HEP-Sampler`, `Jarvis-Operas`, and [JarvisPLOT](https://github.com/Pengxuan-Zhu-Phys/JarvisPLOT).
+`Jarvis-HEP-Sampler`, `Jarvis-Operas`, and [JarvisPLOT](https://github.com/Pengxuan-Zhu-Phys/Jarvis-PLOT).
 Jarvis does not publish optional dependency groups.
 
-For the complete installation guide, Redis options, and project-packaging
-workflow, see the [installation guide](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/INSTALL.md).
+See [Installation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/tutorial/Installation/) for the complete guide and
+[Standalone projects](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/running/project/) for how to pack a project.
 
 External feedback samplers are supported with SDK host contract 4. Load the SDK's
 `examples/SliceMCMC.py`, then run its `examples/SliceMCMC.eggbox.task.yaml` with
@@ -138,8 +138,8 @@ External samplers that define both `checkpoint(state)` and `resume(setup, saved)
 can resume from `runtime.pickle` with the same card. Plugins with neither hook
 can run normally. `EnvReqs.V2.checkpoint.heartbeat` controls snapshot requests
 (default 30 seconds). The checkpoint process writes snapshots independently
-of evaluation archiving. The feedback adapter records the saved chain prefix. See the
-[feedback sampler contract](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP-Sampler/FEEDBACK_MCMC_DESIGN.md).
+of evaluation archiving. The feedback adapter records the saved chain prefix. See
+[Write and load your own sampler](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/samplers/external/).
 
 ## First run
 
@@ -260,7 +260,7 @@ Changing unit bindings, policy, contract or JO version refuses resume. Other
 samplers support fresh unit execution; their unit-enabled resume is rejected.
 `Jarvis check` appends independent test batches. Validate checks unit syntax;
 run/check preflight verifies the actual registered contract before evaluation.
-See [unit design and acceptance](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/design/operas-units.md).
+See [Units](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/package/units/).
 
 ## CLI workflow
 
@@ -458,17 +458,17 @@ EnvReqs:
 Calculators still run normally, but their files are written to a temporary
 folder and deleted after each point. Results, error status for failed points,
 resume data and the main logs are kept; per-point files and per-point logs
-are not. See [SAMPLE storage](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/specs/sample-storage.md) for details.
+are not. See [`store_samples`](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/core/environment/#store_samples) for details.
 
 ## Documentation
 
 - [Online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/)
 - `Jarvis man` — built-in manual for every task-card field, with examples
-- [Installation guide](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/INSTALL.md) — installation, Redis setup, full command list, and
-  sharing projects
-- [SAMPLE storage](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/specs/sample-storage.md) — keeping or discarding per-point files
+- [Installation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/tutorial/Installation/) — installation and Redis setup
+- [Command-line reference](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/core/cli/) — all commands
+- [Standalone projects](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/running/project/) — packing and sharing projects
+- [`store_samples`](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/core/environment/#store_samples) — keeping or discarding per-point files
 - [CHANGELOG](https://github.com/Pengxuan-Zhu-Phys/Jarvis-HEP/blob/master/CHANGELOG.md) — changes in each release
-- [Developer documentation](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/README.md) — design, specifications and roadmap
 - [Project template](https://github.com/Pengxuan-Zhu-Phys/Jarvis-HEP/blob/master/jarvishep2/project_template/README.md) — what
   `Jarvis project create` puts in a new project
 
@@ -533,9 +533,6 @@ also include automated tests and acceptance runs managed with
 [Jarvis-Forge](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Forge).
 
 ## Development
-
-Developer documentation, including the change rules, architecture and
-roadmap, is in [Jarvis-Books](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Books/blob/main/Docs/Jarvis-HEP/README.md).
 
 ```bash
 python3 -m pip install -e .
