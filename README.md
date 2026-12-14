@@ -5,7 +5,7 @@ You describe a scan as a validated YAML task card; Jarvis generates parameter
 points, evaluates external calculators and/or Python operators in parallel, and
 archives observables, sample artifacts, logs, and run summaries.
 
-The distribution is named `Jarvis-HEP` (current source version `2.1.3`). Its
+The distribution is named `Jarvis-HEP` (current source version `2.1.5`). Its
 Python import package remains `jarvishep2`, and it exposes a single user-facing
 command: `Jarvis`.
 
@@ -589,22 +589,3 @@ python3 -m pytest -q tests/test_worker_failure.py
 Jarvis-HEP is released under the [MIT License](https://github.com/Pengxuan-Zhu-Phys/Jarvis-HEP/blob/master/LICENSE). Bundled third-party
 code keeps its own license (for example
 [Dynesty](https://github.com/Pengxuan-Zhu-Phys/Jarvis-HEP/blob/master/jarvishep2/sampling/Source/Dynesty/LICENSE)).
-
-## Releasing
-
-`jhrel` is a maintainer-local script, excluded from Git and distribution archives.
-
-Record changes in `CHANGELOG.md`, then run from this checkout (replace the
-example version with the intended release):
-
-```bash
-./jhrel 2.1.3 --dry
-./jhrel 2.1.3
-```
-
-`--dry` performs read-only source and release-note checks. The normal command
-requires a clean Git checkout, builds and checks the wheel and sdist, uploads
-to PyPI, refreshes the local version with `python3 -m pip install -e .`, and
-verifies the installed version. Only then does it commit the version, push the
-`vX.Y.Z` tag, and create a GitHub release with changelog notes. Configure Twine
-and `gh` authentication before publishing.
