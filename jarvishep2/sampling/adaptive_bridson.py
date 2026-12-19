@@ -2783,47 +2783,27 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         return None
 
     def absorb_generation(self, results: Sequence[Mapping[str, Any]]) -> None:
-        from jarvishep2.feedback_return import (
-            WIRE_LOGL_KEY,
-            feedback_logl,
-            is_unusable_logl,
-            normalize_feedback_record,
-        )
+        from jarvishep2.feedback_return import WIRE_LOGL_KEY, normalize_feedback_record
 
         for record in results:
             uuid = str(record.get("uuid", ""))
             index = self._uuid_to_index.get(uuid)
             if index is None:
                 continue
+            point = self._points[index]
             flat = normalize_feedback_record(record)
-            payload = dict(self._points[index].x)
-            for key, value in flat.items():
-                if key == "uuid":
-                    continue
-                if key == WIRE_LOGL_KEY:
-                    payload["LogL"] = value
-                    payload["logL"] = value
-                else:
-                    payload[str(key)] = value
-            target_expr = str(self._target_expression or "").strip()
-            target_is_logl = target_expr in {"LogL", "logL"}
-            if (
-                target_is_logl
-                and WIRE_LOGL_KEY in flat
-                and is_unusable_logl(feedback_logl(flat))
-            ):
-                self._points[index].f = None
-                self._failed_regions.append(
-                    {"uuid": uuid, "u": list(self._points[index].u)}
-                )
-                continue
-            try:
-                self._points[index].f = self._eval_target(payload)
-            except Exception:
-                self._points[index].f = None
-                self._failed_regions.append(
-                    {"uuid": uuid, "u": list(self._points[index].u)}
-                )
+            point.f = None
+            # A missing likelihood is normal for an observable-only target.
+            # A failed evaluation must never be scored from coordinates alone.
+            if flat.get("evaluation_outcome") != "failed":
+                payload = dict(point.x)
+                payload.update({key: value for key, value in flat.items()
+                                if key not in {"uuid", "evaluation_outcome"}})
+                if WIRE_LOGL_KEY in flat:
+                    payload["LogL"] = flat[WIRE_LOGL_KEY]
+                point.f = self._eval_target(payload)
+            if point.f is None:
+                self._failed_regions.append({"uuid": uuid, "u": list(point.u)})
 
     def _prune_to_indices(self, keep: Sequence[int]) -> None:
         """Keep only listed indices as the next generation's seed cloud."""

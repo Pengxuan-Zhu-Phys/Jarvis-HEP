@@ -241,6 +241,18 @@ class LiveBandUnitTests(unittest.TestCase):
         s._graph = s._make_graph()
         return s
 
+    def test_missing_and_nonfinite_targets_are_reported_as_failed_regions(self) -> None:
+        sampler = self._sampler_with_points(
+            [[0.1, 0.5], [0.5, 0.5], [0.9, 0.5]], [None] * 3, target=0.04,
+        )
+        sampler.absorb_generation([
+            {"uuid": "p0"},
+            {"uuid": "p1", "r2": float("nan")},
+            {"uuid": "p2", "r2": 0.04, "logL": "-inf"},
+        ])
+        self.assertEqual([p.f for p in sampler._points], [None, None, 0.04])
+        self.assertEqual([r["uuid"] for r in sampler._failed_regions], ["p0", "p1"])
+
     def test_loop_decisions_name_terminal_and_advance_transitions(self) -> None:
         s = self._sampler_with_points(
             [[0.5, 0.5]], [0.04], target=0.04
@@ -1291,6 +1303,57 @@ class LiveBandUnitTests(unittest.TestCase):
         self.assertIn("final_points_u", payload)
         self.assertIn("final_points_x", payload)
         self.assertIn("final_points_f", payload)
+
+@pytest.mark.parametrize("include_logl", [False, True])
+def test_failed_evaluations_finish_generation_without_scoring_inputs(tmp_path, include_logl):
+    from types import SimpleNamespace
+
+    from jarvishep2.runtime.factory import _Watchdog
+    from jarvishep2.runtime.worker import Worker
+    from jarvishep2.runtime.worker_config import build_worker_config
+    from jarvishep2.sample import Sample
+
+    config = _als_config(
+        redis_config={}, tmpdir=str(tmp_path), method_block={"target_expression": "x"},
+    )
+    config["Sampling"]["FeedbackReturn"] = {
+        "mode": "fields", "fields": ["x"], "include_logl": include_logl,
+    }
+    queue = make_fakeredis_queue()
+    sampler = AdaptiveBridsonSampler()
+    sampler.set_config(config)
+    sampler.set_redis(queue)
+    coords = [np.array([x, 0.5]) for x in (0.1, 0.5, 0.9)]
+    assert sampler._submit_generation(coords, generation=0) == 3
+    blueprint = build_worker_config(config, task_result_dir=str(tmp_path))
+    recovery = _Watchdog(SimpleNamespace(redis=queue, _worker_spawn_template=blueprint))
+    recovery.max_sample_retries = 0
+    exhausted = queue.pull_task_to_inflight("0", timeout=1)
+    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    worker = Worker(1, {}, blueprint)
+    worker._redis = queue
+    for status in ("Failed", "Completed"):
+        task = queue.pull_task_to_inflight("1", timeout=1)
+        worker._claimed_task = task
+        sample = Sample.from_task_dict(task)
+        sample.set_status(status)
+        if status == "Failed":
+            # A partial result must not salvage a failed evaluation.
+            sample.merge_observables({"x": 0.99, "LogL": 10.0})
+        worker._stage_and_submit(sample)
+
+    sampler._wait_generation(timeout=2)
+    assert not sampler._pending_uuids
+    first, second, third = sampler._points
+    assert first.uuid == exhausted["uuid"]
+    assert first.f is None and second.f is None
+    assert third.f == pytest.approx(third.x["x"])
+    assert [row["uuid"] for row in sampler._failed_regions] == [first.uuid, second.uuid]
+    assert queue.r.llen(FEEDBACK_QUEUE) == 0
+    assert [queue.pull_result(timeout=1)["status"] for _ in range(3)] == [
+        "Failed", "Failed", "Completed",
+    ]
+
 
 class FeedbackChannelTests(unittest.TestCase):
     def test_publish_and_pull_feedback(self) -> None:

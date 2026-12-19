@@ -6,6 +6,7 @@ Wire default::
     {"uuid": "...", "logL": -12.34}
 
 The versioned likelihood feedback distinguishes zero density from evaluation failure.
+Flat optimizer failures carry evaluation_outcome=failed even without logL.
 Extra optimizer fields are top-level siblings, never a nested observables bag.
 Sample lifecycle ``status`` stays on the archive path. Finite samplers use
 a separate compact terminal projection on the feedback channel:
@@ -151,10 +152,17 @@ def build_feedback_record(
         obs = dict(getattr(sample, "observables", None) or {})
         params = dict(getattr(sample, "params", None) or {})
     bag = {**params, **obs}
+    lifecycle = sample.get("status") if isinstance(sample, Mapping) else getattr(sample, "status", None)
+    if terminal_version is None and lifecycle == "Failed":
+        # Optimizers can score input coordinates alone. Do not expose partial
+        # outputs, and signal failure independently of the requested fields.
+        out["evaluation_outcome"] = "failed"
+        if include_logl:
+            out[WIRE_LOGL_KEY] = encode_feedback_float(float("-inf"))
+        return out
     if terminal_version is not None:
         if terminal_version != 1:
             raise ValueError("unsupported likelihood feedback version")
-        lifecycle = sample.get("status") if isinstance(sample, Mapping) else getattr(sample, "status", None)
         from jarvishep2.likelihood import require_log_density
 
         score = None
