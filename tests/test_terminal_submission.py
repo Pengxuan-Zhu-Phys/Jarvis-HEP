@@ -1,0 +1,152 @@
+"""Terminal publication and crash recovery across Worker and Watchdog."""
+from types import SimpleNamespace
+
+import pytest
+from redis.exceptions import ResponseError
+
+from jarvishep2.queue.redis_queue import (
+    ARCHIVE_QUEUE, FEEDBACK_QUEUE, OP_COUNT, SAMPLE_STATS, RedisQueue, make_fakeredis_queue,
+)
+from jarvishep2.runtime.factory import _Watchdog
+from jarvishep2.runtime.worker import Worker, submit_terminal_result
+from jarvishep2.sample import Sample
+from test_archive_backpressure import admission_redis as admission_redis
+
+
+def claim(queue, uuid="A", retries=0):
+    queue.push_task({
+        "uuid": uuid, "u_coords": [0.3], "sample_index": 7, "_retry_count": retries,
+        "feedback_queue": "hep:feedback:chain:2",
+    })
+    return queue.pull_task_to_inflight("0", timeout=1)
+
+
+def watchdog(queue, **config):
+    return _Watchdog(SimpleNamespace(redis=queue, _worker_spawn_template=config))
+
+
+def test_legacy_feedback_error_never_sets_ack_flag():
+    def fail(record):
+        raise ConnectionError("feedback unavailable")
+
+    worker = SimpleNamespace(
+        worker_config={"completion_feedback": True}, _inflight_submitted=True,
+        _redis=SimpleNamespace(submit_result=lambda info: None, publish_feedback=fail),
+    )
+    with pytest.raises(ConnectionError):
+        Worker._stage_and_submit(worker, Sample(uuid="A", sample_index=7))
+    assert not worker._inflight_submitted
+
+
+@pytest.mark.parametrize("codec", ["json", "msgpack"])
+def test_reply_lost_after_commit_cannot_publish_or_requeue_twice(codec, monkeypatch):
+    queue = make_fakeredis_queue(codec=codec)
+    task = claim(queue)
+    worker = Worker(0, {}, {"completion_feedback": True})
+    worker._redis = queue
+    worker._claimed_task = task
+    commit = queue.commit_inflight_result
+
+    def lose_reply(*args, **kwargs):
+        assert commit(*args, **kwargs)
+        raise ConnectionError("lost reply after commit")
+
+    monkeypatch.setattr(queue, "commit_inflight_result", lose_reply)
+    with pytest.raises(ConnectionError):
+        worker._stage_and_submit(Sample(uuid="A", sample_index=7, status="Completed"))
+    assert not worker._inflight_submitted
+    assert not watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert not commit("0", task, {"uuid": "A"}, None)
+    assert queue.r.llen(ARCHIVE_QUEUE) == 1
+    assert queue.poll_feedback_batch(2) == [
+        {"uuid": "A", "sample_index": 7, "terminal_status": "Completed"}
+    ]
+    assert int(queue.r.hget(SAMPLE_STATS, "running")) == 0
+    assert int(queue.r.get(OP_COUNT.format(kind="sample"))) == 1
+
+
+def test_exhaustion_failure_preserves_ownership_until_feedback_can_commit():
+    queue = make_fakeredis_queue()
+    task = claim(queue, retries=3)
+    recovery = watchdog(queue, completion_feedback=True)
+    queue.r.set(FEEDBACK_QUEUE, "invalid-list")
+    with pytest.raises(ResponseError, match="WRONGTYPE"):
+        recovery.requeue_in_flight_task({}, worker_id="0")
+    assert queue.get_inflight_task("0") == task
+    assert queue.r.llen(ARCHIVE_QUEUE) == 0
+    assert int(queue.r.hget(SAMPLE_STATS, "running")) == 1
+    queue.r.delete(FEEDBACK_QUEUE)
+    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert int(queue.r.hget(SAMPLE_STATS, "failed")) == 1
+    assert int(queue.r.hget(SAMPLE_STATS, "running")) == 0
+    assert queue.pull_result(timeout=1)["sample_index"] == 7
+    assert queue.poll_feedback_batch(2) == [
+        {"uuid": "A", "sample_index": 7, "terminal_status": "Failed"}
+    ]
+    claim(queue, uuid="B")
+    assert int(queue.r.hget(SAMPLE_STATS, "running")) == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("codec", ["json", "msgpack"])
+def test_real_redis_attempt_ownership_and_chain_feedback(admission_redis, codec):
+    import redis
+
+    client = redis.Redis(unix_socket_path=admission_redis, decode_responses=codec == "json")
+    queue = RedisQueue({"codec": codec}, client=client)
+    queue.init_archive_admission("test", 1)
+    old = claim(queue, retries=2)
+    recovery = watchdog(queue, plugin_feedback_version=1)
+    assert recovery.requeue_in_flight_task({}, worker_id="0")
+    current = queue.pull_task_to_inflight("0")
+    assert current["_retry_count"] == 3
+    assert not queue.commit_inflight_result("0", old, {"uuid": "A"}, None)
+    chain = current["feedback_queue"]
+    client.set(chain, "wrong-type")
+    with pytest.raises(redis.ResponseError, match="WRONGTYPE"):
+        recovery.requeue_in_flight_task({}, worker_id="0")
+    assert queue.get_inflight_task("0") == current
+    assert client.llen(ARCHIVE_QUEUE) == 0
+    assert int(client.hget(SAMPLE_STATS, "running")) == 1
+    client.delete(chain)
+    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert queue.get_inflight_task("0") is None
+    assert client.llen(FEEDBACK_QUEUE) == 0
+    failure = queue.pull_feedback(queues=[chain])
+    assert failure["evaluation_outcome"] == "failed" and not failure["score_present"]
+    assert queue.pull_result()["status"] == "Failed"
+    assert int(client.hget(SAMPLE_STATS, "running")) == 0
+    next_task = claim(queue, uuid="B")
+    submit_terminal_result(
+        queue, {"plugin_feedback_version": 1},
+        {"uuid": "B", "status": "Completed", "observables": {"LogL": -2.0}},
+        worker_id="0", task=next_task,
+    )
+    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert queue.pull_feedback(queues=[chain])["logL"] == -2.0
+    assert queue.pull_result()["uuid"] == "B"
+    assert int(client.hget(SAMPLE_STATS, "completed")) == 1
+    assert int(client.hget(SAMPLE_STATS, "running")) == 0
+    assert int(client.get(OP_COUNT.format(kind="sample"))) == 2
+
+
+def test_worker_feedback_encoding_failure_leaves_task_for_retry(monkeypatch):
+    queue = make_fakeredis_queue()
+    task = claim(queue)
+    worker = Worker(0, {}, {"completion_feedback": True})
+    worker._redis = queue
+    worker._claimed_task = task
+
+    def fail(record):
+        raise ValueError("bad feedback")
+
+    monkeypatch.setattr(queue, "_encode_feedback", fail)
+    with pytest.raises(ValueError, match="bad feedback"):
+        worker._stage_and_submit(Sample(uuid="A", sample_index=7, status="Completed"))
+    assert not worker._inflight_submitted
+    assert queue.get_inflight_task("0") == task
+    assert queue.r.llen(ARCHIVE_QUEUE) == queue.r.llen(FEEDBACK_QUEUE) == 0
+    assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert int(queue.r.hget(SAMPLE_STATS, "running")) == 0
+    assert queue.pull_task_to_inflight("0")["_retry_count"] == 1

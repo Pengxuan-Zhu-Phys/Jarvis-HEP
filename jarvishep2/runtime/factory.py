@@ -19,11 +19,10 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from jarvishep2.calculator_pools import register_calculator_pools
-from jarvishep2.feedback_return import LIKELIHOOD_FEEDBACK_VERSION
 from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.redis_queue import RedisQueue
 from jarvishep2.runtime_config import WATCHDOG_DEFAULTS
-from jarvishep2.runtime.worker import Worker
+from jarvishep2.runtime.worker import Worker, submit_terminal_result
 
 _FILE_OPERATION_TITLE_PREFIX = "Jarvis-FileOperation"
 
@@ -511,46 +510,42 @@ class _Watchdog:
         redis = self._factory.redis
         if redis is None:
             return False
+
+        def fail_exhausted(task: dict[str, Any], *, claimed: bool) -> None:
+            uuid = str(task.get("uuid") or heartbeat.get("current_sample") or "")
+            if not uuid:
+                raise ValueError("exhausted task has no UUID")
+            failure = {
+                "uuid": uuid, "status": "Failed", "observables": {},
+                "error": "worker_failure_retries_exhausted",
+            }
+            if task.get("sample_index") is not None:
+                failure["sample_index"] = task["sample_index"]
+            submit_terminal_result(
+                redis, getattr(self._factory, "_worker_spawn_template", {}), failure,
+                task=task, worker_id=worker_id if claimed else None,
+            )
+
+        # Commit exhausted tasks while ownership still exists. Reclaim only
+        # the retryable tasks, so running is never released a second time.
+        if isinstance(redis, RedisQueue):
+            for task in redis.inflight_tasks(worker_id):
+                if int(task.get("_retry_count", 0) or 0) >= self.max_sample_retries:
+                    fail_exhausted(task, claimed=True)
+                    self._last_reclaimed_uuids.append(str(task["uuid"]))
+
         reclaim = getattr(redis, "reclaim_inflight_task", None)
         if callable(reclaim):
             payloads = list(reclaim(worker_id) or [])
         else:
             task = redis.decode_heartbeat_task(heartbeat)
             payloads = [task] if task else []
-        self._last_reclaimed_uuids = [str(task.get("uuid") or "") for task in payloads]
+        self._last_reclaimed_uuids.extend(str(task.get("uuid") or "") for task in payloads)
         to_requeue: list[dict[str, Any]] = []
         for task in payloads:
             retry_count = int(task.get("_retry_count", 0) or 0)
             if retry_count >= self.max_sample_retries:
-                sample_uuid = str(task.get("uuid") or heartbeat.get("current_sample") or "")
-                if sample_uuid:
-                    failure = {
-                        "uuid": sample_uuid,
-                        "status": "Failed",
-                        "observables": {},
-                        "error": "worker_failure_retries_exhausted",
-                    }
-                    # Indexed samplers need the row in their contiguous prefix.
-                    if task.get("sample_index") is not None:
-                        failure["sample_index"] = task["sample_index"]
-                    redis.submit_result(failure)
-                    config = getattr(self._factory, "_worker_spawn_template", {})
-                    if config.get("completion_feedback"):
-                        redis.publish_feedback({
-                            "uuid": sample_uuid,
-                            "sample_index": failure.get("sample_index"),
-                            "terminal_status": "Failed",
-                        })
-                    elif config.get(LIKELIHOOD_FEEDBACK_VERSION):
-                        from jarvishep2.feedback_return import build_feedback_record
-
-                        redis.publish_feedback(
-                            build_feedback_record(
-                                failure, spec=config.get("feedback_return"),
-                                terminal_version=config[LIKELIHOOD_FEEDBACK_VERSION],
-                            ),
-                            queue=task.get("feedback_queue"),
-                        )
+                fail_exhausted(task, claimed=False)
                 continue
             task["_retry_count"] = retry_count + 1
             to_requeue.append(task)

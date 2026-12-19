@@ -28,6 +28,27 @@ from jarvishep2.queue.redis_queue import (
 )
 
 
+# Compare the raw task, including its retry number, for both wire codecs.
+# A lost reply after execution leaves no task for Watchdog to resubmit.
+_COMMIT_INFLIGHT = """
+if not redis.call('LPOS', KEYS[1], ARGV[1]) then return 0 end
+-- Redis scripts do not roll back earlier writes on a wrong-type error.
+redis.call('LLEN', KEYS[2])
+if ARGV[5] ~= '' then redis.call('LLEN', KEYS[6]) end
+local counted = redis.call('SISMEMBER', KEYS[4], ARGV[2])
+redis.call('HINCRBY', KEYS[3], ARGV[3], 1)
+if counted == 1 then
+    redis.call('HINCRBY', KEYS[3], 'running', -1)
+    redis.call('SREM', KEYS[4], ARGV[2])
+end
+redis.call('INCR', KEYS[5])
+redis.call('RPUSH', KEYS[2], ARGV[4])
+if ARGV[5] ~= '' then redis.call('RPUSH', KEYS[6], ARGV[5]) end
+redis.call('LREM', KEYS[1], 1, ARGV[1])
+return 1
+"""
+
+
 class _TaskBroker:
     """Private RedisQueue mixin (D25.4)."""
 
@@ -196,6 +217,63 @@ class _TaskBroker:
         pipe.incr(OP_COUNT.format(kind="sample"))
         pipe.execute()
 
+    def inflight_tasks(self, worker_id: str) -> list[dict[str, Any]]:
+        """Read attempts before deciding which ones have exhausted retries."""
+        return [
+            self._decode_task_payload(raw)
+            for raw in self._ctrl().lrange(self._inflight_key(worker_id), 0, -1)
+        ]
+
+    def commit_inflight_result(
+        self, worker_id: str, task: Mapping[str, Any], info: Mapping[str, Any],
+        feedback: Mapping[str, Any] | None, *, queue: str | None = None,
+    ) -> bool:
+        """Publish a claimed attempt's result, feedback, counts and ACK together."""
+        from jarvishep2.queue._redis_proc_board import _lua_unavailable
+
+        self._require_client()
+        _validate_result_payload(info)
+        uuid = str(info["uuid"])
+        if task["uuid"] != uuid or (feedback is not None and feedback.get("uuid") != uuid):
+            raise TaskValidationError("inflight result/feedback UUID mismatch")
+        raw = encode_payload(dict(task), codec=self._codec)
+        result = encode_payload(dict(info), codec=self._codec)
+        reply = self._encode_feedback(feedback) if feedback is not None else ""
+        counter = "failed" if info.get("status") == "Failed" else "completed"
+        inflight = self._inflight_key(worker_id)
+        destination = _normalize_feedback_queue_name(queue)
+        op_count = OP_COUNT.format(kind="sample")
+        try:
+            return bool(self._eval_ctrl(
+                _COMMIT_INFLIGHT, 6, inflight, ARCHIVE_QUEUE, SAMPLE_STATS,
+                INFLIGHT_UUIDS, op_count, destination, raw, uuid, counter, result, reply,
+            ))
+        except Exception as exc:
+            if not _lua_unavailable(exc):
+                raise
+
+        # fakeredis without Lua. WATCH also detects a concurrent reclaim.
+        with self._ctrl().pipeline(transaction=True) as pipe:
+            pipe.watch(inflight)
+            if raw not in pipe.lrange(inflight, 0, -1):
+                return False
+            counted = pipe.sismember(INFLIGHT_UUIDS, uuid)
+            pipe.llen(ARCHIVE_QUEUE)
+            if reply:
+                pipe.llen(destination)
+            pipe.multi()
+            pipe.rpush(ARCHIVE_QUEUE, result)
+            if reply:
+                pipe.rpush(destination, reply)
+            pipe.hincrby(SAMPLE_STATS, counter, 1)
+            if counted:
+                pipe.hincrby(SAMPLE_STATS, "running", -1)
+                pipe.srem(INFLIGHT_UUIDS, uuid)
+            pipe.incr(op_count)
+            pipe.lrem(inflight, 1, raw)
+            pipe.execute()
+            return True
+
     def publish_feedback(
         self,
         info: Mapping[str, Any],
@@ -218,6 +296,9 @@ class _TaskBroker:
         single task queue.
         """
         self._require_client()
+        self.r.rpush(_normalize_feedback_queue_name(queue), self._encode_feedback(info))
+
+    def _encode_feedback(self, info: Mapping[str, Any]) -> str | bytes:
         from jarvishep2.feedback_return import (
             LIKELIHOOD_FEEDBACK_VERSION,
             WIRE_LOGL_KEY,
@@ -261,8 +342,7 @@ class _TaskBroker:
                 payload[WIRE_LOGL_KEY] = encode_feedback_float(
                     decode_feedback_float(payload[WIRE_LOGL_KEY])
                 )
-        encoded = encode_payload(payload, codec=self._codec)
-        self.r.rpush(_normalize_feedback_queue_name(queue), encoded)
+        return encode_payload(payload, codec=self._codec)
 
     def pull_feedback(
         self,

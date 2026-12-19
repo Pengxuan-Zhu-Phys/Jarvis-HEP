@@ -70,6 +70,44 @@ def _session_leader_pids(pids: list[int]) -> list[int]:
     return leaders
 
 
+def submit_terminal_result(
+    redis: RedisQueue, config: Mapping[str, Any], info: dict[str, Any], *,
+    task: Mapping[str, Any] | None = None, worker_id: str | None = None,
+) -> bool:
+    """Publish the terminal state. Return whether this also consumed the claim."""
+    feedback = None
+    queue = None
+    if config.get("completion_feedback"):
+        feedback = {
+            "uuid": info["uuid"],
+            "sample_index": info.get("sample_index"),
+            "terminal_status": info["status"],
+        }
+    elif config.get("publish_feedback") or config.get(LIKELIHOOD_FEEDBACK_VERSION):
+        from jarvishep2.feedback_return import build_feedback_record
+
+        queue = (task or {}).get("feedback_queue")
+        version = config.get(LIKELIHOOD_FEEDBACK_VERSION)
+        source = info
+        if version is None and "LogL" not in info.get("observables", {}):
+            source = {**info, "observables": {**info.get("observables", {}), "LogL": float("-inf")}}
+        feedback = build_feedback_record(source, spec=config.get("feedback_return"), terminal_version=version)
+
+    if worker_id is not None and task is not None and isinstance(redis, RedisQueue):
+        if not redis.commit_inflight_result(worker_id, task, info, feedback, queue=queue):
+            raise RuntimeError(f"lost inflight ownership for {info['uuid']}")
+        return True
+
+    # Direct process_task callers and minimal queue adapters have no claim.
+    redis.submit_result(info)
+    if feedback is not None:
+        if config.get("completion_feedback"):
+            redis.publish_feedback(feedback)
+        else:
+            redis.publish_feedback(feedback, queue=queue)
+    return False
+
+
 class Worker(Process):
     """Long-lived process that pulls one Sample at a time from Redis.
 
@@ -118,6 +156,8 @@ class Worker(Process):
         self._heartbeat_thread: threading.Thread | None = None
         self._lease_missing_since: float | None = None
         self._inflight_submitted = False
+        self._claimed_task: dict[str, Any] | None = None
+        self._inflight_acked = False
         self._startup_reader = None
         self._startup_writer = None
         self._startup_status = None
@@ -527,7 +567,7 @@ class Worker(Process):
         self._children_board_open = False
         if self._redis is not None:
             try:
-                if self._inflight_submitted:
+                if self._inflight_submitted and not self._inflight_acked:
                     uuid = ""
                     with self._hb_lock():
                         if self._current_sample_uuid:
@@ -685,43 +725,19 @@ class Worker(Process):
     def _stage_and_submit(self, sample: Sample) -> None:
         if self._redis is None:
             return
+        self._inflight_submitted = False
         info = sample.to_info_dict()
-        self._redis.submit_result(info)
-        self._inflight_submitted = True
         if self.worker_config.get("completion_feedback"):
-            # Terminal acknowledgement belongs to normal sampler execution,
-            # regardless of checkpoint policy or HDF5 writer progress.
-            self._redis.publish_feedback({
-                "uuid": sample.uuid,
-                "sample_index": sample.sample_index,
-                "terminal_status": sample.status,
-            })
-            return
-        if bool(self.worker_config.get("publish_feedback", False)):
-            from jarvishep2.feedback_return import build_feedback_record
-
-            terminal_version = self.worker_config.get(LIKELIHOOD_FEEDBACK_VERSION)
-            # Ensure unusable samples still carry LogL=-inf for flat feedback.
-            if terminal_version is None and "LogL" not in sample.observables:
-                sample.observables["LogL"] = float("-inf")
-                sample._mirror_fields_to_info()
-            spec = self.worker_config.get("feedback_return") or {
-                "mode": "minimal",
-                "include_logl": True,
-                "fields": [],
-            }
-            # Route feedback to the task-selected list when present so
-            # independent MCMC chains can shard hep:feedback without splitting
-            # the shared task queue.
-            feedback_queue = None
-            if isinstance(self._current_task, Mapping):
-                feedback_queue = self._current_task.get("feedback_queue")
-            if not feedback_queue and getattr(sample, "feedback_queue", None):
-                feedback_queue = sample.feedback_queue
-            self._redis.publish_feedback(
-                build_feedback_record(sample, spec=spec, terminal_version=terminal_version),
-                queue=str(feedback_queue) if feedback_queue else None,
-            )
+            info["sample_index"] = sample.sample_index
+        claimed = getattr(self, "_claimed_task", None)
+        task = claimed or getattr(self, "_current_task", None)
+        if task is None and getattr(sample, "feedback_queue", None):
+            task = {"feedback_queue": sample.feedback_queue}
+        self._inflight_acked = submit_terminal_result(
+            self._redis, self.worker_config, info, task=task,
+            worker_id=str(self.worker_id) if claimed is not None else None,
+        )
+        self._inflight_submitted = True
 
     def process_task(self, task: Mapping[str, Any]) -> None:
         """Core pipeline: rebuild Sample, execute workflow, submit result."""
@@ -847,13 +863,16 @@ class Worker(Process):
                 task = leftover
             uuid = str(task.get("uuid") or "")
             self._inflight_submitted = False
+            self._inflight_acked = False
+            self._claimed_task = task
             with self._hb_lock():
                 self._current_task = dict(task)
                 self._current_sample_uuid = uuid or None
             self._heartbeat("busy")
             self.process_task(task)
+            self._claimed_task = None
             if uuid and self._inflight_submitted:
-                acked = self._redis.ack_inflight_task(wid, uuid)
+                acked = self._inflight_acked or self._redis.ack_inflight_task(wid, uuid)
                 if not acked:
                     self._is_running = False
                     self._heartbeat("idle")
