@@ -63,6 +63,14 @@ if redis.call('HGET', KEYS[1], 'owner') ~= ARGV[1] then return 0 end
 return redis.call('DEL', unpack(KEYS))
 """
 
+# Shared by normal enqueue and retry. Keep the normal per-point Lua unchanged.
+_TRACK_WAIT = """\
+    local row = redis.call('HGET', KEYS[3], uuid)
+    local credit = row and cjson.decode(row)[1] or 0
+    redis.call('HSET', KEYS[3], uuid, cjson.encode({credit, clock}))
+    redis.call('HSET', KEYS[4], redis.sha1hex(payload), uuid)\
+"""
+
 _ENQUEUE = _CLOCK + _WAKE + """
 if state[1] ~= ARGV[2] or state[6] == '1' then
     return redis.error_reply('archive admission is stopped or belongs to another run')
@@ -70,15 +78,52 @@ end
 local count = (#ARGV - 2) / 2
 for i = 3, #ARGV, 2 do
     local uuid, payload = ARGV[i], ARGV[i + 1]
-    local row = redis.call('HGET', KEYS[3], uuid)
-    local credit = row and cjson.decode(row)[1] or 0
-    redis.call('HSET', KEYS[3], uuid, cjson.encode({credit, clock}))
-    redis.call('HSET', KEYS[4], redis.sha1hex(payload), uuid)
+""" + _TRACK_WAIT + """
     redis.call(ARGV[1], KEYS[5], payload)
 end
 redis.call('INCRBY', KEYS[6], count)
 if not closed and state[6] ~= '1' then wake(KEYS[2], count) end
 return count
+"""
+
+# Retry only the exact snapshot left after exhausted attempts were committed.
+# ARGV = epoch (empty without admission), then (original bytes, uuid, retry bytes).
+# LPUSH takes newest-to-oldest arguments so the oldest attempt runs first.
+_REQUEUE = _CLOCK + _WAKE + """
+local function track_wait(uuid, payload)
+""" + _TRACK_WAIT + """
+end
+local admission = ARGV[1] ~= ''
+if admission and (state[1] ~= ARGV[1] or state[6] == '1') then
+    return redis.error_reply('archive admission is stopped or belongs to another run')
+end
+local current = redis.call('LRANGE', KEYS[7], 0, -1)
+if #current ~= (#ARGV - 1) / 3 then return 0 end
+local retries = {}
+for i, raw in ipairs(current) do
+    if raw ~= ARGV[3*i - 1] then return 0 end
+    retries[i] = ARGV[3*i + 1]
+end
+
+-- Redis does not roll back script errors. Validate destinations before
+-- releasing ownership, and publish all replacement payloads in one LPUSH.
+redis.call('LLEN', KEYS[5])
+redis.call('SCARD', KEYS[8])
+redis.call('HGET', KEYS[9], 'running')
+if admission then
+    redis.call('LLEN', KEYS[2])
+    for i, payload in ipairs(retries) do track_wait(ARGV[3*i], payload) end
+end
+redis.call('INCRBY', KEYS[6], #retries)
+redis.call('LPUSH', KEYS[5], unpack(retries))
+redis.call('DEL', KEYS[7])
+local released = 0
+for i = 1, #retries do
+    released = released + redis.call('SREM', KEYS[8], ARGV[3*i])
+end
+if released > 0 then redis.call('HINCRBY', KEYS[9], 'running', -released) end
+if admission and not closed then wake(KEYS[2], #retries) end
+return #retries
 """
 
 # Registration and release use the exact wire UUID (including whitespace).

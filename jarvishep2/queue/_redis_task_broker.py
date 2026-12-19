@@ -217,12 +217,57 @@ class _TaskBroker:
         pipe.incr(OP_COUNT.format(kind="sample"))
         pipe.execute()
 
-    def inflight_tasks(self, worker_id: str) -> list[dict[str, Any]]:
-        """Read attempts before deciding which ones have exhausted retries."""
+    def inflight_attempts(self, worker_id: str) -> list[tuple[str | bytes, dict[str, Any]]]:
+        """Keep original wire bytes for compare-and-requeue, including retry numbers."""
         return [
-            self._decode_task_payload(raw)
+            (raw, self._decode_task_payload(raw))
             for raw in self._ctrl().lrange(self._inflight_key(worker_id), 0, -1)
         ]
+
+    def inflight_tasks(self, worker_id: str) -> list[dict[str, Any]]:
+        return [task for _, task in self.inflight_attempts(worker_id)]
+
+    def retry_inflight_tasks(
+        self, worker_id: str, attempts: Sequence[tuple[str | bytes, dict[str, Any]]],
+    ) -> bool:
+        """Replace a dead Worker's retryable claims without a destructive drain."""
+        from jarvishep2.queue._redis_dispatch import DISPATCH_KEYS, _REQUEUE
+        from jarvishep2.queue._redis_proc_board import _lua_unavailable
+
+        if not attempts:
+            return False
+        inflight = self._inflight_key(worker_id)
+        op_count = OP_COUNT.format(kind="task")
+        args = [self._dispatch_epoch or ""]
+        for raw, task in attempts:
+            retry = {**task, "_retry_count": int(task.get("_retry_count") or 0) + 1}
+            _validate_task_payload(retry)
+            args.extend((raw, str(task["uuid"]), encode_payload(retry, codec=self._codec)))
+        try:
+            return bool(self._eval_ctrl(
+                _REQUEUE, 9, *DISPATCH_KEYS, TASK_QUEUE, op_count, inflight,
+                INFLIGHT_UUIDS, SAMPLE_STATS, *args,
+            ))
+        except Exception as exc:
+            if self._dispatch_epoch is not None or not _lua_unavailable(exc):
+                raise
+
+        # Test-only fakeredis without Lua. WATCH cancels a stale snapshot.
+        with self._ctrl().pipeline(transaction=True) as pipe:
+            pipe.watch(inflight)
+            if pipe.lrange(inflight, 0, -1) != args[1::3]:
+                return False
+            pipe.llen(TASK_QUEUE)
+            counted = {uuid for uuid in args[2::3] if pipe.sismember(INFLIGHT_UUIDS, uuid)}
+            pipe.multi()
+            pipe.lpush(TASK_QUEUE, *args[3::3])
+            pipe.incrby(op_count, len(attempts))
+            pipe.delete(inflight)
+            if counted:
+                pipe.srem(INFLIGHT_UUIDS, *counted)
+                pipe.hincrby(SAMPLE_STATS, "running", -len(counted))
+            pipe.execute()
+            return True
 
     def commit_inflight_result(
         self, worker_id: str, task: Mapping[str, Any], info: Mapping[str, Any],

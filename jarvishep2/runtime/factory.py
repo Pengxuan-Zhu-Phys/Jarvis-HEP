@@ -526,14 +526,23 @@ class _Watchdog:
                 task=task, worker_id=worker_id if claimed else None,
             )
 
-        # Commit exhausted tasks while ownership still exists. Reclaim only
-        # the retryable tasks, so running is never released a second time.
+        # Keep retryable attempts recoverable until their replacements are
+        # queued. Exhausted attempts consume their own claims separately.
         if isinstance(redis, RedisQueue):
-            for task in redis.inflight_tasks(worker_id):
+            retries = []
+            for raw, task in redis.inflight_attempts(worker_id):
                 if int(task.get("_retry_count", 0) or 0) >= self.max_sample_retries:
                     fail_exhausted(task, claimed=True)
                     self._last_reclaimed_uuids.append(str(task["uuid"]))
+                else:
+                    retries.append((raw, task))
+            if not redis.retry_inflight_tasks(worker_id, retries):
+                return False
+            self._last_requeued_uuids = [str(task["uuid"]) for _, task in retries]
+            self._last_reclaimed_uuids.extend(self._last_requeued_uuids)
+            return True
 
+        # Compatibility for queue adapters without Redis claim transactions.
         reclaim = getattr(redis, "reclaim_inflight_task", None)
         if callable(reclaim):
             payloads = list(reclaim(worker_id) or [])
