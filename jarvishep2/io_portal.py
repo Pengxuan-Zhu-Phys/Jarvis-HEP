@@ -199,22 +199,22 @@ def apply_hep_io_save(
     info = dict(sample_info or {})
     sample_save_dir = info.get("save_dir")
     if file_ops is not None and hasattr(file_ops, "save_io"):
-        return file_ops.save_io(
-            source_path=source_path,
-            sample_save_dir=str(sample_save_dir) if sample_save_dir else None,
-            module=module,
-            spec=dict(spec),
-            direction=direction,
-        )
-    from jarvishep2.file_ops import apply_io_save_policy
+        save_io = file_ops.save_io
+    else:
+        from jarvishep2.file_ops import apply_io_save_policy
 
-    return apply_io_save_policy(
+        save_io = apply_io_save_policy
+    saved = save_io(
         source_path=source_path,
         sample_save_dir=str(sample_save_dir) if sample_save_dir else None,
         module=module,
         spec=dict(spec),
         direction=direction,
     )
+    # Profile probes share this collection across calculator info copies.
+    if saved and "_profile_files" in info:
+        info["_profile_files"].add(saved)
+    return saved
 
 
 def _normalize_type(spec: Mapping[str, Any]) -> str:

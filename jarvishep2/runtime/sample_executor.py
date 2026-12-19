@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import json
 import os
 import time
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from collections.abc import Mapping
 from typing import Any
 
@@ -76,7 +80,14 @@ class SampleExecutor:
         delay_sec = float(worker.worker_config.get("test_process_delay_sec", 0) or 0)
         if delay_sec > 0:
             time.sleep(delay_sec)
-        layers = group_by_layer(sample.execution_plan)
+        plan = sample.execution_plan
+        profiler = getattr(worker, "_nuisance_profiler", None)
+        if (profiler is not None and profiler.re_run_physics
+                and any(step.type == "nuisance_optimize" for step in plan)):
+            # The profiler owns all physics passes. An unprofiled pass would
+            # seed probes with stale outputs and may even lack the free input.
+            plan = [step for step in plan if step.type not in {"opera", "calculator"}]
+        layers = group_by_layer(plan)
         profile_path = os.environ.get("JARVIS2_WORKER_PROFILE")
         profile_started = time.monotonic()
         for layer in layers:
@@ -477,14 +488,68 @@ class SampleExecutor:
             f"(Nuisance:Profile1D)"
         )
         var_name = profiler.var_name
-    
+
+        # Keep handles and locks on the live Sample. Only copy physics data.
+        metadata = ("pack_id", "pack_ids", "unit_execution")
+
+        def snapshot():
+            return copy.deepcopy((
+                sample.params, dict(sample.observables),
+                {key: sample.info[key] for key in metadata if key in sample.info},
+            ))
+
+        def restore(state):
+            params, observations, extra = state
+            sample.params = params
+            # Preserve the unit-aware dictionary and its owner. Restore its
+            # provenance together with the values, without emitting new writes.
+            dict.clear(sample.observables)
+            dict.update(sample.observables, observations)
+            for key in metadata:
+                sample.info.pop(key, None)
+            sample.info.update(extra)
+            sample._mirror_fields_to_info()
+
+        baseline = snapshot() if profiler.re_run_physics else None
+        best_state = None
+        best_files: dict[Path, Path] = {}
+        saved_files: set[str] = set()
+        scratch: dict[Path, Path] = {}
+
+        def finish_probe(improved: bool) -> None:
+            nonlocal best_state
+            if improved:
+                best_state = snapshot()
+                best_files.clear()
+            # Reused SAMPLE filenames must not retain a losing probe's data.
+            # Move only actual I/O copies, never the live log or runtime packs.
+            for name in saved_files:
+                path = Path(name)
+                if path.parent not in scratch:
+                    scratch[path.parent] = Path(stack.enter_context(
+                        TemporaryDirectory(prefix=".profile-", dir=path.parent)
+                    ))
+                target = scratch[path.parent] / path.name
+                if improved:
+                    path.replace(target)
+                    best_files[path] = target
+                else:
+                    path.replace(scratch[path.parent] / ".discard")
+
         def evaluate(z: float) -> ProfileProbeResult:
+            if baseline is not None:
+                restore(copy.deepcopy(baseline))
+                saved_files.clear()
             # Inject free nuisance parameter into dual-truth fields.
             sample.params[var_name] = float(z)
             sample.observables[var_name] = float(z)
             sample._mirror_fields_to_info()
             if profiler.re_run_physics:
-                worker._rerun_physics_pipeline(sample)
+                sample.info["_profile_files"] = saved_files
+                try:
+                    worker._rerun_physics_pipeline(sample)
+                finally:
+                    sample.info.pop("_profile_files", None)
             payload = dict(sample.params)
             payload.update(sample.observables)
             payload[var_name] = float(z)
@@ -512,10 +577,14 @@ class SampleExecutor:
                 terms=dict(terms),
                 pass_ok=pass_ok,
                 pass_terms=dict(pass_terms),
-                observables=dict(sample.observables),
             )
     
-        result = profiler.optimize(evaluate)
+        with ExitStack() as stack:
+            result = profiler.optimize(evaluate, on_probe=finish_probe if baseline is not None else None)
+            if best_state is not None:
+                restore(best_state)
+                for path, target in best_files.items():
+                    target.replace(path)
         # Apply best nuisance state onto the sample.
         sample.params[var_name] = float(result.best_z)
         sample.observables[var_name] = float(result.best_z)

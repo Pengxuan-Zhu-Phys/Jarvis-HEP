@@ -409,5 +409,85 @@ class CoreNuisanceIntegrationTests(unittest.TestCase):
             server.server_close()
 
 
+def test_profile_probes_isolate_mutations_and_restore_winning_physics(tmp_path):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from jarvishep2.io_portal import apply_hep_io_save
+    from jarvishep2.runtime.sample_executor import SampleExecutor
+
+    profiler = Profile1DProfiler(
+        var_name="t", zmin=0, zmax=1, max_attempt=2,
+        logl_registry=SimpleNamespace(evaluate_all=lambda d: {"L": (d["t"] - 0.4) ** 2}),
+        pass_registry=NuisancePassConditionRegistry(),
+    )
+    saved = tmp_path / "sample"
+    source = tmp_path / "result"
+    calls = []
+
+    def physics(point):
+        t = point.params["t"]
+        calls.append(t)
+        assert point.observables["history"] == []
+        point.observables["history"].append(t)
+        point.merge_observables({"prediction": 10 * t})
+        point.record_pack_id("calc", str(t))
+        point.info["unit_execution"]["observable_units"]["/prediction"] = str(t)
+        if t > 0.5:
+            point.merge_observables({"loser_only": True})
+        source.write_text(str(t))
+        for module in (["calc", "extra"] if t > 0.5 else ["calc"]):
+            apply_hep_io_save(source_path=str(source), sample_info=point.info,
+                              module=module, spec={"save": True}, direction="output")
+
+    worker = SimpleNamespace(_nuisance_profiler=profiler, _rerun_physics_pipeline=physics)
+    sample = Sample(uuid="profile", observables={"history": []}, info={"save_dir": str(saved)})
+    sample.enable_units("profile")
+    SampleExecutor(worker)._run_nuisance_optimize(sample)
+    best = sample.params["t"]
+    assert len(calls) == 2 and best == calls[0]
+    assert sample.observables["prediction"] == pytest.approx(10 * best)
+    assert sample.observables["history"] == [best]
+    assert "loser_only" not in sample.observables
+    assert sample.info["observables"] is sample.observables
+    assert sample.info["params"] is sample.params
+    assert sample.info["pack_ids"] == {"calc": str(best)}
+    assert sample.info["unit_execution"]["observable_units"] == {"/prediction": str(best)}
+    assert list(saved.iterdir()) == [saved / "result@calc"]
+    assert (saved / "result@calc").read_text() == str(best)
+
+
+def test_profile_one_attempt_runs_physics_once_before_likelihood():
+    from types import SimpleNamespace
+
+    from jarvishep2.runtime.sample_executor import SampleExecutor
+
+    profiler = Profile1DProfiler(
+        var_name="t", zmin=0, zmax=1, max_attempt=1,
+        logl_registry=NuisanceExpressionRegistry(),
+        pass_registry=NuisancePassConditionRegistry(),
+    )
+    calls = []
+    worker = SimpleNamespace(
+        worker_config={}, _mapper=None, _scheduler=None, _nuisance_profiler=profiler,
+        _run_opera_step=lambda name, s: calls.append((name, s.params["t"])),
+        _run_likelihood=lambda s: calls.append(("logL", s.observables["t"])),
+        _run_calculator_steps=lambda steps, s: None,
+    )
+    executor = SampleExecutor(worker)
+    worker._run_layer = executor._run_layer
+    worker._run_nuisance_optimize = executor._run_nuisance_optimize
+    worker._rerun_physics_pipeline = executor._rerun_physics_pipeline
+    sample = Sample(uuid="single", info={"store_samples": False}, execution_plan=build_execution_plan(
+        opera_modules=[{"name": "predict"}], include_nuisance=True, include_likelihood=True,
+    ))
+    executor.process(sample)
+    t = sample.params["t"]
+    assert calls == [("predict", t), ("logL", t)]
+    assert sample.info["nuisance"]["n_attempts"] == 1
+    assert sample.info["nuisance"]["history_z"] == [t]
+
+
 if __name__ == "__main__":
     unittest.main()

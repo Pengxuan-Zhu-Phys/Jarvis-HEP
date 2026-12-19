@@ -131,7 +131,9 @@ class Profile1DProfiler:
             return a > b
         return a < b
 
-    def optimize(self, evaluate: EvaluateFn) -> Profile1DResult:
+    def optimize(
+        self, evaluate: EvaluateFn, *, on_probe: Callable[[bool], None] | None = None,
+    ) -> Profile1DResult:
         """Run golden-section search; ``evaluate(z)`` probes one nuisance value."""
         a, b = self.zmin, self.zmax
         c = b - (b - a) * _INVPHI
@@ -140,25 +142,24 @@ class Profile1DProfiler:
         history_logl: list[float] = []
         best: ProfileProbeResult | None = None
 
-        def _consider(result: ProfileProbeResult) -> ProfileProbeResult:
-            nonlocal best
-            if best is None:
-                best = result
-            elif self._prefer(result.logl, best.logl):
-                best = result
-            elif result.logl == best.logl and result.pass_ok and not best.pass_ok:
-                best = result
-            return result
-
         def probe(z: float) -> ProfileProbeResult:
+            nonlocal best
             result = evaluate(float(z))
             history_z.append(float(z))
             history_logl.append(float(result.logl))
-            return _consider(result)
+            improved = (
+                best is None or self._prefer(result.logl, best.logl)
+                or (result.logl == best.logl and result.pass_ok and not best.pass_ok)
+            )
+            if improved:
+                best = result
+            if on_probe is not None:
+                on_probe(improved)
+            return result
 
         fc = probe(c)
-        fd = probe(d)
-        attempts = 2
+        fd = probe(d) if self.max_attempt > 1 else fc
+        attempts = len(history_z)
         tol = 1e-12 * max(1.0, abs(a), abs(b))
 
         while attempts < self.max_attempt and abs(b - a) > tol:
