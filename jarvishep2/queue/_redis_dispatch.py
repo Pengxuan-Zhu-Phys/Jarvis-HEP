@@ -81,26 +81,36 @@ if not closed and state[6] ~= '1' then wake(KEYS[2], count) end
 return count
 """
 
-_CLAIM = _CLOCK + """
+# Registration and release use the exact wire UUID (including whitespace).
+# Check the set before changing running, including on a replayed claim.
+_COUNT_CLAIM = """
+local function count_claim(stats, members, uuid)
+    if redis.call('SISMEMBER', members, uuid) == 0 then
+        redis.call('HINCRBY', stats, 'running', 1)
+        redis.call('SADD', members, uuid)
+    end
+end
+"""
+
+_CLAIM = _CLOCK + _COUNT_CLAIM + """
 if state[1] ~= ARGV[1] or state[6] == '1' then return {'stopped'} end
 local existing = redis.call('LINDEX', KEYS[6], 0)
 if existing then return {'ok', existing, 0} end
 if closed then return {'paused'} end
 local payload = redis.call('LMOVE', KEYS[5], KEYS[6], 'LEFT', 'LEFT')
 if not payload then return {'empty'} end
-redis.call('HINCRBY', KEYS[7], 'running', 1)
 local digest = redis.sha1hex(payload)
 local uuid = redis.call('HGET', KEYS[4], digest)
-if uuid then
-    redis.call('HDEL', KEYS[4], digest)
-    local row = redis.call('HGET', KEYS[3], uuid)
-    if row then
-        local credit = cjson.decode(row)
-        redis.call('HSET', KEYS[3], uuid,
-                   cjson.encode({credit[1] + math.max(0, clock - credit[2])}))
-    end
+if not uuid then return {'unregistered', payload} end
+count_claim(KEYS[7], KEYS[8], uuid)
+redis.call('HDEL', KEYS[4], digest)
+local row = redis.call('HGET', KEYS[3], uuid)
+if row then
+    local credit = cjson.decode(row)
+    redis.call('HSET', KEYS[3], uuid,
+               cjson.encode({credit[1] + math.max(0, clock - credit[2])}))
 end
-return {'ok', payload, 1}
+return {'ok', payload}
 """
 
 _CREDITS = _CLOCK + """
@@ -181,13 +191,16 @@ class _Dispatch:
         ))
 
     def _claim_with_admission(self, inflight_key: str) -> dict[str, Any] | None:
-        from jarvishep2.queue.redis_queue import SAMPLE_STATS, TASK_QUEUE, _redis_text
+        from jarvishep2.queue.redis_queue import INFLIGHT_UUIDS, SAMPLE_STATS, TASK_QUEUE, _redis_text
 
         result = self._dispatch_eval(
-            _CLAIM, 7, *DISPATCH_KEYS, TASK_QUEUE, inflight_key, SAMPLE_STATS,
+            _CLAIM, 8, *DISPATCH_KEYS, TASK_QUEUE, inflight_key, SAMPLE_STATS, INFLIGHT_UUIDS,
             self._dispatch_epoch,
         )
         self._dispatch_wait_reason = _redis_text(result[0])
+        if self._dispatch_wait_reason == "unregistered":
+            # Tasks queued before admission started have no digest mapping.
+            return self._run_occupancy(inflight_key, result[1])
         return self._task_from_inflight_result(result)
 
     def _wait_for_admission(self) -> None:

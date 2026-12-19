@@ -203,7 +203,7 @@ class _TaskBroker:
         _validate_result_payload(info)
         encoded = encode_payload(dict(info), codec=self._codec)
         status = str(info.get("status", "Completed"))
-        uuid = str(info.get("uuid") or "").strip()
+        uuid = str(info.get("uuid") or "")
         pipe = self.r.pipeline(transaction=True)
         pipe.rpush(ARCHIVE_QUEUE, encoded)
         if status == "Failed":

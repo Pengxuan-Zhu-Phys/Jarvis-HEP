@@ -529,6 +529,9 @@ class InflightOwnershipTests(unittest.TestCase):
             def blmove(self, *_a, **_k):
                 raise AssertionError("control client must not BLMOVE")
 
+            def pipeline(self, *args, **kwargs):
+                return control.pipeline(*args, **kwargs)
+
             def eval(self, *args, **kwargs):
                 return control.eval(*args, **kwargs)
 

@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Any
 
+from jarvishep2.queue._redis_dispatch import _COUNT_CLAIM
 from jarvishep2.queue.redis_queue import (
     ARCHIVER_BOARD_TTL_SEC,
     CodecError,
@@ -40,7 +41,7 @@ _INFLIGHT_SCAN_MATCH = "hep:inflight:*"
 _INFLIGHT_PREFIX = "hep:inflight:"
 
 # Production occupancy after BLMOVE LEFT LEFT. Bounce extras until one owner.
-_ATOMIC_OCCUPANCY_LUA = """
+_ATOMIC_OCCUPANCY_LUA = _COUNT_CLAIM + """
 -- KEYS[1]=hep:task_queue  KEYS[2]=hep:inflight:{w}  KEYS[3]=hep:sample:stats
 local n_start = redis.call('LLEN', KEYS[2])
 if n_start == 0 then
@@ -50,11 +51,13 @@ while redis.call('LLEN', KEYS[2]) > 1 do
     local extra = redis.call('LPOP', KEYS[2])
     redis.call('LPUSH', KEYS[1], extra)
 end
-if n_start == 1 then
-    redis.call('HINCRBY', KEYS[3], 'running', 1)
-    return {'ok', redis.call('LINDEX', KEYS[2], 0), 1}
+local payload = redis.call('LINDEX', KEYS[2], 0)
+if n_start == 1 and ARGV[1] then
+    if payload ~= ARGV[1] then return {'stale'} end
+    count_claim(KEYS[3], KEYS[4], ARGV[2])
+    return {'claimed'}
 end
-return {'ok', redis.call('LINDEX', KEYS[2], 0), 0}
+return {'ok', payload}
 """
 
 # Test-only non-blocking steal. NEVER a production fallback.
@@ -67,8 +70,7 @@ if not payload then
     return {'empty'}
 end
 redis.call('LPUSH', KEYS[2], payload)
-redis.call('HINCRBY', KEYS[3], 'running', 1)
-return {'ok', payload, 1}
+return {'ok', payload}
 """
 
 _ATOMIC_ACK_INFLIGHT_LUA = """
@@ -354,30 +356,10 @@ class _ProcBoard:
             return None
         if status != "ok" or len(result) < 2:
             return None
-        task = self._decode_task_payload(result[1])
-        counted = True
-        if len(result) >= 3:
-            try:
-                counted = int(result[2] or 0) == 1
-            except (TypeError, ValueError):
-                counted = False
-        if counted:
-            self._account_inflight_uuid(task)
-        return task
-
-    def _account_inflight_uuid(self, task: dict[str, Any] | None) -> None:
-        if not task:
-            return
-        uuid = str(task.get("uuid") or "").strip()
-        if not uuid:
-            return
-        try:
-            self._ctrl().sadd(INFLIGHT_UUIDS, uuid)
-        except Exception:
-            return
+        return self._decode_task_payload(result[1])
 
     def _release_inflight_running(self, payloads: list[dict[str, Any]]) -> None:
-        uuids = [str(item.get("uuid") or "").strip() for item in payloads]
+        uuids = [str(item.get("uuid") or "") for item in payloads]
         uuids = [item for item in uuids if item]
         if not uuids:
             return
@@ -391,7 +373,7 @@ class _ProcBoard:
         if removed > 0:
             ctrl.hincrby(SAMPLE_STATS, "running", -removed)
 
-    def _occupy_inflight_python(self, inflight_key: str) -> list[Any]:
+    def _occupy_inflight_python(self, inflight_key: str, moved: Any, uuid: str) -> list[Any]:
         with self._py_inflight_lock():
             ctrl = self._ctrl()
             n_start = int(ctrl.llen(inflight_key) or 0)
@@ -402,10 +384,18 @@ class _ProcBoard:
                 if extra is None:
                     break
                 ctrl.lpush(TASK_QUEUE, extra)
-            if n_start == 1:
-                ctrl.hincrby(SAMPLE_STATS, "running", 1)
-                return ["ok", ctrl.lindex(inflight_key, 0), 1]
-            return ["ok", ctrl.lindex(inflight_key, 0), 0]
+            if n_start == 1 and moved is not None:
+                with ctrl.pipeline(transaction=True) as pipe:
+                    pipe.watch(inflight_key)
+                    if pipe.lindex(inflight_key, 0) != moved:
+                        return ["stale"]
+                    if not pipe.sismember(INFLIGHT_UUIDS, uuid):
+                        pipe.multi()
+                        pipe.hincrby(SAMPLE_STATS, "running", 1)
+                        pipe.sadd(INFLIGHT_UUIDS, uuid)
+                        pipe.execute()
+                return ["claimed"]
+            return ["ok", ctrl.lindex(inflight_key, 0)]
 
     def _steal_to_inflight_python(self, inflight_key: str) -> list[Any]:
         with self._py_inflight_lock():
@@ -416,8 +406,7 @@ class _ProcBoard:
             if payload is None:
                 return ["empty"]
             ctrl.lpush(inflight_key, payload)
-            ctrl.hincrby(SAMPLE_STATS, "running", 1)
-            return ["ok", payload, 1]
+            return ["ok", payload]
 
     def _ack_inflight_python(self, inflight_key: str, uuid: str) -> int:
         with self._py_inflight_lock():
@@ -443,35 +432,37 @@ class _ProcBoard:
             ctrl.delete(inflight_key)
             return items
 
-    def _run_occupancy(self, inflight_key: str) -> dict[str, Any] | None:
+    def _run_occupancy(self, inflight_key: str, moved: Any = None) -> dict[str, Any] | None:
+        # BLMOVE already returned the wire bytes. Decode once in Python for
+        # both codecs, then verify the attempt is still ours before counting.
+        task = self._decode_task_payload(moved)
+        uuid = str(task["uuid"]) if task is not None else ""
+        args = (moved, uuid) if task is not None else ()
         try:
             result = self._eval_ctrl(
-                _ATOMIC_OCCUPANCY_LUA,
-                3,
-                TASK_QUEUE,
-                inflight_key,
-                SAMPLE_STATS,
+                _ATOMIC_OCCUPANCY_LUA, 4, TASK_QUEUE, inflight_key, SAMPLE_STATS,
+                INFLIGHT_UUIDS, *args,
             )
         except Exception as exc:
             if not _lua_unavailable(exc):
                 raise
-            result = self._occupy_inflight_python(inflight_key)
+            result = self._occupy_inflight_python(inflight_key, moved, uuid)
+        if _redis_text(result[0]) == "claimed":
+            return task
         return self._task_from_inflight_result(result)
 
     def _steal_to_inflight(self, inflight_key: str) -> dict[str, Any] | None:
         try:
             result = self._eval_ctrl(
-                _ATOMIC_STEAL_TO_INFLIGHT_LUA,
-                3,
-                TASK_QUEUE,
-                inflight_key,
-                SAMPLE_STATS,
+                _ATOMIC_STEAL_TO_INFLIGHT_LUA, 2, TASK_QUEUE, inflight_key,
             )
         except Exception as exc:
             if not _lua_unavailable(exc):
                 raise
             result = self._steal_to_inflight_python(inflight_key)
-        return self._task_from_inflight_result(result)
+        if _redis_text(result[0]) == "ok":
+            return self._run_occupancy(inflight_key, result[1])
+        return None
 
     def _blmove_to_inflight(self, inflight_key: str, timeout: int) -> Any:
         blmove = getattr(self.r, "blmove", None)
@@ -547,7 +538,7 @@ class _ProcBoard:
             return self._steal_to_inflight(inflight_key)
         if moved is None:
             return self.occupy_inflight_task(worker_id)
-        return self._run_occupancy(inflight_key)
+        return self._run_occupancy(inflight_key, moved)
 
     def occupy_inflight_task(self, worker_id: str) -> dict[str, Any] | None:
         """Bounce extras until LLEN<=1, then return the remaining head.

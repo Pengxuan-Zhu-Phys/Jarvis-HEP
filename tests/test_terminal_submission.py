@@ -150,3 +150,73 @@ def test_worker_feedback_encoding_failure_leaves_task_for_retry(monkeypatch):
     assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
     assert int(queue.r.hget(SAMPLE_STATS, "running")) == 0
     assert queue.pull_task_to_inflight("0")["_retry_count"] == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("codec", ["json", "msgpack"])
+@pytest.mark.parametrize("admission", [False, True])
+def test_claim_accounts_uuid_and_running_together(admission_redis, codec, admission, monkeypatch):
+    import redis
+    from jarvishep2.queue.redis_queue import INFLIGHT_UUIDS
+
+    client = redis.Redis(unix_socket_path=admission_redis, decode_responses=codec == "json")
+    queue = RedisQueue({"codec": codec}, client=client)
+    if admission:
+        queue.init_archive_admission("test", 1)
+
+    def timeout(*args):
+        raise redis.TimeoutError("standalone SADD unavailable")
+
+    monkeypatch.setattr(client, "sadd", timeout)
+    for uuid in ("A", " padded "):
+        task = claim(queue, uuid)
+        assert client.sismember(INFLIGHT_UUIDS, uuid)
+        assert queue.fetch_sample_stats()["running"] == 1
+        assert queue.commit_inflight_result("0", task, {"uuid": uuid}, None)
+        assert queue.fetch_sample_stats()["running"] == 0
+        assert client.scard(INFLIGHT_UUIDS) == 0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("admission", [False, True])
+def test_lost_claim_reply_keeps_accounting_recoverable(admission_redis, admission, monkeypatch):
+    import redis
+    from jarvishep2.queue.redis_queue import INFLIGHT_UUIDS
+
+    client = redis.Redis(unix_socket_path=admission_redis, decode_responses=True)
+    queue = RedisQueue(client=client)
+    if admission:
+        queue.init_archive_admission("test", 1)
+    queue.push_task({"uuid": "A", "u_coords": [0.2]})
+    name = "_dispatch_eval" if admission else "_eval_ctrl"
+    execute = getattr(queue, name)
+
+    def lose_reply(*args):
+        execute(*args)
+        raise redis.TimeoutError("claim executed, reply lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(queue, name, lose_reply)
+        with pytest.raises(redis.TimeoutError):
+            queue.pull_task_to_inflight("0")
+    assert queue.get_inflight_task("0")["uuid"] == "A"
+    assert client.sismember(INFLIGHT_UUIDS, "A")
+    assert queue.fetch_sample_stats()["running"] == 1
+    assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert queue.fetch_sample_stats()["running"] == 0
+    assert not client.sismember(INFLIGHT_UUIDS, "A")
+    assert queue.pull_task_to_inflight("0")["_retry_count"] == 1
+    assert queue.fetch_sample_stats()["running"] == 1
+
+
+def test_delayed_occupancy_cannot_count_a_replacement_attempt():
+    queue = make_fakeredis_queue()
+    claim(queue)
+    key = queue._inflight_key("0")
+    raw = queue.r.lindex(key, 0)
+    assert queue._run_occupancy(key, raw)["uuid"] == "A"
+    assert queue.fetch_sample_stats()["running"] == 1
+    assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert queue.pull_task_to_inflight("0")["_retry_count"] == 1
+    assert queue._run_occupancy(key, raw) is None
+    assert queue.fetch_sample_stats()["running"] == 1
