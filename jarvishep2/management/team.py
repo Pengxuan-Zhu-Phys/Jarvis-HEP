@@ -173,3 +173,26 @@ class CandidateFactory(TaskFactory):
         self.guard.finish()
         del self.redis._general_manager
         self.closed = True
+
+
+class FiveManagerFactory(CandidateFactory):
+    """Explicit five-manager assembly. Never selected from a user card."""
+
+    def __init__(self, redis_config=None):
+        super().__init__(redis_config)
+        from jarvishep2.management.archive import ArchiveManager
+
+        self.archive_manager = ArchiveManager(self)
+
+    def _step(self):
+        self.archive_manager.check()
+        super()._step()
+
+    def check_management(self):
+        super().check_management()
+        self.archive_manager.check()
+
+    def finish_management(self, *, clean):
+        if not self.archive_manager.stopped:
+            raise RuntimeError("archive supervision still active")
+        super().finish_management(clean=clean and not self.archive_manager.error)

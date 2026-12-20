@@ -159,9 +159,12 @@ class _RuntimeSupervisor:
                 )
         core.init_archiver(db_path)
         admission = getattr(core.factory, "_archive_admission", None)
-        if admission is not None and isinstance(core.factory, TaskFactory):
+        archive = getattr(core.factory, "archive_manager", None) if isinstance(core.factory, TaskFactory) else None
+        if admission is not None and archive is None and isinstance(core.factory, TaskFactory):
             admission.start()
         core.factory.wait_for_worker_startup()
+        if archive is not None:
+            archive.start(core)
         if (core._resume_policy == "resume" or core.config.get("_check_modules_sample_layout")
                 or not uses_checkpoint_resume_protocol(core.config)):
             core._load_persisted_database_state(os.path.dirname(db_path))
@@ -455,7 +458,11 @@ class _RuntimeSupervisor:
                     core._interrupt_requested = True
                     return
             try:
-                self._ensure_archiver_alive()
+                archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
+                if archive is None:
+                    self._ensure_archiver_alive()
+                else:
+                    archive.notify()
             except Exception as exc:
                 core._logger.warning("archiver liveness check failed -> %s", exc)
             try:
@@ -1344,7 +1351,13 @@ class _RuntimeSupervisor:
 
         try:
             admission = getattr(core.factory, "_archive_admission", None)
-            if admission is not None and isinstance(core.factory, TaskFactory):
+            archive = getattr(core.factory, "archive_manager", None) if isinstance(core.factory, TaskFactory) else None
+            if archive is not None:
+                try:
+                    archive.stop()
+                except Exception as exc:
+                    failed("archive supervision", exc)
+            elif admission is not None and isinstance(core.factory, TaskFactory):
                 core.factory._scan_mode = "stopping"
                 admission.stop()
             writer = getattr(core, "checkpoint_process", None)

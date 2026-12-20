@@ -20,7 +20,7 @@ CARD = ROOT / ".github/reviews/2026-12-20/baseline/egg.yaml"
 CASES = [("egg", 4000, 1), ("egg", 8000, 8), ("egg", 8000, 32), ("profile", 800, 4)]
 
 
-def one(case, n, workers, candidate=False):
+def one(case, n, workers, candidate=False, five=False):
     import jarvishep2
     from jarvishep2.runtime.core import Jarvis2Core
     from jarvishep2.sampling.completion_sampler import CompletionSampler
@@ -43,6 +43,8 @@ def one(case, n, workers, candidate=False):
     )
     if case == "admission":
         cfg["EnvReqs"]["V2"]["factory"]["archive_backpressure"] = {"enabled": True}
+    if case == "thread":
+        cfg["EnvReqs"]["V2"]["archiver"] = {"mode": "thread"}
     sampling = cfg["Sampling"]
     sampling["Bounds"]["point_number"] = n
     if case == "profile":
@@ -69,10 +71,11 @@ def one(case, n, workers, candidate=False):
     core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
     metrics = {"case": case, "workers": workers, "limit": n}
     if candidate:
-        from jarvishep2.management.team import CandidateFactory
+        from jarvishep2.management.team import CandidateFactory, FiveManagerFactory
 
-        team = CandidateFactory()
+        team = FiveManagerFactory() if five else CandidateFactory()
         core.factory = team
+    metrics["managers"] = 5 if five else (4 if candidate else 0)
     original = CompletionSampler.run_distributed
 
     def timed(self, *args, **kw):
@@ -82,6 +85,11 @@ def one(case, n, workers, candidate=False):
             raise RuntimeError("team inactive")
         if case == "admission" and not self.redis._dispatch_epoch:
             raise RuntimeError("archive admission inactive")
+        if five and (
+            not team.archive_manager.thread.is_alive()
+            or team.archive_manager.writer is not core.archiver
+        ):
+            raise RuntimeError("archive supervision inactive")
         metrics["codec"] = self.redis._codec
         start = time.perf_counter()
         result = original(self, *args, **kw)
@@ -101,6 +109,11 @@ def one(case, n, workers, candidate=False):
         if not team.closed or not team.inspections or team.manager.error:
             raise RuntimeError("team failed to drain")
         metrics["inspections"] = team.inspections
+    if five:
+        archive = team.archive_manager
+        if not archive.stopped or not archive.inspections or archive.error:
+            raise RuntimeError("archive supervision incomplete")
+        metrics.update(archive_checks=archive.inspections, restarts=archive.restarts)
     rows = SimpleHDF5Writer(
         str(Path("outputs/speed/DATABASE/samples.hdf5").resolve())
     ).read_records()
@@ -124,7 +137,7 @@ def one(case, n, workers, candidate=False):
     Path("metrics.json").write_text(json.dumps(metrics))
 
 
-def run(case, n, w, candidate=False):
+def run(case, n, w, candidate=False, five=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env = dict(
@@ -141,7 +154,8 @@ def run(case, n, w, candidate=False):
                 sys.executable,
                 "-m",
                 "scripts.benchmark_manager_scan",
-                *(["--candidate"] if candidate else []),
+                *(["--candidate"] if candidate or five else []),
+                *(["--five"] if five else []),
                 "--child",
                 case,
                 str(n),
@@ -164,7 +178,16 @@ if __name__ == "__main__":
     parser.add_argument("--label", default="base")
     parser.add_argument("--candidate", action="store_true")
     parser.add_argument("--paired", action="store_true")
-    parser.add_argument("--admission", action="store_true", help="run the B09 scan only")
+    parser.add_argument(
+        "--five", action="store_true", help="compare four against five managers"
+    )
+    parser.add_argument(
+        "--vs-legacy", action="store_true", help="use the original factory as control"
+    )
+    parser.add_argument("--warmup", action="store_true")
+    parser.add_argument(
+        "--admission", action="store_true", help="run the B09 scan only"
+    )
     parser.add_argument("--workers", type=int, nargs="+")
     parser.add_argument("--child", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -174,25 +197,36 @@ if __name__ == "__main__":
             Path.cwd().iterdir()
         ):
             raise RuntimeError("child requires an empty temporary directory")
-        one(case, int(n), int(w), args.candidate)
+        one(case, int(n), int(w), args.candidate or args.five, args.five)
     else:
-        for rep in range(1, args.rounds + 1):
-            for item in ([("admission", 2048, 8)] if args.admission else CASES):
+        for rep in range(0 if args.warmup else 1, args.rounds + 1):
+            for item in [("admission", 2048, 8)] if args.admission else CASES:
                 if args.workers and item[2] not in args.workers:
                     continue
-                variants = [False, True] if args.paired else [args.candidate]
+                variants = (
+                    [False, True] if args.paired else [args.candidate or args.five]
+                )
                 if rep % 2 == 0:
                     variants.reverse()
                 hashes = set()
                 for candidate in variants:
-                    result = run(*item, candidate=candidate)
+                    result = run(
+                        *item,
+                        candidate=candidate or (args.five and not args.vs_legacy),
+                        five=args.five and candidate,
+                    )
                     hashes.add(result["hash"])
+                    if rep == 0:
+                        continue
                     print(
                         json.dumps(
                             dict(
                                 rev=args.label,
                                 rep=rep,
-                                variant="team" if candidate else "legacy",
+                                candidate=candidate,
+                                variant={0: "legacy", 4: "team", 5: "five"}[
+                                    result["managers"]
+                                ],
                                 **result,
                             )
                         ),

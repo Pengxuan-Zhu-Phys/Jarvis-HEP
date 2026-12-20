@@ -100,6 +100,8 @@ class ArchiveAdmissionLoop:
     def __init__(self, redis, logger, *, high_water_sec: float, low_water_sec: float):
         self.redis = redis
         self.logger = logger
+        self.observer = None
+        self.progress = time.monotonic()
         self.policy = ArchiveWatermarks(high_water_sec, low_water_sec)
         self._stop = threading.Event()
         self._thread = threading.Thread(
@@ -107,6 +109,7 @@ class ArchiveAdmissionLoop:
         )
 
     def start(self) -> None:
+        self.progress = time.monotonic()
         self._thread.start()
 
     def stop(self) -> None:
@@ -136,6 +139,8 @@ class ArchiveAdmissionLoop:
                 if desired or paused:
                     if not self.redis.set_archive_admission("close" if desired else "open"):
                         return
+                if self.observer is not None and (desired or paused):
+                    self.observer(desired, self.redis._dispatch_revision)
                 if desired != paused:
                     if desired:
                         started = now
@@ -162,6 +167,7 @@ class ArchiveAdmissionLoop:
                         self.policy.estimate if self.policy.estimate is not None else "unknown"
                     ),
                 )
+                self.progress = time.monotonic()
                 error_logged = False
             except Exception as exc:
                 # No valid observation means no renewal. Redis expires the
