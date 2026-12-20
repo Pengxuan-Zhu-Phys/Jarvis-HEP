@@ -46,7 +46,7 @@ C01–C08 由 CalculatorManager 牵头。C04–C05 联合 WorkerManager，C06–
 | C00 | 无 | 固化单槽 A/B/C 交错、掉号和基线性能。沿用 [Redis 测试](../../../tests/test_redis_queue.py#L538)与 [Worker 测试](../../../tests/test_worker_pool.py#L240) | 旧版能稳定表现 R1–R3，记录对照组与基线原始数据 | 已完成 | [28 轮扫描及故障记录](baseline/README.md) |
 | C01 | M03 | 在[池注册](../../../jarvishep2/calculator_pools.py#L78)与[运行管理](../../../jarvishep2/runtime/_runtime_supervisor.py)定义清单、路径检查、代际、实例注册和协议版本 | T11、T12 的配置与身份部分 | 隔离实现已测 | 22 通过，路径别名及代际校验 |
 | C02 | C01 | 在[池接口](../../../jarvishep2/queue/_redis_calc_pool.py)实现普通池凭证、原子状态转换、取消与请求去重，禁止旧接口降级 | 普通池 T01–T07 | 普通池隔离实现已测 | [性能记录](baseline/C02.jsonl) |
-| C03 | C02 | 共享 parent 接入同一状态机，增加分 Mode 候选、阻塞通知、索引重建和[监控](../../../jarvishep2/queue/_redis_monitor.py#L134) | 共享池 T01–T07、T13–T14 | 未开始 | — |
+| C03 | C02 | 共享 parent 接入同一状态机，增加分 Mode 候选、阻塞通知、索引重建和[监控](../../../jarvishep2/queue/_redis_monitor.py#L134) | 共享池 T01–T07、T13–T14 | 已测，联测待 M04 | [性能记录](baseline/C03.jsonl) |
 | C04 | C01 | [调度器](../../../jarvishep2/async_subprocess.py#L349)跟踪调用对应的排队、启动、退出与收尾，定义不能确认终结时的返回状态 | T09、T10 的作业级测试 | 未开始 | — |
 | C05 | C03、C04 | [执行器](../../../jarvishep2/runtime/sample_executor.py#L131)持有完整凭证，覆盖绑定、准备、执行、读回和异常。[Worker 收尾](../../../jarvishep2/runtime/worker.py#L805)按原凭证核对 | T01–T05、T09、T10、T13 | 未开始 | — |
 | C06 | C05 | 替换[原清扫路径](../../../jarvishep2/runtime/factory.py#L1110)。Watchdog 仅上报，WorkerManager 撤销实例，CalculatorManager 隔离并核实停写，TaskManager 核对原尝试 | G04–G05、T03、T08–T11，回归任务归属与重复提交测试 | 未开始 | — |
@@ -156,3 +156,4 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 | 2026-12-20 | M03 | M02 见 `46e0e0aa`。验证身份、暂停、占用、重试和提交。常规 JSON 队列热命中合并 LMOVE 与占用登记，空队列保留阻塞操作并复核权限。未改变默认协议 | 145 通过，2 子测试通过。`benchmark_manager_tasks` 七对 1024 点微基准，普通路径吞吐比中位数 0.83 → 1.20，背压路径 0.85 → 0.94。背压低于门槛，不得启用，需继续优化并在实际扫描验证。B07/B09 全链路待 M04 |
 | 2026-12-20 | C01 | M03 见 `a9985978`。启动时校验物理目录与别名，普通和共享池采用固定清单，拒绝重复初始化 | 22 通过、6 旧版预期失败。只在初始化时展开路径。外部程序隐含写入路径不能自动推断，跨运行目录保护待 C07 |
 | 2026-12-20 | C02 | C01 见 `ab71eb9c`。原子领取、重放、取消、隔离和过期凭证核对 | 65 通过、6 旧协议预期失败，2 子测试通过。`benchmark_manager --paired --cases B01` 7 对，1/1 和 8/8 吞吐比分别 1.426 和 1.618。真实文件校验的池微基准，不代表整段扫描 |
+| 2026-12-20 | C03 | C02 见 `189fa3b7`。共享 Mode、通知、重建及隔离统计。[初版](baseline/C03-first.jsonl) 16/4 等待 p95 达 2.93 倍，改为饱和时先等 Redis 通知，凭证仍在脚本内核对 | 54 通过，6 旧版预期失败。B02 的 8/1、16/4 吞吐比 1.233、1.363，p95 比 0.896、0.776。B03 的 3/2、3/3 吞吐比 1.534、1.641，零亲和等待预热池。未计外部安装 |

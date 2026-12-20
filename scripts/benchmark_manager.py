@@ -92,8 +92,28 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
             raise RuntimeError("lock")
         gm = GeneralManager(client, "bench", ttl_ms=60000)
         module = dict(name=name, path=str(root / "@PackID"), make_parallel=slots)
-        cm = CalculatorManager(queue, gm, dict(calculator_modules=[module]))
+        modules = [module]
+        if shared:
+            modules = [
+                dict(
+                    module,
+                    name=name + "." + m,
+                    _shared_mode_pack=True,
+                    _mode_parent=name,
+                    _mode_name=m,
+                )
+                for m in modes
+            ]
+        cm = CalculatorManager(queue, gm, dict(calculator_modules=modules))
         cm.register()
+        if shared:
+            for idx, m in enumerate(modes[:slots]):
+                pool = cm.pools[name]
+                pack = f"{idx + 1:03}"
+                client.hset(
+                    pool.key, "slot/" + pack, json.dumps(dict(state="free", mode=m))
+                )
+            cm.rebuild(name)
         gm.command(0, "running")
         gm.tick()
         callers = []
@@ -120,7 +140,10 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
         for idx in range(wid, count, workers):
             begin = time.perf_counter_ns()
             if candidate:
-                claim = callers[wid].acquire(idx + 1, timeout=5)
+                claim = callers[wid].acquire(
+                    idx + 1, mode=mode if shared else "", timeout=5, affinity_wait_sec=0
+                )
+                switched += int(shared and claim.previous != mode)
                 pack = claim.pack
             elif shared:
                 claimed = queue.acquire_shared_calc(
@@ -149,7 +172,7 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
             if path.read_text() != str(idx):
                 raise RuntimeError(f"output mismatch for {pack}/{idx}")
             if candidate:
-                if callers[wid].finish(claim) != "released":
+                if callers[wid].finish(claim, ready=claim.mode) != "released":
                     raise RuntimeError(claim)
                 continue
             if shared:
@@ -172,7 +195,7 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
         else [calc_free_list_key(name)]
     )
     if candidate:
-        keys = [cm.pools[name].free()]
+        keys = [cm.pools[name].free(mode) for mode in ["", *cm.pools[name].modes]]
         if any(row["state"] != "free" for row in cm.snapshot(name).values()):
             raise RuntimeError("leaked claim")
     packs = [v for key in keys for v in client.lrange(key, 0, -1)]
@@ -209,8 +232,6 @@ def main():
         for rep in range(args.rounds + 1):
             for scenario in POOL_CASES:
                 if args.cases and scenario[0] not in args.cases:
-                    continue
-                if args.paired and scenario[0] != "B01":
                     continue
                 for monitor in (False,) if args.paired else (False, True):
                     for candidate in (

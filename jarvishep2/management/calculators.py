@@ -142,3 +142,57 @@ class CalculatorManager:
         if header != pool.header or slots.keys() != pool.paths.keys():
             raise RuntimeError("damaged Calculator inventory")
         return slots
+
+    def rebuild(self, name):
+        """Repair only derived lists. A concurrent mutation invalidates the transaction."""
+        from redis.exceptions import WatchError
+        from jarvishep2.queue.redis_queue import _redis_text
+
+        pool = self.pools[name]
+        with self.client.pipeline() as pipe:
+            try:
+                pipe.watch(pool.key, CONTROL_LOCK, BOARD)
+                if (
+                    _redis_text(pipe.get(CONTROL_LOCK)) != self.manager.owner
+                    or _redis_text(pipe.hget(BOARD, "epoch")) != pool.epoch
+                ):
+                    raise RuntimeError("pool controller changed")
+                slots = self.snapshot(name)
+                modes = ("", *pool.modes)
+                busy = {m: 0 for m in pool.modes}
+                free = {m: [] for m in modes}
+                for pack, slot in slots.items():
+                    mode = slot["mode"]
+                    if (
+                        slot["state"] not in {"free", "held", "quarantined"}
+                        or mode not in modes
+                    ):
+                        raise RuntimeError("corrupt pool state")
+                    if slot["state"] == "free":
+                        free[mode].append(pack)
+                    elif mode and slot["state"] == "held":
+                        busy[mode] += 1
+                pipe.multi()
+                pipe.delete(
+                    *(pool.free(m) for m in modes),
+                    pool.key + ":busy",
+                    pool.key + ":wake",
+                )
+                for mode, packs in free.items():
+                    if packs:
+                        pipe.rpush(pool.free(mode), *sorted(packs))
+                if busy:
+                    pipe.hset(pool.key + ":busy", mapping=busy)
+                pipe.hset(pool.key, "dirty", 0)
+                pipe.execute()
+                return True
+            except WatchError:
+                return False
+
+    def summary(self, name):
+        """Cold-path status, derived from authoritative slots, independent of monitoring."""
+        slots = self.snapshot(name)
+        return {
+            state: sum(row["state"] == state for row in slots.values())
+            for state in ("free", "held", "quarantined")
+        }

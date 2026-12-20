@@ -432,3 +432,43 @@ def test_no_ownership_gap_on_interrupted_claim(rig, tmp_path, monkeypatch):
     assert a.finish(a.acquire(1)) == "released"
     cm.client.hdel(cm.pools["X"].key, "slot/001")
     assert b.change("claim", 1) == "damaged"
+
+
+def test_shared_modes_switch_only_when_allowed(rig, tmp_path):
+    cm, (a, b, c) = callers(rig, tmp_path, True, 2)
+    first = a.acquire(1, mode="a")
+    other = b.acquire(1, mode="b")
+    assert b.finish(other, ready="b") == "released"
+    assert c.change("claim", 1, "a", borrow=False) == "waiting"
+    assert a.finish(first, ready="a") == "released"
+    warm = c.acquire(1, mode="a")
+    assert warm.previous == "a" and warm.pack == first.pack
+    assert a.finish(first, ready="a") == "done"
+    borrowed = b.acquire(2, mode="a", affinity_wait_sec=0)
+    assert borrowed.previous == "b"
+    assert b.finish(borrowed) == "released"
+    assert cm.snapshot("X")[borrowed.pack]["mode"] == ""
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_rebuild_does_not_steal_live_pack(rig, tmp_path, shared):
+    cm, (a, b, c) = callers(rig, tmp_path, shared, 2)
+    mode = "a" if shared else ""
+    first = a.acquire(1, mode=mode)
+    free = cm.pools["X"].free()
+    cm.client.delete(free)
+    cm.client.rpush(free, first.pack, first.pack)
+    assert b.change("claim", 1, mode) == "repair"
+    assert cm.rebuild("X")
+    assert b.acquire(1, mode=mode).pack != first.pack
+    assert c.change("claim", 1, mode) == "waiting"
+    assert a.finish(first) == "released"
+    cm.client.delete(cm.pools["X"].key + ":wake")
+    assert c.acquire(1, mode=mode).pack == first.pack
+
+
+def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
+    cm, (a, b, c) = callers(rig, tmp_path, True, 3)
+    a.finish(a.acquire(1, mode="a"), reason="unconfirmed command")
+    b.acquire(1, mode="b")
+    assert cm.summary("X") == dict(free=1, held=1, quarantined=1)

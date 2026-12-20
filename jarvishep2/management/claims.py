@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import time
+import random
 
 from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.calculators import Pool
@@ -72,8 +73,10 @@ if req.state=='held' then
   req.state='done'
   commit(pack,{state='free',mode=ready})
   redis.call('RPUSH',free(ready),pack)
+  if mode~='' then redis.call('HINCRBY',key..':busy',mode,-1) end
+  if redis.call('LLEN',key..':wake')<n then redis.call('RPUSH',key..':wake','1') end
   if dirty=='0' then redis.call('HSET',key,'dirty',0) end
-  return {'released'}
+  return {'released',mode=='' and redis.call('EXISTS',key..':contended') or 0}
 end
 if op=='cancel' then req.state='done' record() return {'done'} end
 if op~='claim' then return {'stale'} end
@@ -81,18 +84,33 @@ if dirty~='0' then return {'repair'} end
 if redis.call('GET',KEYS[3])~=epoch or
     (auth[4]~='running' and auth[4]~='degraded' and auth[4]~='paused' and auth[4]~='draining')
     then return {'denied'} end
-local list=free('')
-local id=redis.call('LINDEX',list,0)
+local prior=mode
+local id=redis.call('LINDEX',free(prior),0)
+if not id and mode~='' then
+  prior=''
+  id=redis.call('LINDEX',free(prior),0)
+  if not id and (ARGV[10]=='1' or tonumber(redis.call('HGET',key..':busy',mode) or '0')<=0) then
+    local best=0
+    for i=11,#ARGV do
+      local size=redis.call('LLEN',free(ARGV[i]))
+      if size>best then prior=ARGV[i] best=size end
+    end
+    id=redis.call('LINDEX',free(prior),0)
+  end
+end
+local list=free(prior)
 if not id then
   if not saved or cjson.decode(saved).seq~=seq then record() end
+  if mode=='' then redis.call('SET',key..':contended','1','PX',250) end
   return {'waiting'}
 end
 local slot=read(id)
-if not slot or slot.state~='free' or slot.mode~='' then return {'repair'} end
+if not slot or slot.state~='free' or slot.mode~=prior then return {'repair'} end
 req.pack=id
 req.state='held'
 commit(id,{state='held',instance=instance,wid=wid,seq=seq,mode=mode,previous=slot.mode})
 redis.call('LPOP',list)
+if mode~='' then redis.call('HINCRBY',key..':busy',mode,1) end
 redis.call('HSET',key,'dirty',0)
 return {'held',id,slot.mode}
 """
@@ -116,11 +134,12 @@ class Claims:
         self.identity = identity
         self.client = client
         self._script = client.register_script(_CHANGE)
+        self._queue_until = 0.0
         self.keys = (CONTROL_LOCK, BOARD, PERMIT, pool.key)
 
-    def change(self, op, seq, mode="", pack="", ready=""):
+    def change(self, op, seq, mode="", pack="", ready="", *, borrow=True):
         ident = self.identity
-        if seq < 1 or seq >= 2**53 or mode or self.pool.modes:
+        if seq < 1 or seq >= 2**53 or mode not in (self.pool.modes or ("",)):
             raise ValueError("invalid sequence or mode")
         result = self._script(
             keys=self.keys,
@@ -134,9 +153,13 @@ class Claims:
                 pack,
                 ready,
                 len(self.pool.paths),
+                int(borrow),
+                *self.pool.modes,
             ),
         )
         state = _redis_text(result[0])
+        if state == "released" and int(result[1]):
+            self._queue_until = time.monotonic() + 0.2
         if state == "held":
             pack = _redis_text(result[1])
             if pack not in self.pool.paths:
@@ -155,10 +178,15 @@ class Claims:
             reason or ready,
         )
 
-    def acquire(self, seq, *, mode="", timeout=30):
+    def acquire(self, seq, *, mode="", timeout=30, affinity_wait_sec=3.0):
         deadline = time.monotonic() + timeout
+        warm_until = min(deadline, time.monotonic() + affinity_wait_sec)
+        # Give workers already blocked in Redis their turn on a hot pool.
+        # No PackID lives on the notification list. A lost hint only costs a recheck.
+        if not mode and self._queue_until > time.monotonic() and timeout > 0:
+            self.client.blpop(self.pool.key + ":wake", timeout=min(0.1, timeout))
         while True:
-            got = self.change("claim", seq, mode)
+            got = self.change("claim", seq, mode, borrow=time.monotonic() >= warm_until)
             if isinstance(got, Claim):
                 return got
             if got != "waiting":
@@ -172,4 +200,9 @@ class Claims:
                 raise TimeoutError(
                     f"timed out acquiring calculator slot for {self.pool.name}"
                 )
-            time.sleep(min(0.02, remaining))
+            # Only consume a hint. A delayed/dropped notification loses no slot.
+            delay = min(remaining, random.uniform(0.1, 0.2))
+            warm_left = warm_until - time.monotonic()
+            if mode and warm_left > 0:
+                delay = min(delay, warm_left)
+            self.client.blpop(self.pool.key + ":wake", timeout=max(0.001, delay))
