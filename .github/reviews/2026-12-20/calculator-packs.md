@@ -1,8 +1,8 @@
 # Jarvis-HEP Manager Team 架构与 Calculator 互斥设计
 
-2026-12-20 · Jarvis-HEP · 对照版本 `f8d76979` · 待评审，尚未实现
+2026-12-20 · Jarvis-HEP · 对照版本 `f8d76979` · 四个核心 Manager 已隔离联测，默认协议未切换
 
-[返回工程审查](README.md) · [开发台账与验收用例](calculator-packs-ledger.md)
+[五个 Manager 开发准备清单](manager-team-next.md) · [开发台账与验收用例](calculator-packs-ledger.md) · [首期实测](baseline/validation.md) · [返回工程审查](README.md)
 
 **Manager Team 统一协调异常和运行策略，Worker 直接领取 Sample、执行 Workflow、申请和归还 PackID、提交结果。** 一次正常调用无需等待任何 Manager。遇到故障，Watchdog 只报告证据，GeneralManager 组织恢复，每种资源由对应的 Manager 负责。
 
@@ -10,7 +10,7 @@
 
 ## Manager Team 总体设计
 
-沿用原文件名和原有协议编号。前半篇规定团队如何协作，后半篇第 1–8 节细化 Calculator 的所有权和失效恢复。本文的角色、接口和状态转换均为目标设计。首期落地 GeneralManager、WorkerManager、TaskManager 和 CalculatorManager。归档和 checkpoint 先保留现有实现，按下文约定接入，再分别迁移。每小时快照仍是后续项目。
+沿用原文件名和原有协议编号。前半篇规定团队如何协作，后半篇第 1–8 节细化 Calculator 的所有权和失效恢复。本文的角色、接口和状态转换均为目标设计。目前 [CandidateFactory](../../../jarvishep2/management/team.py) 在独立测试中联通 GeneralManager、WorkerManager、TaskManager 和 CalculatorManager。下一轮计划完善这四个角色并接入 ArchiveManager，保留现有 checkpoint 行为。图中的 CheckpointManager 属于后续讨论，1 分钟、5 分钟与原小时方案均未定为新版默认值。
 
 ```text
 Jarvis Core / RuntimeSupervisor   管理运行环境、控制权和最外层故障
@@ -20,7 +20,7 @@ Jarvis Core / RuntimeSupervisor   管理运行环境、控制权和最外层故�
       │   ├─ TaskManager          任务尝试与重试
       │   ├─ CalculatorManager    物理槽与隔离
       │   ├─ ArchiveManager       归档进度、背压和封存
-      │   └─ CheckpointManager    版本、核对与发布
+      │   └─ CheckpointManager    版本、核对与发布（暂缓）
       ├─ Watchdog ── 异常证据 ──▶ GeneralManager
       └─ Monitor                  仅读取和展示
 
@@ -96,7 +96,7 @@ Sampler ◀── Redis 反馈 ◀─────── Worker ◀──▶ Redi
 ### 归档、快照和退出
 
 1. **归档积压。** ArchiveManager 根据[现有高低水位策略](../../../jarvishep2/runtime/archive_backpressure.py#L97)向 GeneralManager 建议减速，TaskManager 限制新领取，Sampler 限制新增积压。归档和在途结果交付始终可继续。低于恢复水位后只解除该项限制。Archiver 失效或写入错误要单独核实，不能当作普通积压自动放行。
-2. **每小时快照。** CheckpointManager 请求安全边界，GeneralManager 协调 Sampler 暂停新提案与吸收反馈，TaskManager 交付有限在途集合。Worker 可继续计算。ArchiveManager 在同一结果 FIFO 插入唯一标记并确认封存。CheckpointManager 核对标记两侧的终态与附件，再由唯一发布者更新 `CURRENT`。这次冻结独立于用户暂停，完成或失败都只解除自己的冻结。发布失败保留最近成功版本。外部 DNN 仍通过[原有插件约定](checkpoint.md#外部采样器如何接入)接入。
+2. **未来的周期快照（暂缓）。** CheckpointManager 请求安全边界，GeneralManager 协调 Sampler 暂停新提案与吸收反馈，TaskManager 交付有限在途集合。Worker 可继续计算。ArchiveManager 在同一结果 FIFO 插入唯一标记并确认封存。CheckpointManager 核对标记两侧的终态与附件，再由唯一发布者更新 `CURRENT`。这次冻结独立于用户暂停，完成或失败都只解除自己的冻结。发布失败保留最近成功版本。外部 DNN 仍通过[原有插件约定](checkpoint.md#外部采样器如何接入)接入。
 3. **正常退出。** GeneralManager 先定排空边界，TaskManager 确认任务结清，WorkerManager 确认停止生产结果，CalculatorManager 核对占用，ArchiveManager 返回最终持久化确认。CheckpointManager 结清或放弃未发布候选。RuntimeSupervisor 最后释放控制权和运行环境。任一步失败不得报告干净退出，保留隔离与恢复证据。紧急停机允许跳过排空，禁止伪造归档或快照成功。
 
 ## 管理开销预算
@@ -123,7 +123,7 @@ Sampler ◀── Redis 反馈 ◀─────── Worker ◀──▶ Redi
 | 归档积压 | 启用时沿用约 0.5 秒检查 | 读取汇总水位，状态变化才发布。保留必要续期 |
 | 槽与索引核对 | 每 10–30 秒处理一批，轮转覆盖所有池 | 限制每批槽数及执行时间，告警追踪最大未核对时间。发现异常再查受影响池 |
 | Monitor | 展示与治理分开计时 | [现有刷新目标 120 Hz](../../../jarvishep2/runtime/factory.py#L248)不驱动健康检查。先保持基线刷新率比较，再单独评估降频 |
-| Checkpoint | 每小时只发一次请求，前一轮未完成则合并 | 采样安全边界和大对象冻结可能暂停采样。单列等待、冻结、封存、提交成本，禁止与每点性能混算 |
+| Checkpoint（暂缓） | 后续按待定周期请求，前一轮未完成时评估合并策略 | 采样安全边界和大对象冻结可能暂停采样。单列等待、冻结、封存、提交成本，禁止与每点性能混算 |
 
 管理循环按优先级和时间预算分批，先处理安全停发和撤销，再处理恢复、普通巡检和展示。限制后台队列长度、单轮 Redis 命令数、并发清理数和内存。队列满时可合并重复观测，安全动作必须可从权威状态重新发现。控制请求使用独立于阻塞领取的连接，避免连接池耗尽拖停续租。禁止长脚本和无界历史扫描。
 
@@ -262,7 +262,7 @@ Watchdog 仅提交观察结果，不能自行停止 Worker、撤销实例、归�
 - 运行代际只能拦截过期的 Redis 操作。对相同物理工作根目录，需要独占的运行管理权和未干净退出的持久标记，放在重建目录之外。启动前设置，正常排空全部写入者并完成清理后才清除。不同 Redis 前缀不能绕过目录独占。多主机共享目录必须有覆盖所有写入者的独占机制，否则限制为单一管理范围。
 - 这里假设所有申请都经过同一个可信的 Redis 写入端，运行期不允许主表过期或被淘汰。连接重建后先核实服务实例和代际，再开放申请。若部署允许无感切到旧副本、恢复旧数据或同时存在两个可写主节点，单靠表内的代际值无法识别回滚。此类部署必须另有独立的接管保护，否则不支持自动续跑。
 - Redis 失联时停止新授权，保留本地未决凭证。只有确认仍属同一连续可信的状态才可对账续跑。Redis 重启、数据回滚、主表丢失或旧控制者状态未知时停止发放，先隔离旧运行，确认所有旧写入者已停，再按清单初始化新代际。不得对活动目录直接执行 reset 或按安装标记推断空闲。
-- [每小时 checkpoint](checkpoint.md)可以恢复 Sample 进度。恢复时不把快照中的 HELD、FREE、心跳或通知当成实时占用，不等下一小时才处理崩溃。允许回退一小时进度不代表允许一小时内两个进程同时写一个目录。
+- [原小时方案](checkpoint.md)仅作参考。快照周期和允许回退的进度另议。无论周期长短，恢复时都不能把快照中的 HELD、FREE、心跳或通知当成实时占用。进程崩溃立即进入核验流程，仍要保证目录单写。
 
 ## 7. 扫描速度预算
 
