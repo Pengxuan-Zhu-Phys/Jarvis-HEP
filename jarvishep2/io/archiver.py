@@ -398,7 +398,15 @@ class SimpleArchiver:
         self._delivery_failed = False
         if cfg.get("_managed_archive"):
             from jarvishep2.management.delivery import Delivery
-            self._delivery = Delivery(self.redis, self.scan_name, *cfg["_managed_archive"])
+            # In thread mode bucket packers and the sampler share a Python
+            # interpreter. Match the original one-at-a-time read when packing
+            # locally. A separate process can prefetch bounded FIFO groups.
+            local_pack = (cfg.get("mode") == "thread" and cfg.get("store_samples")
+                          and cfg.get("pack_buckets"))
+            self._delivery = Delivery(
+                self.redis, self.scan_name, *cfg["_managed_archive"],
+                prefetch=1 if local_pack else 64,
+            )
             self._pull = self._delivery.pull
         self._publish_uuid_receipts = bool(cfg.get("publish_uuid_receipts", True))
         self.pack_buckets = bool(cfg.get("pack_buckets", True)) and bool(cfg.get("store_samples", True))

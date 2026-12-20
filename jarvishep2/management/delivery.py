@@ -42,7 +42,7 @@ _PULL = (
     _GUARD
     + """
 local batch={}
-for i=1,64 do
+for i=1,tonumber(ARGV[4]) do
   local value=redis.call('LMOVE',KEYS[4],KEYS[3],'LEFT','RIGHT')
   if not value then break end
   batch[i]=value
@@ -63,8 +63,9 @@ if redis.call('LLEN',KEYS[3])<n or n<1 then return 0 end
     + _ENQUEUE_BUCKET
     + """
 if marker=='' then
-  for i=9,#ARGV do
-    if redis.call('SISMEMBER',KEYS[7],ARGV[i])==1 then return 0 end
+  for i=9,#ARGV,512 do
+    local matches=redis.call('SMISMEMBER',KEYS[7],unpack(ARGV,i,math.min(i+511,#ARGV)))
+    for _,match in ipairs(matches) do if match==1 then return 0 end end
   end
   for bucket,count in pairs(counts) do
     local state=prefix..bucket
@@ -74,7 +75,7 @@ if marker=='' then
 end
 redis.call('HSET',KEYS[2],'publishing',token)
 if marker=='' then
-  for i=9,#ARGV do redis.call('SADD',KEYS[7],ARGV[i]) end
+  for i=9,#ARGV,512 do redis.call('SADD',KEYS[7],unpack(ARGV,i,math.min(i+511,#ARGV))) end
   for bucket,count in pairs(counts) do
     local state=prefix..bucket
     redis.call('HINCRBY',state,'archived',count)
@@ -83,7 +84,7 @@ if marker=='' then
   end
 end
 if publish=='1' then
-  for i=9,#ARGV do redis.call('SADD',KEYS[6],ARGV[i]) end
+  for i=9,#ARGV,512 do redis.call('SADD',KEYS[6],unpack(ARGV,i,math.min(i+511,#ARGV))) end
 end
 redis.call('LTRIM',KEYS[3],n,-1)
 redis.call('HSET',KEYS[2],'receipt',token)
@@ -116,12 +117,13 @@ def bind(queue, manager, previous=""):
 
 
 class Delivery:
-    def __init__(self, queue, scan, owner, epoch, writer):
+    def __init__(self, queue, scan, owner, epoch, writer, *, prefetch=64):
         self.queue = queue
         self.client = queue.r
         pending, committed = keys(epoch)
         self.guard = [CONTROL_LOCK, BOARD, pending]
         self.args = [owner, epoch, writer]
+        self.pull_args = [*self.args, prefetch]
         self.targets = [
             *self.guard,
             BUCKET_META,
@@ -139,7 +141,7 @@ class Delivery:
         delay = 0.001
         while not self.buffer:
             self.buffer.extend(
-                self.pull_script(keys=[*self.guard, ARCHIVE_QUEUE], args=self.args)
+                self.pull_script(keys=[*self.guard, ARCHIVE_QUEUE], args=self.pull_args)
             )
             if self.buffer:
                 break

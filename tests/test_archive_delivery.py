@@ -169,3 +169,39 @@ def test_process_replacement_after_confirmed_batch(tmp_path):
                     core.archiver.stop(producers_stopped=True, timeout=8)
         assert a.seal() == 2
         assert persisted(a.database) == {"before", "after"}
+
+
+def test_local_packing_does_not_prefetch_extra_results(archive_rig, tmp_path):
+    q, m = archive_rig
+    a = ArchiveManager(SimpleNamespace(manager=m, redis=q))
+    cfg = dict(mode="thread", store_samples=True, pack_buckets=True)
+    path = str(tmp_path / "samples.hdf5")
+    a.configure(cfg, path)
+    writer = SimpleArchiver(
+        q, path, sample_root=str(tmp_path / "SAMPLE"), archiver_config=cfg
+    )
+    try:
+        for uid in ("first", "second"):
+            q.submit_result(dict(uuid=uid))
+        assert writer._delivery.pull(0, block=False)["uuid"] == "first"
+        assert q.r.llen(keys(m.epoch)[0]) == 1
+        assert q.get_queue_lengths()["archive_queue_length"] == 1
+    finally:
+        writer.stop(drain=False)
+
+
+def test_large_receipt_is_bounded_and_exact(archive_rig):
+    from jarvishep2.management.delivery import Delivery
+
+    q, m = archive_rig
+    w = Delivery(q, "scan", m.owner, m.epoch, bind(q, m))
+    ids = [f"uid-{idx}" for idx in range(1025)]
+    from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE
+    import json
+
+    q.r.rpush(ARCHIVE_QUEUE, *(json.dumps(dict(uuid=uid)) for uid in ids))
+    batch = [w.pull(0, block=False) for _ in ids]
+    w.commit(batch)
+    assert not q.missing_archived_uuids("scan", ids)
+    pending, committed = keys(m.epoch)
+    assert not q.r.llen(pending) and q.r.scard(committed) == len(ids)
