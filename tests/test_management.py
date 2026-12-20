@@ -360,3 +360,75 @@ def test_inventory_detects_aliases(tmp_path):
     ):
         with pytest.raises(ValueError, match="overlapping"):
             inventory(dict(calculator_modules=modules), "run")
+
+
+def callers(rig, tmp_path, shared=False, n=1):
+    from jarvishep2.management.claims import Claims
+    from jarvishep2.management.workers import Identity
+
+    q, m = rig
+    cm = pools(rig, tmp_path, shared, n)
+    m.command(0, "running")
+    m.tick()
+    users = []
+    for wid in range(3):
+        identity = Identity(m.epoch, wid, f"user-{wid}")
+        q.r.hset(BOARD, "worker/" + str(wid), identity.instance)
+        users.append(Claims(q.r, cm.pools["X"], identity))
+    return cm, users
+
+
+def test_reply_loss_duplicate_and_stale_release(rig, tmp_path):
+    from dataclasses import replace
+
+    cm, (a, b, c) = callers(rig, tmp_path)
+    first = a.acquire(1)
+    assert a.acquire(1) == first
+    assert a.change("claim", 2) == "unresolved"
+    assert a.finish(replace(first, pack="002")) == "stale"
+    assert a.finish(first) == "released"
+    second = b.acquire(1)
+    assert a.finish(first) == "done"
+    assert b.finish(first) == "stale"
+    assert c.change("claim", 1) == "waiting"
+    assert cm.snapshot("X")["001"]["instance"] == b.identity.instance
+    assert b.finish(second) == "released"
+    assert c.acquire(1).pack == "001"
+
+
+def test_claim_cancellation_and_replay(rig, tmp_path):
+    cm, (a, b, c) = callers(rig, tmp_path)
+    assert a.change("cancel", 1) == "done"
+    assert a.change("claim", 1) == "done"
+    old = a.acquire(2)
+    assert a.change("cancel", 2) == old
+    with pytest.raises(TimeoutError):
+        b.acquire(1, timeout=0)
+    assert a.finish(old) == "released"
+    assert b.change("claim", 1) == "done"
+    new = a.acquire(3)
+    assert new.pack == old.pack
+    assert a.finish(old) == "stale"
+    assert a.finish(new, reason="unknown writers") == "quarantined"
+    assert a.finish(new) == "quarantined"
+    assert c.change("claim", 1) == "waiting"
+    assert cm.snapshot("X")["001"]["state"] == "quarantined"
+
+
+def test_no_ownership_gap_on_interrupted_claim(rig, tmp_path, monkeypatch):
+    cm, (a, b, _) = callers(rig, tmp_path)
+    script = a._script
+
+    def drop(**kwargs):
+        script(**kwargs)
+        raise TimeoutError("lost response")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(a, "_script", drop)
+        with pytest.raises(TimeoutError):
+            a.acquire(1)
+    assert cm.snapshot("X")["001"]["state"] == "held"
+    assert b.change("claim", 1) == "waiting"
+    assert a.finish(a.acquire(1)) == "released"
+    cm.client.hdel(cm.pools["X"].key, "slot/001")
+    assert b.change("claim", 1) == "damaged"

@@ -75,14 +75,33 @@ POOL_CASES = [
 ]
 
 
-def pool_run(client, root, case, workers, slots, count, monitor):
+def pool_run(client, root, case, workers, slots, count, monitor, candidate=False):
     """Measure only the Redis pool and a checked file handoff. Threads simulate callers."""
     shared = case == "B03"
     modes = ["a", "b", "c"]
     name = "Bench"
     queue = RedisQueue({"codec": "json"}, client=client)
     queue.set_monitor_want(ch_calc=monitor, ch_sample=False, ttl_sec=300)
-    if shared:
+    if candidate:
+        from jarvishep2.management.calculators import CalculatorManager
+        from jarvishep2.management.general import GeneralManager, BOARD
+        from jarvishep2.management.claims import Claims
+        from jarvishep2.management.workers import Identity
+
+        if not queue.claim_control_lock("bench"):
+            raise RuntimeError("lock")
+        gm = GeneralManager(client, "bench", ttl_ms=60000)
+        module = dict(name=name, path=str(root / "@PackID"), make_parallel=slots)
+        cm = CalculatorManager(queue, gm, dict(calculator_modules=[module]))
+        cm.register()
+        gm.command(0, "running")
+        gm.tick()
+        callers = []
+        for wid in range(workers):
+            ident = Identity(gm.epoch, wid, str(wid))
+            client.hset(BOARD, "worker/" + str(wid), ident.instance)
+            callers.append(Claims(client, cm.pools[name], ident))
+    elif shared:
         queue.register_shared_calc_pool(
             name,
             slots,
@@ -100,7 +119,10 @@ def pool_run(client, root, case, workers, slots, count, monitor):
         start.wait(timeout=10)
         for idx in range(wid, count, workers):
             begin = time.perf_counter_ns()
-            if shared:
+            if candidate:
+                claim = callers[wid].acquire(idx + 1, timeout=5)
+                pack = claim.pack
+            elif shared:
                 claimed = queue.acquire_shared_calc(
                     name,
                     mode,
@@ -118,13 +140,18 @@ def pool_run(client, root, case, workers, slots, count, monitor):
                 if not pack:
                     raise TimeoutError(wid)
             waits.append((time.perf_counter_ns() - begin) / 1e6)
-            queue.publish_held_calc_packs(str(wid), {name: pack})
+            if not candidate:
+                queue.publish_held_calc_packs(str(wid), {name: pack})
             path = root / f"out-{pack}"
             path.write_text(str(idx))
             if case == "B04":
                 subprocess.run(["/bin/sleep", "0.05"], check=True)
             if path.read_text() != str(idx):
                 raise RuntimeError(f"output mismatch for {pack}/{idx}")
+            if candidate:
+                if callers[wid].finish(claim) != "released":
+                    raise RuntimeError(claim)
+                continue
             if shared:
                 queue.release_shared_calc(name, pack, mode)
             else:
@@ -144,6 +171,10 @@ def pool_run(client, root, case, workers, slots, count, monitor):
         if shared
         else [calc_free_list_key(name)]
     )
+    if candidate:
+        keys = [cm.pools[name].free()]
+        if any(row["state"] != "free" for row in cm.snapshot(name).values()):
+            raise RuntimeError("leaked claim")
     packs = [v for key in keys for v in client.lrange(key, 0, -1)]
     if sorted(packs) != [f"{i + 1:03}" for i in range(slots)] or client.hlen(
         calc_busy_packs_key(name)
@@ -171,14 +202,31 @@ def pool_run(client, root, case, workers, slots, count, monitor):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--cases", nargs="+", default=[])
     args = parser.parse_args()
     with private_redis() as (client, root):
         for rep in range(args.rounds + 1):
             for scenario in POOL_CASES:
-                for monitor in (False, True):
-                    result = pool_run(client, root, *scenario, monitor)
-                    if rep:
-                        print(json.dumps(dict(rep=rep, **result)), flush=True)
+                if args.cases and scenario[0] not in args.cases:
+                    continue
+                if args.paired and scenario[0] != "B01":
+                    continue
+                for monitor in (False,) if args.paired else (False, True):
+                    for candidate in (
+                        ((False, True) if rep % 2 else (True, False))
+                        if args.paired
+                        else (False,)
+                    ):
+                        client.flushdb()
+                        result = pool_run(client, root, *scenario, monitor, candidate)
+                        if rep:
+                            print(
+                                json.dumps(
+                                    dict(rep=rep, candidate=candidate, **result)
+                                ),
+                                flush=True,
+                            )
 
 
 if __name__ == "__main__":
