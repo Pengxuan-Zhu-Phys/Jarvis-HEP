@@ -96,6 +96,9 @@ class Recovery:
             return None
         if not self.workers.revoke(identity):
             return None
+        return self.inspect_revoked(identity)
+
+    def inspect_revoked(self, identity):
         held = set()
         for name in self.calculators.pools:
             for pack, row in self.calculators.snapshot(name).items():
@@ -119,6 +122,10 @@ class Recovery:
         for claim in held:
             if not self._change(identity, claim.pool, "restore", claim.pack, claim.seq):
                 return False
+        return self.finish_empty(worker)
+
+    def finish_empty(self, worker):
+        identity = worker.management_identity
         for name in self.calculators.pools:
             if not self._change(identity, name, "forget"):
                 return False

@@ -75,6 +75,11 @@ def one(case, n, workers, candidate=False, five=False):
         cfg["EnvReqs"]["V2"]["archiver"] = {"mode": "thread"}
     sampling = cfg["Sampling"]
     sampling["Bounds"]["point_number"] = n
+    if case == "grid":
+        sampling["Method"] = "Grid"
+        sampling["Bounds"].pop("point_number")
+        for var, size in zip(sampling["Variables"], (n // 2, 2)):
+            var["distribution"]["parameters"] = {"min": 0, "max": 1, "num": size}
     if case == "profile":
         sampling["Nuisance"] = dict(
             method="Profile1D",

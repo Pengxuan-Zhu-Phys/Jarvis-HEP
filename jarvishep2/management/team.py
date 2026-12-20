@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import threading
+from concurrent.futures import Future
 
 from jarvishep2.management.calculators import CalculatorManager
 from jarvishep2.management.general import BOARD, GeneralManager
@@ -100,6 +102,9 @@ class CandidateFactory(TaskFactory):
         if self.ready:
             self.manager.check_progress()
 
+    def _recover_worker(self, worker):
+        return self.recovery.complete(worker)
+
     def _step(self):
         m = self.manager
         if self.observe:
@@ -114,7 +119,10 @@ class CandidateFactory(TaskFactory):
         for report in m.reports():
             worker = by_id.get(report.instance)
             if worker is not None and report.reason == "process_exit":
-                if not self.recovery.complete(worker):
+                result = self._recover_worker(worker)
+                if result is None:
+                    continue
+                if not result:
                     # A suspended attempt can block the sampler indefinitely.
                     # There is no dependency-aware sampler scheduler yet.
                     m.restrict("unverified-writer", True, revision=1)
@@ -135,6 +143,9 @@ class CandidateFactory(TaskFactory):
         self.staff.replenish()
         self.inspections += 1
 
+    def _join_inspections(self, wait):
+        """Four-manager isolation runs synchronously on the management thread."""
+
     def quiesce_workers(self, *, wait=True):
         if self.drained:
             return True
@@ -149,6 +160,7 @@ class CandidateFactory(TaskFactory):
                 m.command(m.state.version, "stopping")
         finally:
             self.request_worker_shutdown()
+        self._join_inspections(wait)
         if self._archive_admission is not None:
             self._archive_admission.join()
         deadline = time.monotonic() + (15 if wait else 0)
@@ -183,6 +195,43 @@ class FiveManagerFactory(CandidateFactory):
         from jarvishep2.management.archive import ArchiveManager
 
         self.archive_manager = ArchiveManager(self)
+        self._inspections = {}
+
+    def _recover_worker(self, worker):
+        # Only the controller can revoke, retire, requeue and replace. Directory
+        # inspection may block independently, at most once per occupied Worker.
+        ident = worker.management_identity
+        if ident not in self._inspections:
+            if worker.is_alive() or not self.staff.revoke(ident):
+                return False
+            result = Future()
+
+            def inspect():
+                try:
+                    result.set_result(self.recovery.inspect_revoked(ident))
+                except BaseException as exc:
+                    result.set_exception(exc)
+
+            thread = threading.Thread(
+                target=inspect, name=f"Jarvis-Isolate-{ident.worker_id}", daemon=True
+            )
+            thread.start()
+            self._inspections[ident] = time.monotonic(), result
+            return None
+        started, result = self._inspections[ident]
+        if not result.done():
+            if time.monotonic() - started >= self.manager.ttl_ms / 1000:
+                raise RuntimeError(f"Worker {ident.worker_id} isolation stalled")
+            return None
+        del self._inspections[ident]
+        held = result.result()
+        return held == set() and self.recovery.finish_empty(worker)
+
+    def _join_inspections(self, wait):
+        deadline = time.monotonic() + (5 if wait else 0)
+        for _, future in self._inspections.values():
+            future.result(timeout=max(0, deadline - time.monotonic()))
+        self._inspections.clear()
 
     def _step(self):
         self.archive_manager.check()

@@ -1,6 +1,6 @@
 # Jarvis-HEP Manager Team 架构与 Calculator 互斥设计
 
-2026-12-20 · Jarvis-HEP · 对照版本 `f8d76979` · 四个核心 Manager 已隔离联测，默认协议未切换
+2026-12-20 · Jarvis-HEP · 对照版本 `f8d76979` · 五个 Manager 已隔离联测，默认协议未切换
 
 [五个 Manager 开发准备清单](manager-team-next.md) · [开发台账与验收用例](calculator-packs-ledger.md) · [首期实测](baseline/validation.md) · [返回工程审查](README.md)
 
@@ -10,7 +10,7 @@
 
 ## Manager Team 总体设计
 
-沿用原文件名和原有协议编号。前半篇规定团队如何协作，后半篇第 1–8 节细化 Calculator 的所有权和失效恢复。本文的角色、接口和状态转换均为目标设计。目前 [CandidateFactory](../../../jarvishep2/management/team.py) 在独立测试中联通 GeneralManager、WorkerManager、TaskManager 和 CalculatorManager。下一轮计划完善这四个角色并接入 ArchiveManager，保留现有 checkpoint 行为。图中的 CheckpointManager 属于后续讨论，1 分钟、5 分钟与原小时方案均未定为新版默认值。
+沿用原文件名和原有协议编号。前半篇规定团队如何协作，后半篇第 1–8 节细化 Calculator 的所有权和失效恢复。本文的角色、接口和状态转换均为目标设计。目前 [CandidateFactory](../../../jarvishep2/management/team.py) 在独立测试中联通 GeneralManager、WorkerManager、TaskManager 和 CalculatorManager。本轮 `FiveManagerFactory` 继承该工厂并接入 ArchiveManager。[实测与未决项](five/README.md)记录当前可用的协议范围，保留现有 checkpoint 行为。图中的 CheckpointManager 属于后续讨论，1 分钟、5 分钟与原小时方案均未定为新版默认值。
 
 ```text
 Jarvis Core / RuntimeSupervisor   管理运行环境、控制权和最外层故障

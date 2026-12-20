@@ -11,10 +11,15 @@ from pathlib import Path
 import random
 from statistics import median
 import time
+import threading
+from types import SimpleNamespace
+from jarvishep2.management.team import FiveManagerFactory
+from jarvishep2.management.workers import WorkerManager
+from jarvishep2.management.recovery import Recovery
 
 from jarvishep2.management.calculators import CalculatorManager
 from jarvishep2.management.claims import Claims
-from jarvishep2.management.general import BOARD, GeneralManager
+from jarvishep2.management.general import BOARD, PERMIT, GeneralManager
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue.redis_queue import RedisQueue
 from scripts.benchmark_manager import private_redis, percentile
@@ -55,9 +60,30 @@ def measure(client, root, blocked, count, workers, shared):
         if bad.finish(claim, reason="independent clearance pending") != "quarantined":
             raise RuntimeError("failed to isolate")
     checks = []
+    margin = []
+    release = threading.Event()
+    started = threading.Event()
+    factory = FiveManagerFactory()
+    factory.redis, factory.manager = q, manager
+    factory.staff = WorkerManager(factory, manager, workers + 1, {})
+    factory.recovery = Recovery(factory.staff, None, cm)
+    dead = SimpleNamespace(management_identity=identities[-1], is_alive=lambda: False)
+    survey = factory.recovery.inspect_revoked
+
+    def slow(identity):
+        held = survey(identity)
+        started.set()
+        if not release.wait(10):
+            raise TimeoutError("blocked clearance")
+        return held
+
+    factory.recovery.inspect_revoked = slow
 
     def inspect():
         manager.check_progress()
+        if blocked and factory._recover_worker(dead) is not None:
+            raise RuntimeError("premature recovery")
+        margin.append(client.pttl(PERMIT))
         if cm.summary("Fault")["quarantined"] != int(blocked):
             raise RuntimeError("unexpected clearance")
         if len(checks) % 2:
@@ -106,6 +132,9 @@ def measure(client, root, blocked, count, workers, shared):
         return waits, cancellations, replays
 
     manager.start(inspect, interval=0.02)
+    if blocked and not started.wait(2):
+        manager.check_progress()
+        raise RuntimeError("inspection did not start")
     start = time.monotonic()
     try:
         with ThreadPoolExecutor(workers) as executor:
@@ -114,6 +143,13 @@ def measure(client, root, blocked, count, workers, shared):
         manager.check_progress()
     finally:
         manager.stop()
+        release.set()
+        if blocked:
+            _, result = factory._inspections[identities[-1]]
+            if len(result.result(timeout=2)) != 1:
+                raise RuntimeError("missing quarantine")
+    if manager.error or min(margin) <= 0 or factory._respawn_count:
+        raise RuntimeError("management failure") from manager.error
     waits = [t for times, _, _ in results for t in times]
     ids = [
         pack
@@ -139,6 +175,8 @@ def measure(client, root, blocked, count, workers, shared):
         cancellations=sum(x[1] for x in results),
         replays=sum(x[2] for x in results),
         inspections=len(checks),
+        min_permit_ms=min(margin),
+        replacements=factory._respawn_count,
         fields=fields,
         hints=hints,
         bytes=client.memory_usage(pool.key),
