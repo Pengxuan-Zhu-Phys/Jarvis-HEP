@@ -394,6 +394,12 @@ class SimpleArchiver:
         cfg = dict(ARCHIVER_DEFAULTS)
         if isinstance(archiver_config, Mapping):
             cfg.update(archiver_config)
+        self._delivery = None
+        self._delivery_failed = False
+        if cfg.get("_managed_archive"):
+            from jarvishep2.management.delivery import Delivery
+            self._delivery = Delivery(self.redis, self.scan_name, *cfg["_managed_archive"])
+            self._pull = self._delivery.pull
         self._publish_uuid_receipts = bool(cfg.get("publish_uuid_receipts", True))
         self.pack_buckets = bool(cfg.get("pack_buckets", True)) and bool(cfg.get("store_samples", True))
         self._pack_owner = uuid4().hex if cfg.get("archive_backpressure") and self.pack_buckets else None
@@ -530,6 +536,9 @@ class SimpleArchiver:
         # ArchiveProcessor returns only after HDF5 commit_batch completed its
         # flush + fsync.  Post receipts after durability, never before it.
         # The consumer that waits on a UUID removes its receipt.
+        if self._delivery is not None:
+            self._delivery.commit(flushed, publish=self._publish_uuid_receipts)
+            return
         if self._publish_uuid_receipts:
             self.redis.add_archived_uuids(
                 self.scan_name,
@@ -578,7 +587,10 @@ class SimpleArchiver:
             # The queue is FIFO: every result pushed before the marker is in
             # this batch or an earlier one. Its receipt follows their fsync.
             written = self._flush_and_note(force=True)
-            self.redis.add_archived_uuids(self.scan_name, [marker])
+            if self._delivery is None:
+                self.redis.add_archived_uuids(self.scan_name, [marker])
+            else:
+                self._delivery.commit([], marker=marker)
             return written
         try:
             written = self.processor.ingest(result)
@@ -721,6 +733,7 @@ class SimpleArchiver:
         try:
             self._run_loop_body()
         except Exception as exc:
+            self._delivery_failed = self._delivery is not None
             self._logger.error(
                 "Archiver meets error when archiving results -> %s", exc, exc_info=True
             )
@@ -729,7 +742,7 @@ class SimpleArchiver:
     def _run_loop_body(self) -> None:
         timeout = max(1, int(round(self.poll_timeout)))
         while not self._stop_event.is_set():
-            result = self.redis.pull_result(timeout=timeout)
+            result = self._pull(timeout=timeout) if self._delivery else self.redis.pull_result(timeout=timeout)
             if result is None:
                 if self.processor.has_pending():
                     # Once the archive queue has been idle for one poll, no
@@ -748,7 +761,8 @@ class SimpleArchiver:
         idle_deadline = time.monotonic() + max(0.1, float(idle_timeout))
         drained = 0
         while not wait_for_late_results or time.monotonic() < idle_deadline:
-            result = self.redis.pull_result(timeout=timeout, block=wait_for_late_results)
+            pull = self._pull if self._delivery else self.redis.pull_result
+            result = pull(timeout=timeout, block=wait_for_late_results)
             if result is None:
                 if not wait_for_late_results:
                     break
@@ -790,6 +804,8 @@ class SimpleArchiver:
         self._thread = None
         try:
             try:
+                if self._delivery_failed:
+                    raise RuntimeError("archive writer failed with uncertain delivery")
                 if drain:
                     self.drain(idle_timeout=0 if producers_stopped else 2.0)
             finally:

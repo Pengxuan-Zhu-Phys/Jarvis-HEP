@@ -19,10 +19,7 @@ from jarvishep2.queue.redis_queue import (
 BUCKET_PACK_ACTIVE = "hep:sample:bucket:pack_active"
 
 
-_UPDATE_BUCKET = """
-local meta, ready = KEYS[1], KEYS[2]
-local operation, state_prefix = ARGV[1], ARGV[2]
-
+_ENQUEUE_BUCKET = """
 local function enqueue(bucket, state)
     if redis.call('HGET', meta, 'pack') == '0' then return 0 end
     local v = redis.call('HMGET', state, 'sealed', 'active', 'packing',
@@ -41,6 +38,12 @@ local function enqueue(bucket, state)
     return 1
 end
 
+"""
+
+_UPDATE_BUCKET = """
+local meta, ready = KEYS[1], KEYS[2]
+local operation, state_prefix = ARGV[1], ARGV[2]
+""" + _ENQUEUE_BUCKET + """
 if operation == 'allocate' then
     local v = redis.call('HMGET', meta, 'enabled', 'sample_root', 'limit',
                          'width', 'current', 'count')

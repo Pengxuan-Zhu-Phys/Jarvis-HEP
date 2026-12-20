@@ -193,6 +193,8 @@ class FiveManagerFactory(CandidateFactory):
         self.archive_manager.check()
 
     def finish_management(self, *, clean):
+        if clean and not self.archive_manager.sealed:
+            raise RuntimeError("missing archive seal")
         if not self.archive_manager.stopped:
             raise RuntimeError("archive supervision still active")
         super().finish_management(clean=clean and not self.archive_manager.error)

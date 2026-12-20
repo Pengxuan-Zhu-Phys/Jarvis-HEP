@@ -25,6 +25,42 @@ class ArchiveManager:
         self.error = None
         self.progress = time.monotonic()
 
+    token = ""
+    sealed = False
+    records = 0
+
+    def configure(self, config, path):
+        from pathlib import Path
+        from jarvishep2.management.delivery import bind
+        from jarvishep2.management.seal import persisted
+
+        manager = self.factory.manager
+        q = self.factory.redis
+        if self.stopping.is_set():
+            raise RuntimeError("archive stopping")
+        if not self.token:
+            self.database = str(Path(path).resolve())
+            self.prior = persisted(self.database)
+            meta = q.sample_pack_pressure()
+            self.first_bucket = (
+                int(meta.get("current", 1))
+                if config.get("store_samples") and meta.get("enabled") == "1"
+                else None
+            )
+        elif str(Path(path).resolve()) != self.database:
+            raise RuntimeError("archive path changed")
+        self.token = bind(q, manager, self.token)
+        config["_managed_archive"] = (manager.owner, manager.epoch, self.token)
+
+    def seal(self):
+        from jarvishep2.management.seal import verify
+
+        if not self.stopped or self.error or self.writer.is_alive():
+            raise RuntimeError("archive not stopped cleanly")
+        self.records = verify(self)
+        self.sealed = True
+        return self.records
+
     def start(self, core):
         if self.thread or self.stopping.is_set() or core.archiver is None:
             raise RuntimeError("invalid archive handoff")
@@ -126,8 +162,20 @@ class ArchiveManager:
             self.manager.restrict("archive-writer", False, revision=2 * self.generation)
 
     def can_restart(self):
-        # Without a durable delivery witness even an empty queue may hide a lost batch.
-        return False
+        from jarvishep2.management.delivery import keys
+        from jarvishep2.management.seal import persisted
+        from jarvishep2.queue.redis_queue import _redis_text
+
+        if not self.token:
+            return False
+        q = self.factory.redis
+        pending, committed = keys(self.epoch)
+        durable = persisted(self.database)
+        confirmed = {_redis_text(v) for v in q.r.smembers(committed)}
+        # Never replay an ambiguous prefix or race an unfinished pack.
+        if q.r.llen(pending) or durable != self.prior | confirmed or self.first_bucket:
+            return False
+        return not q.r.hexists(BOARD, "publishing")
 
     def stop(self):
         self.stopping.set()

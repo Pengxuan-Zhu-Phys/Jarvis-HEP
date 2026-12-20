@@ -95,7 +95,9 @@ class DirectoryGuard:
         if not self._sealed or manager.state.phase != "stopped":
             raise RuntimeError("managed run not stopped")
         self.verify()
-        keys = [CONTROL_LOCK, BOARD, PERMIT]
+        from jarvishep2.management.delivery import keys as archive_keys
+
+        keys = [CONTROL_LOCK, BOARD, PERMIT, *archive_keys(manager.epoch)]
         for pool in cm.pools.values():
             if cm.summary(pool.name)["free"] != len(pool.paths):
                 raise RuntimeError("Calculator slots not drained")

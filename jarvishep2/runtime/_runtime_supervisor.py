@@ -1127,6 +1127,10 @@ class _RuntimeSupervisor:
         archiver_config.setdefault("console_level", str(getattr(core, "_console_level", "WARNING")))
         if core._control_lock_owner:
             archiver_config["control_lock_owner"] = str(core._control_lock_owner)
+        factory = getattr(core, "factory", None)
+        archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
+        if archive is not None:
+            archive.configure(archiver_config, resolved_db_path)
         delete_method = get_delete_method(core.config)
         redis_config = get_redis_config(core.config)
         if core.redis is not None:
@@ -1187,6 +1191,11 @@ class _RuntimeSupervisor:
         archiver = core.archiver
         if archiver is None:
             return 0
+        factory = getattr(core, "factory", None)
+        archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
+        if archive is not None and archive.restarts:
+            from jarvishep2.management.delivery import keys
+            return int(core.redis._ctrl().scard(keys(archive.epoch)[1]))
         counter = getattr(archiver, "records_written", 0)
         if hasattr(counter, "value"):
             return int(counter.value)
@@ -1439,7 +1448,12 @@ class _RuntimeSupervisor:
                     core._final_archived_records = None
                 if archiver_stopped:
                     core.archiver = None
-            if write_run_summary and core.factory is not None:
+            if archive is not None and archiver_clean and producers_stopped and not errors:
+                try:
+                    core._final_archived_records = archive.seal()
+                except Exception as exc:
+                    failed("archive seal", exc)
+            if write_run_summary and core.factory is not None and (archive is None or archive.sealed):
                 try:
                     core.write_run_summary()
                 except Exception as exc:

@@ -36,13 +36,41 @@ def one(case, n, workers, candidate=False, five=False):
     cfg["EnvReqs"]["V2"].update(
         workers=workers,
         # Archive admission requires actual sample buckets in both variants.
-        store_samples=(case == "admission"),
+        store_samples=(case in {"admission", "slow"}),
         batch_size=64,
         redis=dict(host="127.0.0.1", port=port, db=0),
         factory=dict(watchdog=dict(enabled=True)),
     )
-    if case == "admission":
+    if case in {"admission", "slow"}:
         cfg["EnvReqs"]["V2"]["factory"]["archive_backpressure"] = {"enabled": True}
+    delays = []
+    gate_events = []
+    if case in {"admission", "slow"}:
+        from jarvishep2.queue.redis_queue import RedisQueue
+
+        change = RedisQueue.set_archive_admission
+
+        def track_gate(queue, action, **kw):
+            result = change(queue, action, **kw)
+            if result:
+                gate_events.append((action, time.monotonic()))
+            return result
+
+        RedisQueue.set_archive_admission = track_gate
+    if case == "slow":
+        from jarvishep2.io.database import RollingHDF5Writer
+
+        commit = RollingHDF5Writer.commit_batch
+
+        def delayed(writer):
+            start_delay = time.monotonic()
+            time.sleep(0.025)
+            result = commit(writer)
+            delays.append(time.monotonic() - start_delay)
+            return result
+
+        RollingHDF5Writer.commit_batch = delayed
+        cfg["EnvReqs"]["V2"]["archiver"] = {"mode": "thread", "batch_size": 64}
     if case == "thread":
         cfg["EnvReqs"]["V2"]["archiver"] = {"mode": "thread"}
     sampling = cfg["Sampling"]
@@ -83,7 +111,7 @@ def one(case, n, workers, candidate=False, five=False):
             not team.ready or self.redis._general_manager is not team.manager
         ):
             raise RuntimeError("team inactive")
-        if case == "admission" and not self.redis._dispatch_epoch:
+        if case in {"admission", "slow"} and not self.redis._dispatch_epoch:
             raise RuntimeError("archive admission inactive")
         if five and (
             not team.archive_manager.thread.is_alive()
@@ -94,6 +122,12 @@ def one(case, n, workers, candidate=False, five=False):
         start = time.perf_counter()
         result = original(self, *args, **kw)
         metrics["scan"] = time.perf_counter() - start
+        if case in {"admission", "slow"}:
+            metrics["paused"] = bool(self.redis._dispatch_has_paused)
+            metrics["gate_events"] = [
+                (act, round(when - start, 4)) for act, when in gate_events
+            ]
+            metrics["commit_sec_during_scan"] = sum(delays)
         return result
 
     CompletionSampler.run_distributed = timed
@@ -105,13 +139,23 @@ def one(case, n, workers, candidate=False, five=False):
         archived=out.archived,
         exit=out.exit_code,
     )
+    if case == "slow":
+        if len(delays) < n // 64:
+            raise RuntimeError("slow writer inactive")
+        metrics.update(delayed_batches=len(delays), delay_ms=25)
     if candidate:
         if not team.closed or not team.inspections or team.manager.error:
             raise RuntimeError("team failed to drain")
         metrics["inspections"] = team.inspections
     if five:
         archive = team.archive_manager
-        if not archive.stopped or not archive.inspections or archive.error:
+        if (
+            not archive.stopped
+            or not archive.inspections
+            or archive.error
+            or not archive.sealed
+            or archive.records != n
+        ):
             raise RuntimeError("archive supervision incomplete")
         metrics.update(archive_checks=archive.inspections, restarts=archive.restarts)
     rows = SimpleHDF5Writer(
@@ -184,6 +228,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--vs-legacy", action="store_true", help="use the original factory as control"
     )
+    parser.add_argument(
+        "--slow",
+        action="store_true",
+        help="inject a 25 ms delay into every 64-row commit",
+    )
+    parser.add_argument("--points", type=int)
     parser.add_argument("--warmup", action="store_true")
     parser.add_argument(
         "--admission", action="store_true", help="run the B09 scan only"
@@ -200,9 +250,12 @@ if __name__ == "__main__":
         one(case, int(n), int(w), args.candidate or args.five, args.five)
     else:
         for rep in range(0 if args.warmup else 1, args.rounds + 1):
-            for item in [("admission", 2048, 8)] if args.admission else CASES:
+            scenarios = [("admission", 2048, 8)] if args.admission else CASES
+            for item in [("slow", 2048, 8)] if args.slow else scenarios:
                 if args.workers and item[2] not in args.workers:
                     continue
+                if args.points:
+                    item = (item[0], args.points, item[2])
                 variants = (
                     [False, True] if args.paired else [args.candidate or args.five]
                 )
