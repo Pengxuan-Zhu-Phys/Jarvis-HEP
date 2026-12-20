@@ -629,3 +629,18 @@ def test_clean_stop_allows_reinitialization(rig, tmp_path):
     q.reset_run_ephemeral_keys()
     assert not q.r.exists(BOARD)
     assert not list(tmp_path.glob("*.jarvis-owner"))
+
+
+@pytest.mark.parametrize("phase", ["running", "degraded"])
+def test_active_sampler_detects_stalled_management_without_redis(rig, phase, monkeypatch):
+    from jarvishep2.management.tasks import sampler_boundary
+
+    q, manager = rig
+    manager.command(0, "running")
+    if phase == "degraded":
+        manager.command(1, phase)
+    monkeypatch.setattr(q.r, "execute_command", Mock(side_effect=AssertionError))
+    sampler_boundary(None, manager)
+    manager.progress -= manager.ttl_ms / 1000 + 1
+    with pytest.raises(RuntimeError, match="lost progress"):
+        sampler_boundary(None, manager)

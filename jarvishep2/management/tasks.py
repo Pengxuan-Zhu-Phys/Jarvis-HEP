@@ -246,6 +246,9 @@ class TaskManager:
 def sampler_boundary(sampler, manager):
     """Called on the sampler thread. Pausing keeps pending feedback in Redis."""
     if manager.state.mode in {"running", "degraded"}:
+        # The sampler can remain inside run_distributed for hours between
+        # Factory checks. This reads local state only, never Redis.
+        manager.check_progress()
         return
     started = time.monotonic()
     while manager.state.mode in {"paused", "initializing"}:
