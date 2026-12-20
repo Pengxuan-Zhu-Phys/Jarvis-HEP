@@ -66,6 +66,7 @@ class WorkerManager:
         worker = Worker(wid, self.factory.redis.connection_config(), self.config)
         worker.management_instance = identity.instance
         worker.management_identity = identity
+        worker.management_pools = getattr(self.factory, "_management_pools", {})
         if not self._transition(identity, "", "starting/" + identity.instance):
             return None
         try:

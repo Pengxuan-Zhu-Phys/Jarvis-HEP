@@ -1,0 +1,78 @@
+"""Candidate Calculator call boundary. No bare PackID enters the legacy sweep."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from threading import Lock
+
+from redis.exceptions import ConnectionError, TimeoutError as RedisTimeout
+
+from jarvishep2.management.claims import Claims
+from jarvishep2.management.jobs import Invocation
+
+
+class ManagedCalculator:
+    def __init__(self, worker, pool):
+        self.worker = worker
+        self.claims = Claims(worker._redis.r, pool, worker.management_identity)
+        self._lock = Lock()
+        self._seq = 0
+
+    def run(self, module, step, sample, mode, timeout):
+        with self._lock:
+            worker = self.worker
+            if getattr(worker, "_management_unresolved", False):
+                raise RuntimeError("unresolved Calculator attempt")
+            self._seq += 1
+            params = dict(
+                mode=mode,
+                timeout=timeout,
+                affinity_wait_sec=float(
+                    worker.worker_config.get("shared_mode_affinity_wait_sec", 3.0)
+                ),
+            )
+            jobs = Invocation(worker._scheduler)
+            try:
+                try:
+                    claim = self.claims.acquire(self._seq, **params)
+                except (ConnectionError, RedisTimeout):
+                    # Same sequence: retrieve the previous claim, never launch twice.
+                    claim = self.claims.acquire(self._seq, **{**params, "timeout": 0})
+            except Exception:
+                worker._management_unresolved = True
+                raise
+            success = False
+            try:
+                module.attach_scheduler(jobs)
+                module.acquire_pack_id(claim.pack)
+                module.prepare_runtime(sample.info)
+                updated = module.execute(sample.info, runtime_prepared=True)
+                with worker._observables_lock or nullcontext():
+                    worker._merge_calculator_observables(
+                        sample, step, claim.pack, updated
+                    )
+                success = True
+            finally:
+                stopped = jobs.close()
+                # Failure can also leave a partially installed tree or an
+                # outstanding FileOperation. Never advertise a warm copy then.
+                reason = (
+                    ""
+                    if success and stopped
+                    else (
+                        "directory check required" if stopped else "writer unconfirmed"
+                    )
+                )
+                try:
+                    module.attach_scheduler(worker._scheduler)
+                    try:
+                        result = self.claims.finish(claim, ready=mode, reason=reason)
+                    except (ConnectionError, RedisTimeout):
+                        result = self.claims.finish(claim, ready=mode, reason=reason)
+                    if result not in {"released", "done"}:
+                        raise RuntimeError(
+                            f"pack {claim.pool}/{claim.pack}: {result} {reason}"
+                        )
+                except Exception:
+                    worker._management_unresolved = True
+                    raise

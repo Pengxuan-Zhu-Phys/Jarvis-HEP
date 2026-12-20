@@ -472,3 +472,72 @@ def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
     a.finish(a.acquire(1, mode="a"), reason="unconfirmed command")
     b.acquire(1, mode="b")
     assert cm.summary("X") == dict(free=1, held=1, quarantined=1)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("fault", ["reply", "heartbeat"])
+def test_executor_cannot_release_next_owner(rig, tmp_path, shared, fault):
+    from jarvishep2.runtime.worker import Worker
+    from jarvishep2.management.execution import ManagedCalculator
+    from jarvishep2.sample import Sample
+    from redis.exceptions import TimeoutError as RedisTimeout
+    from unittest.mock import patch
+
+    cm, (a, b, c) = callers(rig, tmp_path, shared)
+    q, _ = rig
+    worker = Worker(0, {}, {})
+    worker._redis = q
+    worker.management_identity = a.identity
+    worker._managed_calculators = {"X": ManagedCalculator(worker, a.pool)}
+    config = (
+        dict(_shared_mode_pack=True, _mode_parent="X", _mode_name="a") if shared else {}
+    )
+    module = Mock(config=config)
+    module.should_run.return_value = True
+    module.execute.return_value = {"result": 2}
+    worker._calculators = {"X": module}
+    managed = worker._managed_calculators["X"]
+    mode = "a" if shared else ""
+    claims = []
+
+    def finish(claim, **kwargs):
+        result = a.finish(claim, **kwargs)
+        if not claims:
+            assert result == "released"
+            claims.append(b.acquire(1, mode=mode))
+            (tmp_path / "001").write_text("B")
+            if fault == "reply":
+                raise RedisTimeout("post-commit timeout")
+            q.sweep_held_calc_slots({"X": "001"})
+        return result
+
+    with patch.object(managed.claims, "finish", finish):
+        worker._run_calculator_step("X", Sample(uuid="original"))
+        worker._force_release_all_held_packs()
+    assert cm.snapshot("X")["001"]["instance"] == b.identity.instance
+    assert c.change("claim", 1, mode) == "waiting"
+    assert (tmp_path / "001").read_text() == "B"
+    assert b.finish(claims[0], ready=mode) == "released"
+    assert c.acquire(1, mode=mode).pack == "001"
+
+
+def test_executor_skips_selection_and_quarantines_prepare_error(rig, tmp_path):
+    from jarvishep2.runtime.worker import Worker
+    from jarvishep2.management.execution import ManagedCalculator
+    from jarvishep2.sample import Sample
+
+    cm, (a, b, c) = callers(rig, tmp_path)
+    worker = Worker(0, {}, {})
+    worker._redis = rig[0]
+    worker.management_identity = a.identity
+    worker._managed_calculators = {"X": ManagedCalculator(worker, a.pool)}
+    module = Mock(config={})
+    module.should_run.side_effect = [False, True]
+    module.prepare_runtime.side_effect = RuntimeError("partial install")
+    worker._calculators = {"X": module}
+    worker._run_calculator_step("X", Sample(uuid="a"))
+    assert cm.summary("X")["free"] == 1
+    with pytest.raises(RuntimeError, match="quarantined"):
+        worker._run_calculator_step("X", Sample(uuid="b"))
+    assert cm.summary("X")["quarantined"] == 1
+    assert worker._management_unresolved

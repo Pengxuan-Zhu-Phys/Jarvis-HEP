@@ -236,6 +236,13 @@ class Worker(Process):
             self._redis = ManagedQueue(self.redis_config, identity)
         self._redis.connect()
         self._redis._dispatch_epoch = self.worker_config.get("_archive_admission_epoch")
+        if identity is not None:
+            from jarvishep2.management.execution import ManagedCalculator
+            self._managed_calculators = {
+                name: ManagedCalculator(self, pool)
+                for name, pool in self.management_pools.items()
+            }
+            self._redis.managed_pools = self.management_pools
 
     def _init_runtime(self) -> None:
         self._observables_lock = threading.Lock()
@@ -799,6 +806,8 @@ class Worker(Process):
             if self.worker_config.get(LIKELIHOOD_FEEDBACK_VERSION) and sample.status != "Failed":
                 require_log_density(sample.observables.get("LogL"))
         except Exception as exc:
+            if getattr(self, "_management_unresolved", False):
+                raise
             sample.record_failure(exc)
             materialize_failure_artifacts(sample.info, error=exc)
             sample.log_failure_traceback(exc)
@@ -806,6 +815,10 @@ class Worker(Process):
             # Other errors carry their traceback to the worker log file.
             top.error("sample failed ->\n%s", exc, exc_info=not is_expected_failure(exc))
         finally:
+            if getattr(self, "_management_unresolved", False):
+                # Leave inflight and scratch intact until recovery proves writer exit.
+                self._is_running = False
+                raise RuntimeError("managed Calculator recovery required")
             # Always return calculator PackIDs first — even if handoff/archive fails.
             self._force_release_all_held_packs(logger=top)
             try:

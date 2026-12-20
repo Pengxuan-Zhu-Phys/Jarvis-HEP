@@ -152,6 +152,11 @@ class SampleExecutor:
         info = mode_info(module.config)
         shared_parent = info[0] if info is not None else None
         target_mode = info[1] if info is not None else None
+        managed = getattr(worker, "_managed_calculators", None)
+        if managed is not None:
+            return managed[shared_parent or step_name].run(
+                module, step_name, sample, target_mode or "", timeout
+            )
         held_key = SHARED_HELD_PREFIX + shared_parent if shared_parent else step_name
         wid = str(int(worker.worker_id))
         overlay = json.dumps(

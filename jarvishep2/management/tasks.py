@@ -88,6 +88,16 @@ class ManagedQueue(RedisQueue):
         self._held_wire = None
         self._dispatch_wait_reason = ""
 
+    def shared_mode_busy_counts(self, name, modes):
+        values = self.r.hmget(self.managed_pools[name].key + ":busy", modes)
+        return {mode: int(v or 0) for mode, v in zip(modes, values)}
+
+    def shared_mode_free_counts(self, name, modes):
+        with self.r.pipeline(transaction=False) as pipe:
+            for mode in modes:
+                pipe.llen(self.managed_pools[name].free(mode))
+            return dict(zip(modes, pipe.execute()))
+
     def _inflight_key(self, worker_id):
         if str(worker_id) != str(self.identity.worker_id):
             raise ValueError("wrong worker")
