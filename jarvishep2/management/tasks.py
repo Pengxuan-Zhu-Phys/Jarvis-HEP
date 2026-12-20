@@ -9,6 +9,7 @@ from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue._redis_dispatch import (
     _CLAIM,
+    _MANAGED_CLAIM,
     _REQUEUE,
     _COUNT_CLAIM,
     DISPATCH_KEYS,
@@ -24,34 +25,38 @@ from jarvishep2.queue.redis_queue import (
     INFLIGHT_UUIDS,
 )
 
-# Pop only the extra arguments. The wrapped scripts compare the original wire
-# payload, including its retry number, and continue to own stats + ACK.
+# Only retry/occupancy need the exact argument list (variable-length ARGV).
+# The fixed-length claim/commit scripts never inspect the authorization suffix.
 _GUARD = """
-local expected=table.remove(ARGV)
-local worker=table.remove(ARGV)
-local epoch=table.remove(ARGV)
-local permit=table.remove(KEYS)
-local board=table.remove(KEYS)
-local lock=table.remove(KEYS)
-local fields=redis.call('HMGET',board,'owner','epoch','worker/'..worker,'mode')
-local valid=fields[1] and fields[1]==redis.call('GET',lock)
-  and fields[2]==epoch and fields[3]==expected
+local expected, worker, epoch = ARGV[#ARGV],ARGV[#ARGV-1],ARGV[#ARGV-2]
+local board,lock=KEYS[#KEYS],KEYS[#KEYS-1]
 """
 _CLAIM_GUARD = (
     _GUARD
     + """
-if not valid and fields[2]==epoch and fields[3]=='starting/'..expected then return {'paused'} end
-if not valid then return {'stopped'} end
+local fields=redis.call('HMGET',board,'owner','epoch','worker/'..worker,'mode')
+local leases=redis.call('MGET',lock,KEYS[#KEYS-2])
+if not fields[1] or fields[1]~=leases[1] or fields[2]~=epoch then return {'stopped'} end
+if fields[3]=='starting/'..expected then return {'paused'} end
 local mode=fields[4]
-if mode=='stopped' or mode=='stopping' then return {'stopped'} end
-if redis.call('GET',permit)~=epoch or
+if fields[3]~=expected or mode=='stopped' or mode=='stopping' then return {'stopped'} end
+if leases[2]~=epoch or
    (mode~='running' and mode~='degraded' and mode~='draining') then
    return {'paused'}
 end
 """
 )
-_PUBLISH_GUARD = _GUARD + "if not valid then return 0 end\n"
-
+_PUBLISH_GUARD = (
+    _GUARD
+    + """
+local fields=redis.call('HMGET',board,'owner','epoch','worker/'..worker)
+if not fields[1] or fields[1]~=redis.call('GET',lock)
+  or fields[2]~=epoch or fields[3]~=expected then return 0 end
+"""
+)
+_TRIM_AUTH = "for i=1,3 do table.remove(ARGV) end\n"
+_CLAIM_KEYS = (PERMIT.encode(), CONTROL_LOCK.encode(), BOARD.encode())
+_PUBLISH_KEYS = _CLAIM_KEYS[1:]
 
 # A hot queue can transfer and count in one script. Empty queues still
 # use blocking move plus guarded occupancy. Never move malformed payloads.
@@ -84,7 +89,13 @@ class ManagedQueue(RedisQueue):
         self.expected = ("revoked/" if recovery else "") + identity.instance
         self._scripts = {}
         self._wid = str(identity.worker_id)
-        self._auth = (identity.epoch, self._wid, self.expected)
+        self._key = super()._inflight_key(self._wid)
+        self._auth = (
+            identity.epoch.encode(),
+            self._wid.encode(),
+            self.expected.encode(),
+        )
+        self._attempt = None
         self._held_wire = None
         self._dispatch_wait_reason = ""
 
@@ -101,32 +112,50 @@ class ManagedQueue(RedisQueue):
     def _inflight_key(self, worker_id):
         if str(worker_id) != str(self.identity.worker_id):
             raise ValueError("wrong worker")
-        return super()._inflight_key(worker_id)
+        return self._key
+
+    def _run_occupancy(self, inflight_key, moved=None):
+        task = super()._run_occupancy(inflight_key, moved)
+        if task is not None and self._dispatch_wait_reason == "claimed":
+            self._attempt = (task, task["uuid"], task.get("_retry_count"), moved)
+        return task
+
+    def _commit_task_wire(self, task):
+        # Worker executes a copy. Compare the original *bytes* inside Redis,
+        # even if an external sender used different JSON spacing/key ordering.
+        saved = self._attempt
+        if saved is not None and task is saved[0]:
+            if task.get("uuid") != saved[1] or task.get("_retry_count") != saved[2]:
+                raise ValueError("changed attempt identity")
+            return saved[3]
+        return super()._commit_task_wire(task)
 
     def _guarded(self, source, numkeys, values, *, claim):
         if claim and self.recovery:
             raise RuntimeError("recovery client cannot claim")
         client = self._ctrl()
+        extra = _CLAIM_KEYS if claim else _PUBLISH_KEYS
         script = self._scripts.get(source)
         if script is None:
+            guard = _CLAIM_GUARD if claim else _PUBLISH_GUARD
+            if source in (_ATOMIC_OCCUPANCY_LUA, _REQUEUE):
+                guard += _TRIM_AUTH
             script = client.register_script(
-                (_CLAIM_GUARD if claim else _PUBLISH_GUARD) + source
+                guard + (_MANAGED_CLAIM if source == _CLAIM else source)
             )
             self._scripts[source] = script
         try:
             result = client.evalsha(
                 script.sha,
-                numkeys + 3,
+                numkeys + len(extra),
                 *values[:numkeys],
-                CONTROL_LOCK,
-                BOARD,
-                PERMIT,
+                *extra,
                 *values[numkeys:],
                 *self._auth,
             )
         except NoScriptError:
             result = script(
-                keys=(*values[:numkeys], CONTROL_LOCK, BOARD, PERMIT),
+                keys=(*values[:numkeys], *extra),
                 args=(*values[numkeys:], *self._auth),
                 client=client,
             )
@@ -182,7 +211,14 @@ class ManagedQueue(RedisQueue):
                     claim=True,
                 )
             if self._dispatch_wait_reason == "ok":
-                return self._decode_task_payload(result[1])
+                task = self._decode_task_payload(result[1])
+                self._attempt = (
+                    task,
+                    task["uuid"],
+                    task.get("_retry_count"),
+                    result[1],
+                )
+                return task
             if self._dispatch_wait_reason == "unregistered":
                 return self._run_occupancy(key, result[1])
             if self._dispatch_epoch is not None or self._dispatch_wait_reason not in {
@@ -237,6 +273,7 @@ class TaskManager:
                 )
                 if "sample_index" in task:
                     failed["sample_index"] = task["sample_index"]
+                recovery._attempt = (task, task["uuid"], task.get("_retry_count"), raw)
                 submit_terminal_result(
                     recovery, self.config, failed, task=task, worker_id=wid
                 )

@@ -269,6 +269,9 @@ class _TaskBroker:
             pipe.execute()
             return True
 
+    def _commit_task_wire(self, task):
+        return encode_payload(dict(task), codec=self._codec)
+
     def commit_inflight_result(
         self, worker_id: str, task: Mapping[str, Any], info: Mapping[str, Any],
         feedback: Mapping[str, Any] | None, *, queue: str | None = None,
@@ -281,7 +284,7 @@ class _TaskBroker:
         uuid = str(info["uuid"])
         if task["uuid"] != uuid or (feedback is not None and feedback.get("uuid") != uuid):
             raise TaskValidationError("inflight result/feedback UUID mismatch")
-        raw = encode_payload(dict(task), codec=self._codec)
+        raw = self._commit_task_wire(task)
         result = encode_payload(dict(info), codec=self._codec)
         reply = self._encode_feedback(feedback) if feedback is not None else ""
         counter = "failed" if info.get("status") == "Failed" else "completed"

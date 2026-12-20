@@ -137,7 +137,7 @@ local function count_claim(stats, members, uuid)
 end
 """
 
-_CLAIM = _CLOCK + _COUNT_CLAIM + """
+_TRANSFER = """
 if state[1] ~= ARGV[1] or state[6] == '1' then return {'stopped'} end
 local existing = redis.call('LINDEX', KEYS[6], 0)
 if existing then return {'ok', existing, 0} end
@@ -149,6 +149,9 @@ local uuid = redis.call('HGET', KEYS[4], digest)
 if not uuid then return {'unregistered', payload} end
 count_claim(KEYS[7], KEYS[8], uuid)
 redis.call('HDEL', KEYS[4], digest)
+"""
+
+_SETTLE_WAIT = """
 local row = redis.call('HGET', KEYS[3], uuid)
 if row then
     local credit = cjson.decode(row)
@@ -157,6 +160,33 @@ if row then
 end
 return {'ok', payload}
 """
+
+_CLAIM = _CLOCK + _COUNT_CLAIM + _TRANSFER + _SETTLE_WAIT
+
+# Managed clients also validate a second lease and worker generation. Until
+# the first gate closure, every enqueued credit is [0,0]. Removing that row
+# settles it at zero (including for a future retry) without decoding JSON.
+# Once the gate has ever changed, retain the exact Redis clock arithmetic.
+_MANAGED_CLAIM = """
+local state = redis.call('HMGET', KEYS[1], 'owner', 'revision', 'start_us', 'until_us',
+                         'credit_us', 'stopped')
+local fresh = state[2]=='0' and not state[3] and not state[5]
+local clock = tonumber(state[5]) or 0
+local closed = false
+local start = tonumber(state[3]) or 0
+if start > 0 then
+    local stamp = redis.call('TIME')
+    local now = tonumber(stamp[1])*1000000 + tonumber(stamp[2])
+    local deadline = tonumber(state[4]) or 0
+    closed = now < deadline
+    clock = clock + math.max(0, math.min(now, deadline) - start)
+end
+""" + _COUNT_CLAIM + _TRANSFER + """
+if fresh then
+    redis.call('HDEL', KEYS[3], uuid)
+    return {'ok', payload}
+end
+""" + _SETTLE_WAIT
 
 _CREDITS = _CLOCK + """
 if state[1] ~= ARGV[1] then return {} end

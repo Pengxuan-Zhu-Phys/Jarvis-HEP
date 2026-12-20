@@ -632,7 +632,9 @@ def test_clean_stop_allows_reinitialization(rig, tmp_path):
 
 
 @pytest.mark.parametrize("phase", ["running", "degraded"])
-def test_active_sampler_detects_stalled_management_without_redis(rig, phase, monkeypatch):
+def test_active_sampler_detects_stalled_management_without_redis(
+    rig, phase, monkeypatch
+):
     from jarvishep2.management.tasks import sampler_boundary
 
     q, manager = rig
@@ -658,3 +660,66 @@ def test_dynamic_queue_attributes_do_not_opt_into_management(kind):
     with pytest.raises(RuntimeError, match="scan_mode=paused"):
         cls.check_runtime_control(sampler)
     queue.read_proc_board.assert_called_once_with("core")
+
+
+@pytest.mark.parametrize("codec", ["json", "msgpack"])
+def test_managed_admission_credits_are_frozen_on_claim(rig, codec, request):
+    from redis import Redis
+
+    q, m = rig
+    if codec == "msgpack":
+        client = Redis(unix_socket_path=q.r.connection_pool.connection_kwargs["path"])
+        request.addfinalizer(client.close)
+        q = RedisQueue({"codec": codec}, client=client)
+    worker = activate(q, m, True, codec)
+    for uid in ("early", "late"):
+        q.push_task(dict(uuid=uid, u_coords=[0.5]))
+    first = worker.pull_task_to_inflight("0")
+    assert q.set_archive_admission("close")
+    time.sleep(0.035)
+    assert q.set_archive_admission("open")
+    assert q.dispatch_wait_credits(["early", "late"])["early"] == 0
+    out = dict(uuid="early", status="Completed", observables={})
+    assert worker.commit_inflight_result("0", first, out, dict(uuid="early"))
+    assert not worker.commit_inflight_result("0", first, out, dict(uuid="early"))
+    assert q.get_queue_lengths()["feedback_queue_length"] == 1
+    assert q.get_queue_lengths()["archive_queue_length"] == 1
+    assert worker.pull_task_to_inflight("0")["uuid"] == "late"
+    frozen = q.dispatch_wait_credits(["late"])["late"]
+    assert frozen >= 0.03
+    q.set_archive_admission("close")
+    time.sleep(0.01)
+    assert q.dispatch_wait_credits(["late"])["late"] == frozen
+
+
+def test_claim_reuses_exact_wire_and_rejects_changed_attempt(rig):
+    from jarvishep2.queue.redis_queue import TASK_QUEUE
+
+    q, m = rig
+    w = activate(q, m)
+    raw = '{"uuid": "external", "u_coords": [0.12]}'
+    q.r.rpush(TASK_QUEUE, raw)
+    task = w.pull_task_to_inflight("0")
+    reply = dict(uuid="external", status="Completed", observables={})
+    task["_retry_count"] = 1
+    with pytest.raises(ValueError, match="attempt identity"):
+        w.commit_inflight_result("0", task, reply, None)
+    del task["_retry_count"]
+    assert w.commit_inflight_result("0", task, reply, None)
+    assert not w.commit_inflight_result("0", task, reply, None)
+
+
+def test_exhausted_unregistered_attempt_commits_original_wire(rig):
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.queue.redis_queue import TASK_QUEUE
+
+    q, m = rig
+    w = activate(q, m, True)
+    q.r.rpush(TASK_QUEUE, '{"uuid": "early-wire", "u_coords": [0.11]}')
+    assert w.pull_task_to_inflight("0")["uuid"] == "early-wire"
+    q.r.hset(BOARD, "worker/0", "revoked/session")
+    tm = TaskManager(q, {}, 0)
+    assert tm.recover(w.identity, writers_stopped=True)
+    assert tm.recover(w.identity, writers_stopped=True)
+    assert q.get_queue_lengths()["archive_queue_length"] == 1
+    assert q.pull_result(timeout=1)["status"] == "Failed"
