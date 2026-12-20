@@ -33,7 +33,7 @@ def measure(client, fn, count):
     )
 
 
-def inspect(client, n, monitor):
+def inspect(client, n, monitor, candidate=False):
     queue = RedisQueue(client=client)
     factory = TaskFactory()
     factory.redis = queue
@@ -60,14 +60,26 @@ def inspect(client, n, monitor):
         if task["uuid"] != str(i):
             raise AssertionError(task)
 
+    if candidate:
+        from jarvishep2.management.general import GeneralManager
+
+        if not queue.claim_control_lock("bench"):
+            raise RuntimeError("control lock unavailable")
+        manager = GeneralManager(client, "bench")
+        manager.command(0, "running")
+
     def tick(i):
-        factory._watchdog.inspect_workers()
+        if candidate:
+            factory._watchdog.inspect_workers(report=manager.report)
+            manager.tick()
+        else:
+            factory._watchdog.inspect_workers()
         if monitor:
             factory._monitor.collect_latest_status()
 
     tick(-1)
     report = measure(client, tick, 100)
-    return dict(case="B08", workers=n, monitor=monitor, **report)
+    return dict(case="B08", candidate=candidate, workers=n, monitor=monitor, **report)
 
 
 def dispatch(client, enabled):
@@ -111,6 +123,7 @@ def dispatch(client, enabled):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--paired", action="store_true")
     args = parser.parse_args()
     with private_redis() as (client, _):
         for rep in range(args.rounds + 1):
@@ -119,7 +132,15 @@ if __name__ == "__main__":
                 (dispatch, [(False,), (True,)]),
             ):
                 for scenario in values:
-                    client.flushdb()  # private temporary Redis process, no network listener
-                    result = runner(client, *scenario)
-                    if rep:
-                        print(json.dumps(dict(rep=rep, **result)), flush=True)
+                    variants = [()]
+                    if args.paired:
+                        if runner != inspect:
+                            continue
+                        variants = (
+                            [(True,), (False,)] if rep % 2 else [(False,), (True,)]
+                        )
+                    for variant in variants:
+                        client.flushdb()  # private temporary Redis process, no network listener
+                        result = runner(client, *scenario, *variant)
+                        if rep:
+                            print(json.dumps(dict(rep=rep, **result)), flush=True)

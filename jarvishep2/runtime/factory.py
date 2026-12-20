@@ -361,13 +361,15 @@ class _Watchdog:
         rows = redis.fetch_worker_status([str(worker_id)])
         return dict(rows.get(str(worker_id)) or {})
 
-    def inspect_workers(self) -> None:
-        if self._factory.poll_startup_failure():
+    def inspect_workers(self, *, report=None) -> None:
+        # A candidate manager consumes observations without legacy recovery side effects.
+        handle = report if report is not None else self.handle_worker_failure
+        if report is None and self._factory.poll_startup_failure():
             return
         redis = self._factory.redis
         for worker in list(self._factory.workers):
             if not worker.is_alive():
-                self.handle_worker_failure(worker, reason="process_exit")
+                handle(worker, reason="process_exit")
                 continue
             if redis is None:
                 continue
@@ -384,17 +386,19 @@ class _Watchdog:
             if last_seen <= 0:
                 age = time.time() - worker._spawned_at  # AttributeError = bug
                 if age > self.stale_sec:
-                    self.handle_worker_failure(worker, reason="stale_heartbeat")
+                    handle(worker, reason="stale_heartbeat")
                 elif ready:
-                    self.handle_worker_failure(worker, reason="inflight_without_busy")
+                    handle(worker, reason="inflight_without_busy")
                 continue
             if (time.time() - last_seen) > self.stale_sec:
-                self.handle_worker_failure(worker, reason="stale_heartbeat")
+                handle(worker, reason="stale_heartbeat")
                 continue
             if ready:
-                self.handle_worker_failure(worker, reason="inflight_without_busy")
-            else:
+                handle(worker, reason="inflight_without_busy")
+            elif report is None:
                 self._reset_cooldown_if_healthy(worker)
+        if report is not None:
+            return
         factory = self._factory
         evaluate = getattr(factory, "_evaluate_fuse", None)
         if callable(evaluate):
