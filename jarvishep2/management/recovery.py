@@ -1,0 +1,124 @@
+"""Recovery is ordered by the controller and guarded by the original instance."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from jarvishep2.management.general import BOARD
+from jarvishep2.management.workers import Identity
+from jarvishep2.queue.redis_queue import CONTROL_LOCK
+
+# Quarantine and release compare both sides of the original allocation.
+# Keep enough evidence for a restart even if all Worker heartbeats disappeared.
+_RECOVER = """
+local board,key=KEYS[2],KEYS[3]
+local owner,epoch,wid,instance,pack,seq,action=unpack(ARGV)
+if redis.call('GET',KEYS[1])~=owner or redis.call('HGET',board,'epoch')~=epoch
+   or redis.call('HGET',board,'worker/'..wid)~='revoked/'..instance then return 0 end
+local field='request/'..instance
+local request=redis.call('HGET',key,field)
+if action=='forget' then
+  if not request then return 1 end
+  local status=cjson.decode(request).state
+  if status~='waiting' and status~='done' then return 0 end
+  local n=tonumber(redis.call('HGET',key,'nreq'))
+  if not n or n<1 then return 0 end
+  redis.call('HDEL',key,field)
+  redis.call('HINCRBY',key,'nreq',-1)
+  return 1
+end
+local raw=redis.call('HGET',key,'slot/'..pack)
+if not raw or not request then return 0 end
+local slot=cjson.decode(raw)
+local req=cjson.decode(request)
+if slot.instance~=instance or slot.wid~=wid or slot.seq~=tonumber(seq)
+    or req.seq~=slot.seq or req.pack~=pack or req.state~=slot.state then return 0 end
+if action=='isolate' then
+  if slot.state=='quarantined' then return 1 end
+  if slot.state~='held' then return 0 end
+  slot.state='quarantined'
+  slot.reason='worker exit'
+  req.state=slot.state
+  redis.call('HSET',key,'slot/'..pack,cjson.encode(slot),field,cjson.encode(req))
+  return 1
+end
+if action~='restore' or slot.state~='quarantined' then return 0 end
+local dirty=redis.call('HGET',key,'dirty')
+redis.call('LLEN',key..':free:')
+req.state='done'
+redis.call('HSET',key,'slot/'..pack,cjson.encode({state='free',mode=''}),
+           field,cjson.encode(req),'dirty',1)
+redis.call('RPUSH',key..':free:',pack)
+if dirty=='0' then redis.call('HSET',key,'dirty',0) end
+return 1
+"""
+
+
+@dataclass(frozen=True)
+class Occupant:
+    identity: Identity
+    pool: str
+    pack: str
+    seq: int
+
+
+class Recovery:
+    def __init__(self, workers, tasks, calculators):
+        self.workers = workers
+        self.tasks = tasks
+        self.calculators = calculators
+        self.script = calculators.client.register_script(_RECOVER)
+
+    def _change(self, identity, name, action, pack="", seq=0):
+        cm = self.calculators
+        return bool(
+            self.script(
+                keys=[CONTROL_LOCK, BOARD, cm.pools[name].key],
+                args=[
+                    cm.manager.owner,
+                    identity.epoch,
+                    identity.worker_id,
+                    identity.instance,
+                    pack,
+                    seq,
+                    action,
+                ],
+            )
+        )
+
+    def isolate(self, worker):
+        """Returns None for unconfirmed exit or stale report, otherwise a set of claims."""
+        identity = worker.management_identity
+        if worker not in self.workers.factory.workers or worker.is_alive():
+            return None
+        if not self.workers.revoke(identity):
+            return None
+        held = set()
+        for name in self.calculators.pools:
+            for pack, row in self.calculators.snapshot(name).items():
+                if row.get("instance") != identity.instance:
+                    continue
+                if not self._change(identity, name, "isolate", pack, row["seq"]):
+                    raise RuntimeError("recovery ownership changed")
+                held.add(Occupant(identity, name, pack, row["seq"]))
+        return held
+
+    def complete(self, worker, *, verified=frozenset()):
+        """verified contains only claims with independent writer and directory clearance.
+
+        The automatic path supplies no clearance. A dead parent alone does not
+        establish that descendants, FileOperation or remote writers are done.
+        """
+        held = self.isolate(worker)
+        if held is None or not held.issubset(verified):
+            return False
+        identity = worker.management_identity
+        for claim in held:
+            if not self._change(identity, claim.pool, "restore", claim.pack, claim.seq):
+                return False
+        for name in self.calculators.pools:
+            if not self._change(identity, name, "forget"):
+                return False
+        if not self.tasks.recover(identity, writers_stopped=True):
+            return False
+        return self.workers.retire(worker)

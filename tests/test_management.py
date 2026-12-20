@@ -541,3 +541,47 @@ def test_executor_skips_selection_and_quarantines_prepare_error(rig, tmp_path):
         worker._run_calculator_step("X", Sample(uuid="b"))
     assert cm.summary("X")["quarantined"] == 1
     assert worker._management_unresolved
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_recovery_after_crash_is_guarded_and_repeatable(rig, tmp_path, shared):
+    from jarvishep2.management.recovery import Recovery
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.management.workers import WorkerManager
+    from dataclasses import replace
+
+    cm, (a, b, c) = callers(rig, tmp_path, shared)
+    q, m = rig
+    first = a.acquire(1, mode="a" if shared else "")
+    f = TaskFactory()
+    f.redis = q
+    worker = SimpleNamespace(
+        worker_id=0,
+        management_identity=a.identity,
+        is_alive=Mock(return_value=True),
+        close_startup_report=Mock(),
+    )
+    f.workers = [worker]
+    workers = WorkerManager(f, m, 1, {})
+    tasks = TaskManager(q, {}, 1)
+    task = dict(uuid="a", u_coords=[0.5])
+    q.push_task(task)
+    assert q.pull_task_to_inflight("0") == task
+    r = Recovery(workers, tasks, cm)
+    assert r.isolate(worker) is None
+    worker.is_alive.return_value = False
+    held = r.isolate(worker)
+    (claim,) = held
+    assert a.finish(first) == "stale"
+    assert not r.complete(worker)
+    assert not r.complete(worker, verified={replace(claim, seq=2)})
+    assert cm.summary("X")["quarantined"] == 1
+    assert q.inflight_tasks("0") == [task]
+    # Discard the coordinator's memory, retain the authoritative Redis state.
+    r = Recovery(workers, tasks, cm)
+    assert r.complete(worker, verified=held)
+    assert q.pull_task_to_inflight("1") == dict(task, _retry_count=1)
+    assert b.acquire(1, mode="b" if shared else "").pack == first.pack
+    assert not r.complete(worker, verified=held)
+    assert cm.snapshot("X")[first.pack]["instance"] == b.identity.instance
+    assert q.get_queue_lengths()["task_queue_length"] == 0

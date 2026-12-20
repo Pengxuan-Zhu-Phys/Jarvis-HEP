@@ -49,7 +49,7 @@ C01–C08 由 CalculatorManager 牵头。C04–C05 联合 WorkerManager，C06–
 | C03 | C02 | 共享 parent 接入同一状态机，增加分 Mode 候选、阻塞通知、索引重建和[监控](../../../jarvishep2/queue/_redis_monitor.py#L134) | 共享池 T01–T07、T13–T14 | 已测，联测待 M04 | [性能记录](baseline/C03.jsonl) |
 | C04 | C01 | [调度器](../../../jarvishep2/async_subprocess.py#L349)跟踪调用对应的排队、启动、退出与收尾，定义不能确认终结时的返回状态 | T09、T10 的作业级测试 | 作业隔离验证通过 | [性能记录](baseline/C04.jsonl) |
 | C05 | C03、C04 | [执行器](../../../jarvishep2/runtime/sample_executor.py#L131)持有完整凭证，覆盖绑定、准备、执行、读回和异常。[Worker 收尾](../../../jarvishep2/runtime/worker.py#L805)按原凭证核对 | T01–T05、T09、T10、T13 | 候选执行器已测 | [性能记录](baseline/C05.jsonl) |
-| C06 | C05 | 替换[原清扫路径](../../../jarvishep2/runtime/factory.py#L1110)。Watchdog 仅上报，WorkerManager 撤销实例，CalculatorManager 隔离并核实停写，TaskManager 核对原尝试 | G04–G05、T03、T08–T11，回归任务归属与重复提交测试 | 未开始 | — |
+| C06 | C05 | 替换[原清扫路径](../../../jarvishep2/runtime/factory.py#L1110)。Watchdog 仅上报，WorkerManager 撤销实例，CalculatorManager 隔离并核实停写，TaskManager 核对原尝试 | G04–G05、T03、T08–T11，回归任务归属与重复提交测试 | 恢复隔离测试通过 | 见下方验证记录 |
 | C07 | C06 | [启动与重置](../../../jarvishep2/queue/redis_queue.py#L466)处理异常退出、旧目录、全池隔离、无损排空及回退演练 | T07、T11、T12，记录人工恢复步骤和演练日志 | 未开始 | — |
 | C08 | M04 | 四个核心 Manager 全量回归、长稳、性能对照，评审首期是否启用 | G01–G08、T01–T14、B01–B10 全部有结论，阻断项未清零不切换 | 未开始 | — |
 
@@ -159,3 +159,4 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 | 2026-12-20 | C03 | C02 见 `189fa3b7`。共享 Mode、通知、重建及隔离统计。[初版](baseline/C03-first.jsonl) 16/4 等待 p95 达 2.93 倍，改为饱和时先等 Redis 通知，凭证仍在脚本内核对 | 54 通过，6 旧版预期失败。B02 的 8/1、16/4 吞吐比 1.233、1.363，p95 比 0.896、0.776。B03 的 3/2、3/3 吞吐比 1.534、1.641，零亲和等待预热池。未计外部安装 |
 | 2026-12-20 | C04 | C03 见 `49cb8b1f`。排队取消与启动互斥，命令结束后检查进程组，未知状态保持隔离。仅覆盖受管进程组，不支持脱离会话的写入 | 14 通过。7 对每轮 32 次 /usr/bin/true 调度，吞吐比中位数 0.988，单项微基准未证明全链路无损 |
 | 2026-12-20 | C05 | C04 见 `972a7f5a`。每池独立序号和临界区，确认完成后按凭证归还，异常保留现场。Worker 收尾无法裸释放新协议槽 | 71 通过。`benchmark_manager_executor` 7 对 × 512 次，单线程 Worker 步骤配模拟 Calculator 读写真实文件，吞吐比中位数 1.39。无外部程序和归档 |
+| 2026-12-20 | C06 | C05 见 `b0e43527`。原身份撤销、凭证隔离、确认后恢复、任务重派与清理。无法证实停写时不自动解除。只在故障时查全池 | 首次 84 通过、1 项历史 busy 心跳断言失败、6 旧版预期失败。未改阈值和断言重跑 85 通过、6 预期失败，间歇失败原因尚未定论 |
