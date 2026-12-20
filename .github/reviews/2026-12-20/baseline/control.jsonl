@@ -1,0 +1,56 @@
+{"rep": 1, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.587325013242662, "p99_ms": 0.08583301678299904, "commands": 600, "bytes_out": 52032}
+{"rep": 1, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 24.99504468869418, "p99_ms": 0.3114999854005873, "commands": 1700, "bytes_out": 93932}
+{"rep": 1, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 47.48586897039786, "p99_ms": 0.524875009432435, "commands": 4800, "bytes_out": 366832}
+{"rep": 1, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 84.15849390439689, "p99_ms": 0.9778329986147583, "commands": 7300, "bytes_out": 663632}
+{"rep": 1, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 185.84983749315143, "p99_ms": 2.0808749832212925, "commands": 19200, "bytes_out": 1459440}
+{"rep": 1, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 275.7600379991345, "p99_ms": 3.459417028352618, "commands": 26500, "bytes_out": 2627943}
+{"rep": 1, "case": "B09", "admission": false, "n": 512, "ms": 41.90087865572423, "p99_ms": 0.10699999984353781, "commands": 5632, "bytes_out": 36675}
+{"rep": 1, "case": "B09", "admission": true, "n": 512, "ms": 36.129927553702146, "p99_ms": 0.09275000775232911, "commands": 7680, "bytes_out": 34160}
+{"rep": 2, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.553788960445672, "p99_ms": 0.08945801528170705, "commands": 600, "bytes_out": 52039}
+{"rep": 2, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 26.965499971993268, "p99_ms": 0.47020899364724755, "commands": 1700, "bytes_out": 93939}
+{"rep": 2, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 52.858960698358715, "p99_ms": 0.7399589521810412, "commands": 4800, "bytes_out": 367741}
+{"rep": 2, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 84.07446113415062, "p99_ms": 1.0720000136643648, "commands": 7300, "bytes_out": 664839}
+{"rep": 2, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 211.2989595043473, "p99_ms": 2.952665963675827, "commands": 19200, "bytes_out": 1457346}
+{"rep": 2, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 278.11787492828444, "p99_ms": 3.135209030006081, "commands": 26500, "bytes_out": 2630345}
+{"rep": 2, "case": "B09", "admission": false, "n": 512, "ms": 42.17998153762892, "p99_ms": 0.12554205022752285, "commands": 5632, "bytes_out": 36677}
+{"rep": 2, "case": "B09", "admission": true, "n": 512, "ms": 35.25188914500177, "p99_ms": 0.08824997348710895, "commands": 7680, "bytes_out": 34157}
+{"rep": 3, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.3887807773426175, "p99_ms": 0.08025002898648381, "commands": 600, "bytes_out": 51742}
+{"rep": 3, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 24.68099887482822, "p99_ms": 0.28662499971687794, "commands": 1700, "bytes_out": 93942}
+{"rep": 3, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 47.02986805932596, "p99_ms": 0.5031669861637056, "commands": 4800, "bytes_out": 367744}
+{"rep": 3, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 81.4989188220352, "p99_ms": 0.8732909918762743, "commands": 7300, "bytes_out": 663045}
+{"rep": 3, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 193.52771277772263, "p99_ms": 2.340374980121851, "commands": 19200, "bytes_out": 1458849}
+{"rep": 3, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 290.0024639093317, "p99_ms": 3.806541033554822, "commands": 26500, "bytes_out": 2627948}
+{"rep": 3, "case": "B09", "admission": false, "n": 512, "ms": 44.19414314907044, "p99_ms": 0.15308300498872995, "commands": 5632, "bytes_out": 36680}
+{"rep": 3, "case": "B09", "admission": true, "n": 512, "ms": 35.951731842942536, "p99_ms": 0.09962497279047966, "commands": 7680, "bytes_out": 34166}
+{"rep": 4, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.894421996548772, "p99_ms": 0.09774998761713505, "commands": 600, "bytes_out": 51745}
+{"rep": 4, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 25.783376942854375, "p99_ms": 0.3683749819174409, "commands": 1700, "bytes_out": 93945}
+{"rep": 4, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 47.33757895883173, "p99_ms": 0.5164169706404209, "commands": 4800, "bytes_out": 367747}
+{"rep": 4, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 82.49454159522429, "p99_ms": 0.8557909750379622, "commands": 7300, "bytes_out": 664847}
+{"rep": 4, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 183.92266589216888, "p99_ms": 1.9179160008206964, "commands": 19200, "bytes_out": 1457650}
+{"rep": 4, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 274.55867314711213, "p99_ms": 3.0395840294659138, "commands": 26500, "bytes_out": 2627349}
+{"rep": 4, "case": "B09", "admission": false, "n": 512, "ms": 43.13785140402615, "p99_ms": 0.12074998812749982, "commands": 5632, "bytes_out": 36681}
+{"rep": 4, "case": "B09", "admission": true, "n": 512, "ms": 35.78872204525396, "p99_ms": 0.09074999252334237, "commands": 7680, "bytes_out": 34167}
+{"rep": 5, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.3866208656691015, "p99_ms": 0.07133395411074162, "commands": 600, "bytes_out": 52044}
+{"rep": 5, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 24.690709717106074, "p99_ms": 0.2769169514067471, "commands": 1700, "bytes_out": 93944}
+{"rep": 5, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 47.09916876163334, "p99_ms": 0.5417920183390379, "commands": 4800, "bytes_out": 367448}
+{"rep": 5, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 82.54283794667572, "p99_ms": 0.8764579542912543, "commands": 7300, "bytes_out": 664248}
+{"rep": 5, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 185.56150136282668, "p99_ms": 1.9670419860631227, "commands": 19200, "bytes_out": 1457649}
+{"rep": 5, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 272.99216465326026, "p99_ms": 2.9492920148186386, "commands": 26500, "bytes_out": 2624352}
+{"rep": 5, "case": "B09", "admission": false, "n": 512, "ms": 42.94168745400384, "p99_ms": 0.12816605158150196, "commands": 5632, "bytes_out": 36684}
+{"rep": 5, "case": "B09", "admission": true, "n": 512, "ms": 35.49855947494507, "p99_ms": 0.09249994764104486, "commands": 7680, "bytes_out": 34167}
+{"rep": 6, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.486539088655263, "p99_ms": 0.08125003660097718, "commands": 600, "bytes_out": 51743}
+{"rep": 6, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 24.504994740709662, "p99_ms": 0.26408303529024124, "commands": 1700, "bytes_out": 93943}
+{"rep": 6, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 47.64091031393036, "p99_ms": 0.5159580032341182, "commands": 4800, "bytes_out": 367445}
+{"rep": 6, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 86.99925016844645, "p99_ms": 1.1352919973433018, "commands": 7300, "bytes_out": 664845}
+{"rep": 6, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 198.12121096765622, "p99_ms": 2.5783749879337847, "commands": 19200, "bytes_out": 1457349}
+{"rep": 6, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 281.505215971265, "p99_ms": 3.37966694496572, "commands": 26500, "bytes_out": 2628552}
+{"rep": 6, "case": "B09", "admission": false, "n": 512, "ms": 43.92802499933168, "p99_ms": 0.15870900824666023, "commands": 5632, "bytes_out": 36684}
+{"rep": 6, "case": "B09", "admission": true, "n": 512, "ms": 35.521553829312325, "p99_ms": 0.08966599125415087, "commands": 7680, "bytes_out": 34167}
+{"rep": 7, "case": "B08", "workers": 1, "monitor": false, "n": 100, "ms": 6.420614896342158, "p99_ms": 0.0785409938544035, "commands": 600, "bytes_out": 51748}
+{"rep": 7, "case": "B08", "workers": 1, "monitor": true, "n": 100, "ms": 24.636452086269855, "p99_ms": 0.26525004068389535, "commands": 1700, "bytes_out": 94548}
+{"rep": 7, "case": "B08", "workers": 8, "monitor": false, "n": 100, "ms": 47.42895666277036, "p99_ms": 0.5163329769857228, "commands": 4800, "bytes_out": 367750}
+{"rep": 7, "case": "B08", "workers": 8, "monitor": true, "n": 100, "ms": 82.1448381175287, "p99_ms": 0.861041946336627, "commands": 7300, "bytes_out": 664849}
+{"rep": 7, "case": "B08", "workers": 32, "monitor": false, "n": 100, "ms": 189.26862685475498, "p99_ms": 2.3376669851131737, "commands": 19200, "bytes_out": 1456460}
+{"rep": 7, "case": "B08", "workers": 32, "monitor": true, "n": 100, "ms": 274.44192237453535, "p99_ms": 3.0281670042313635, "commands": 26500, "bytes_out": 2629759}
+{"rep": 7, "case": "B09", "admission": false, "n": 512, "ms": 41.84026812436059, "p99_ms": 0.10120804654434323, "commands": 5632, "bytes_out": 36694}
+{"rep": 7, "case": "B09", "admission": true, "n": 512, "ms": 35.82800948061049, "p99_ms": 0.11591601651161909, "commands": 7680, "bytes_out": 34179}
