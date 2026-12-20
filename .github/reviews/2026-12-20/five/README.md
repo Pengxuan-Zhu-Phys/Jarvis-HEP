@@ -38,6 +38,14 @@
 
 保留旧协议作为默认路径。正常结束先核对数据库和样本桶，再注销登记、清理目录标记，最后释放控制权。异常现场保留 `hep:management:v1`、该 epoch 的待确认记录、物理目录标记和日志。先确认所有写入进程、外部后代和文件操作已停止，再比对 HDF5、回执与附件。仓库没有提供强制清理或在线换代命令。联测中的回退使用新建的独立 Redis 和目录重跑同一输入，不覆盖异常现场。
 
+## 加长 Profile 复测
+
+补测使用日志修复后的同一工作区，两侧均包含日志修复。预热后交替七对，14 轮共 56,000 点。加长后该组扫描下界达到 0.97。800 点短轮和其他未决项仍保留。该组单列，不与 800 点的结果合并。
+
+| 原始记录 | 场景 | Worker | 单轮点数 | 对数 | 对照点/秒 | 实验点/秒 | 扫描比与 95% 区间 | 全程比与 95% 区间 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [profile](profile.jsonl) | profile | 4 | 4000 | 7 | 2591 | 2679 | 1.034 [0.984, 1.086] | 0.999 [0.994, 1.006] |
+
 ## 分项实扫与性能追查
 
 前三行是各阶段四方对旧版。`supervise` 及后面三行是五方对同时期四方。`supervise` 只有监督和背压移交，`slow` 起包含待确认队列、回执和封存核对。早期的每阶段版本见台账，不能把不同阶段中的绝对点速直接相除。
@@ -72,6 +80,8 @@
 - [测试清理](../../../../tests/conftest.py)在测试结束时排空进程级日志，不把临时输出或扫描目录带到下一用例。关闭和重新初始化均有专项用例。
 - 日志、采样日志、运行时退出及测试筛选回归共 62 项、42 子测试通过。另对比 `fbcd2889` 日志模块与修复版，使用临时文件和内存控制台，每轮 2048 条 WARNING，计时含排空与关闭。同步和队列模式各预热再交替七对，双端逐轮核对条数。[原始记录](logging.jsonl)吞吐比分别为 0.990 和 0.988。该测量反映密集写日志的开销，不能换算为扫描点速。
 
+修复提交 `d157e3b5`。同一份默认测试命令重跑，1609 项通过，343 项未选中，953 个子测试通过。完整标准输出和错误输出合并统计，`Logging error` 和 `I/O operation on closed file` 均由 52 次变为 0 次。关闭流计数与错误标题是同一批日志。该结果覆盖测试捕获流失效，不能证明所有外部宿主并发关闭文件的时序都已验证。
+
 ## 复跑命令
 
 在 Jarvis-HEP 根目录执行。每条命令串行运行，保留原始文件。测试与扫描使用临时工程、独立 Redis 和子进程，需本地 socket 权限。`--paired --five` 比较四方与五方，加 `--vs-legacy` 后比较旧版与五方。只测旧版与四方时去掉 `--five`。
@@ -97,12 +107,14 @@ python3 -m pytest -q --tb=short tests/test_five.py \
   tests/test_runtime_finalization.py \
   tests/test_sampler_plugins.py::test_interrupt_and_scan_mode_stop_backpressure_wait
 python3 -m pytest -q --tb=short tests/test_archive_backpressure.py
+python3 -m pytest -q --tb=short tests/test_logging_lifetime.py tests/test_logging_layers.py tests/test_sampler_logging_contract.py tests/test_runtime_finalization.py tests/test_pytest_slow_filter.py
 python3 -m pytest -q --tb=short
 python3 -m scripts.benchmark_manager --observe > "$out/observe.jsonl"
 python3 -m scripts.benchmark_manager_stress > "$out/isolate.jsonl"
 python3 -m scripts.benchmark_manager_scan --paired --warmup --five --vs-legacy --label final > "$out/final.jsonl"
 python3 -m scripts.benchmark_manager_scan --paired --warmup --five --admission --label admission > "$out/admission.jsonl"
 python3 -m scripts.benchmark_manager_scan --paired --warmup --five --slow --points 4096 --label bounded > "$out/bounded.jsonl"
+python3 -m scripts.benchmark_manager_scan --paired --warmup --five --vs-legacy --workers 4 --points 4000 --label profile > "$out/profile.jsonl"
 python3 -m scripts.benchmark_manager_report "$out"/*.jsonl
 ```
 
