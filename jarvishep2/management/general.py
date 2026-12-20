@@ -60,7 +60,7 @@ class Report:
 class GeneralManager:
     """One controller per isolated Factory run. Callers retry with the original version."""
 
-    def __init__(self, client, owner: str, *, ttl_ms: int = 10000):
+    def __init__(self, client, owner: str, *, ttl_ms: int = 10000, deferred=False):
         if not owner or ttl_ms < 1:
             raise ValueError("owner and positive management TTL required")
         self.owner = owner
@@ -84,6 +84,10 @@ return 0
         self._thread: threading.Thread | None = None
         self.error: Exception | None = None
         self.progress = time.monotonic()
+        if not deferred:
+            self.initialize()
+
+    def initialize(self):
         self._write(self._state, "init")
 
     def _write(self, new, action):

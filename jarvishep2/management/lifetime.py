@@ -26,25 +26,55 @@ class DirectoryGuard:
         self._owned = {}
         self._sealed = False
 
+    def targets(self):
+        from jarvishep2.calculators.runtime_preparer import (
+            CalculatorSpec,
+            install_control_path,
+        )
+        from jarvishep2.calculator_modes import mode_info
+
+        controls = {}
+        for module in self.calculators.modules:
+            if not module.get("clone_shadow"):
+                continue
+            name = module["name"]
+            file = install_control_path(CalculatorSpec.from_config(name, module))
+            if file:
+                path = Path(file).resolve()
+                parent = (mode_info(module) or (name,))[0]
+                if controls.setdefault(path, parent) != parent:
+                    raise ValueError(f"shared install control: {path}")
+        for path, name in controls.items():
+            yield name, "control", str(path)
+        for pool in self.calculators.pools.values():
+            for pack, path in pool.paths.items():
+                yield pool.name, pack, path
+
+    def verify(self):
+        if not self._sealed:
+            raise RuntimeError("unsealed reservation")
+        for path, payload in self._owned.items():
+            if path.read_text(encoding="utf8") != payload:
+                raise RuntimeError(f"directory ownership changed: {path}")
+
     def acquire(self):
         if self._owned or self._sealed:
             raise RuntimeError("guard already used")
         manager = self.calculators.manager
         try:
-            for pool in self.calculators.pools.values():
-                for pack, value in pool.paths.items():
-                    root = Path(value)
-                    marker = root.with_name(f".{root.name}.jarvis-owner")
-                    marker.parent.mkdir(parents=True, exist_ok=True)
-                    payload = json.dumps(
-                        dict(epoch=manager.epoch, pool=pool.name, pack=pack, path=value)
-                    )
-                    with marker.open("x", encoding="utf8") as stream:
-                        stream.write(payload)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    self._owned[marker] = payload
-                    _sync(marker.parent)
+            for name, pack, value in self.targets():
+                root = Path(value)
+                marker = root.with_name(f".{root.name}.jarvis-owner")
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                payload = json.dumps(
+                    dict(epoch=manager.epoch, pool=name, pack=pack, path=value)
+                )
+                with marker.open("x", encoding="utf8") as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                self._owned[marker] = payload
+                _sync(marker.parent)
         except BaseException:
             # No Worker may be launched before all markers have been acquired.
             self._clear()
@@ -64,6 +94,7 @@ class DirectoryGuard:
         manager = cm.manager
         if not self._sealed or manager.state.phase != "stopped":
             raise RuntimeError("managed run not stopped")
+        self.verify()
         keys = [CONTROL_LOCK, BOARD, PERMIT]
         for pool in cm.pools.values():
             if cm.summary(pool.name)["free"] != len(pool.paths):

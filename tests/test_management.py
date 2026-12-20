@@ -476,6 +476,7 @@ def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
     assert int(cm.client.hget(cm.pools["X"].key + ":busy", "a")) == 0
     b.acquire(1, mode="b")
     assert cm.summary("X") == dict(free=1, held=1, quarantined=1)
+    assert cm.monitor() == {"X:busy": 1, "X:free": 1, "X:quarantined": 1}
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -851,3 +852,62 @@ def test_worker_activation_requires_live_permit_and_generation(rig, monkeypatch)
     f._consecutive_failures[0] = 2
     staff.healthy(w)
     assert f._consecutive_failures[0] == 2
+
+
+@pytest.mark.parametrize("failure", ["stale", "interrupted", "alias"])
+def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
+    from jarvishep2.management.team import CandidateFactory
+    from jarvishep2.runtime import _runtime_supervisor as runtime
+
+    server.flushdb()
+    q = RedisQueue(client=server)
+    assert q.claim_control_lock("run")
+    factory = CandidateFactory({})
+    core = Mock(
+        factory=factory, redis=q, config={}, runtime={}, _control_lock_owner="run"
+    )
+    root = tmp_path / "runtime"
+    root.mkdir()
+    marker = root / ".001.jarvis-owner"
+    control = root / "jarvis_install.json"
+    control.write_text('{"reinstall_epoch":7}')
+    mod = dict(
+        name="X",
+        path=str(root / "@PackID"),
+        clone_shadow=True,
+        source=str(tmp_path / "src"),
+        make_parallel=1,
+        reinstall=True,
+        execution={"commands": ["true"]},
+    )
+    config = dict(calculator_modules=[mod], command_parser={})
+    error = FileExistsError
+    if failure == "stale":
+        marker.write_text("previous")
+    elif failure == "interrupted":
+
+        def interrupt(*args, **kwargs):
+            assert marker.exists()
+            raise OSError("interrupted")
+
+        monkeypatch.setattr(runtime, "prepare_install_controls", interrupt)
+        error = OSError
+    else:
+        link = tmp_path / "alias"
+        link.symlink_to(root, target_is_directory=True)
+        config["calculator_modules"].append(
+            dict(mod, name="Y", path=str(link / "@PackID"))
+        )
+        error = ValueError
+    with pytest.raises(error):
+        runtime._RuntimeSupervisor(core).init_factory(config)
+    assert not server.exists(BOARD)
+    assert control.read_text() == '{"reinstall_epoch":7}'
+    if failure == "stale":
+        assert marker.read_text() == "previous"
+        assert not (root / ".jarvis_install.json.jarvis-owner").exists()
+    if failure == "interrupted":
+        with pytest.raises(FileExistsError):
+            CandidateFactory.reserve_calculators(
+                Mock(redis=q, _reservation=None), dict(config, control_lock_owner="run")
+            )

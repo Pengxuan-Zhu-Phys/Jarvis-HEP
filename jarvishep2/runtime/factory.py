@@ -225,14 +225,22 @@ class _MonitorLoop:
             ),
             supplier=self._fetch_workers_redis,
         )
+        managed = getattr(factory, "_management_pools", None)
+        if managed:
+            now = time.monotonic()
+            refresh_calc = not prev or now >= getattr(self, "_next_pool_refresh", 0)
+        else:
+            refresh_calc = self._subsystem_refresh_needed(
+                "calculator", op_counts, prev, "calculator_status"
+            )
         snap["calculator_status"] = self._carry_forward_section(
             prev,
             "calculator_status",
-            refresh=self._subsystem_refresh_needed(
-                "calculator", op_counts, prev, "calculator_status"
-            ),
-            supplier=redis.fetch_calculator_status,
+            refresh=refresh_calc,
+            supplier=factory.calculators.monitor if managed else redis.fetch_calculator_status,
         )
+        if managed and refresh_calc:
+            self._next_pool_refresh = now + 0.1
         snap["sample_stats"] = self._carry_forward_section(
             prev,
             "sample_stats",

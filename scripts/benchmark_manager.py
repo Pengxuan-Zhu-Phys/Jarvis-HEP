@@ -184,8 +184,25 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
 
     stats = client.info()
     begin = time.perf_counter()
-    with ThreadPoolExecutor(workers) as executor:
-        results = list(executor.map(work, range(workers)))
+    stop = threading.Event()
+
+    def observe():
+        reads = 0
+        while not stop.is_set():
+            status = cm.monitor()
+            if sum(status.values()) != slots:
+                raise RuntimeError(status)
+            reads += 1
+            stop.wait(0.1)
+        return reads
+
+    with ThreadPoolExecutor(workers + 1) as executor:
+        observer = executor.submit(observe) if candidate and monitor else None
+        try:
+            results = list(executor.map(work, range(workers)))
+        finally:
+            stop.set()
+        reads = observer.result() if observer else 0
     elapsed = time.perf_counter() - begin
     after = client.info()
     waits = [v for values, _ in results for v in values]
@@ -208,6 +225,7 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
         workers=workers,
         slots=slots,
         monitor=monitor,
+        observations=reads,
         n=len(waits),
         elapsed=elapsed,
         rate=count / elapsed,
@@ -225,9 +243,16 @@ def pool_run(client, root, case, workers, slots, count, monitor, candidate=False
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument(
+        "--observe",
+        action="store_true",
+        help="pair candidate with and without a 10 Hz observer",
+    )
     parser.add_argument("--paired", action="store_true")
     parser.add_argument("--cases", nargs="+", default=[])
     args = parser.parse_args()
+    if args.observe:
+        args.paired = True
     with private_redis() as (client, root):
         for rep in range(args.rounds + 1):
             for scenario in POOL_CASES:
@@ -240,7 +265,14 @@ def main():
                         else (False,)
                     ):
                         client.flushdb()
-                        result = pool_run(client, root, *scenario, monitor, candidate)
+                        if args.observe:
+                            result = pool_run(client, root, *scenario, candidate, True)
+                            result["observed"] = result.pop("monitor")
+                            result["case"] = "B05-" + scenario[0]
+                        else:
+                            result = pool_run(
+                                client, root, *scenario, monitor, candidate
+                            )
                         if rep:
                             print(
                                 json.dumps(

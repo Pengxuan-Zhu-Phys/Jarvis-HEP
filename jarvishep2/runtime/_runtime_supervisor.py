@@ -1067,6 +1067,9 @@ class _RuntimeSupervisor:
         merged_config["calculator_modules"] = expand_calculator_modes(
             merged_config.get("calculator_modules") or []
         )
+        reserve = getattr(type(core.factory), "reserve_calculators", None)
+        if reserve is not None:
+            reserve(core.factory, merged_config)
         # Calculator install control is single-writer: bump epochs and write
         # jarvis_install.json in this control process before Workers spawn.
         merged_config["calculator_modules"] = prepare_install_controls(
@@ -1077,7 +1080,7 @@ class _RuntimeSupervisor:
         if core._resume_policy == "resume":
             prepare_resume(
                 core.redis,
-                worker_config=merged_config,
+                worker_config=merged_config if reserve is None else {},
                 persisted_count=core._persisted_records_count,
                 persisted_failed=core._persisted_failed_count,
             )
@@ -1436,6 +1439,9 @@ class _RuntimeSupervisor:
             finish_management = getattr(type(core.factory), "finish_management", None)
             if finish_management is not None:
                 try:
+                    if archiver_clean and producers_stopped and not errors and core.factory.manager:
+                        core.factory.guard.verify()
+                        refresh_install_control_summaries(getattr(core, "_install_control_modules", []))
                     finish_management(
                         core.factory,
                         clean=archiver_clean and producers_stopped and not errors,
@@ -1460,7 +1466,8 @@ class _RuntimeSupervisor:
             if core.factory is None:
                 core.redis = None
             try:
-                refresh_install_control_summaries(getattr(core, "_install_control_modules", []))
+                if finish_management is None:
+                    refresh_install_control_summaries(getattr(core, "_install_control_modules", []))
             except Exception as exc:
                 core._logger.debug("install-control summary refresh skipped -> %s", exc)
         finally:

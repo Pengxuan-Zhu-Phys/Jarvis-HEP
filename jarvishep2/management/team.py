@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from jarvishep2.management.calculators import CalculatorManager
-from jarvishep2.management.general import GeneralManager
+from jarvishep2.management.general import BOARD, GeneralManager
 from jarvishep2.management.lifetime import DirectoryGuard
 from jarvishep2.management.recovery import Recovery
 from jarvishep2.management.tasks import TaskManager
@@ -20,14 +20,38 @@ class CandidateFactory(TaskFactory):
     closed = False
     inspections = 0
 
+    _reservation = None
+
+    def reserve_calculators(self, config):
+        # Before any install metadata changes. Resume must see no live board.
+        q = self.redis
+        owner = config["control_lock_owner"]
+        if (
+            self._reservation
+            or q.get_control_lock_owner() != owner
+            or q._ctrl().exists(BOARD)
+        ):
+            raise RuntimeError("Calculator reservation unavailable")
+        manager = GeneralManager(q._ctrl(), owner, deferred=True)
+        cm = CalculatorManager(q, manager, config)
+        guard = DirectoryGuard(cm)
+        guard.acquire()
+        self._reservation = manager, cm, guard
+
     def start_workers(self, n, **config):
         if n <= 0 or self.workers or self.manager is not None:
             raise RuntimeError("expected one nonempty managed run")
         q = self.redis
-        self.manager = GeneralManager(q._ctrl(), config["control_lock_owner"])
-        self.calculators = CalculatorManager(q, self.manager, config)
-        self.guard = DirectoryGuard(self.calculators)
-        self.guard.acquire()
+        if not self._reservation:
+            self.reserve_calculators(config)
+        manager, cm, guard = self._reservation
+        prepared = CalculatorManager(q, manager, config)
+        if prepared.pools != cm.pools or manager.owner != config["control_lock_owner"]:
+            raise RuntimeError("Calculator reservation changed during installation")
+        guard.verify()
+        manager.initialize()
+        self.manager, self.calculators, self.guard = self._reservation
+        cm.modules = prepared.modules
         self.calculators.register()
         self._management_pools = self.calculators.pools
         self._workers_total = n

@@ -131,7 +131,31 @@ class CalculatorManager:
 
     def snapshot(self, name):
         pool = self.pools[name]
-        data = self.client.hgetall(pool.key)
+        return self._slots(pool, self.client.hgetall(pool.key))
+
+    def monitor(self):
+        # A bounded, read-only batch. Never mirror counters in acquire/release.
+        if not self.pools:
+            return {}
+        with self.client.pipeline(transaction=False) as pipe:
+            for pool in self.pools.values():
+                pipe.hgetall(pool.key)
+            results = pipe.execute()
+        status = {}
+        for pool, data in zip(self.pools.values(), results):
+            slots = self._slots(pool, data)
+            for state, label in (
+                ("free", "free"),
+                ("held", "busy"),
+                ("quarantined", "quarantined"),
+            ):
+                status[f"{pool.name}:{label}"] = sum(
+                    s["state"] == state for s in slots.values()
+                )
+        return status
+
+    @staticmethod
+    def _slots(pool, data):
         fields = {k.decode() if isinstance(k, bytes) else k: v for k, v in data.items()}
         header = fields.get("header")
         if isinstance(header, bytes):
