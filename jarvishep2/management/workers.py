@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import time
 from uuid import uuid4
 
-from jarvishep2.management.general import BOARD, GeneralManager
+from jarvishep2.management.general import BOARD, PERMIT, GeneralManager
 from jarvishep2.queue.redis_queue import CONTROL_LOCK, INFLIGHT
 from jarvishep2.runtime.worker import Worker
 
@@ -18,9 +18,12 @@ local field='worker/'..ARGV[3]
 local current=redis.call('HGET',KEYS[2],field) or ''
 if current==ARGV[5] then return 1 end
 if current~=ARGV[4] then return 0 end
-if ARGV[4]=='' then
+if ARGV[4]=='' or (string.sub(ARGV[4],1,9)=='starting/' and ARGV[5]==string.sub(ARGV[4],10)) then
   local mode=redis.call('HGET',KEYS[2],'mode')
-  if mode~='initializing' and mode~='running' and mode~='degraded' then return 0 end
+  if mode~='initializing' then
+    if redis.call('GET',KEYS[4])~=ARGV[2] then return 0 end
+    if mode~='running' and mode~='degraded' and not (mode=='paused' and ARGV[4]~='') then return 0 end
+  end
 end
 if (ARGV[4]=='' or ARGV[5]=='') and redis.call('LLEN',KEYS[3])~=0 then return 0 end
 if ARGV[5]=='' then redis.call('HDEL',KEYS[2],field)
@@ -45,12 +48,15 @@ class WorkerManager:
         self._active: dict[int, Identity] = {}
         self._register = factory.redis._ctrl().register_script(_REGISTER)
         self._cooldowns: dict[int, float] = {}
+        self._limited = False
+        self._low_since = None
+        self._revision = 0
 
     def _transition(self, identity, previous, new):
         wid = str(identity.worker_id)
         return bool(
             self._register(
-                keys=[CONTROL_LOCK, BOARD, INFLIGHT.format(worker=wid)],
+                keys=[CONTROL_LOCK, BOARD, INFLIGHT.format(worker=wid), PERMIT],
                 args=[self.manager.owner, identity.epoch, wid, previous, new],
             )
         )
@@ -60,6 +66,8 @@ class WorkerManager:
             w.worker_id == wid for w in self.factory.workers
         ):
             raise ValueError("worker slot out of range or already occupied")
+        if self.factory._scan_mode in {"stopping", "draining"} or self.manager.error:
+            return None
         if time.monotonic() < self._cooldowns.get(wid, 0):
             return None
         identity = Identity(self.manager.epoch, wid, uuid4().hex)
@@ -72,7 +80,12 @@ class WorkerManager:
         try:
             self.factory._launch_worker(worker)
         except BaseException:
-            self._transition(identity, "starting/" + identity.instance, "")
+            if worker.pid is not None:
+                # Spawn partially succeeded. Retain registration and process
+                # reference so shutdown can join it under the original identity.
+                self.factory.workers.append(worker)
+            else:
+                self._transition(identity, "starting/" + identity.instance, "")
             raise
         self.factory.workers.append(worker)
         return worker
@@ -113,13 +126,51 @@ class WorkerManager:
         worker.close_startup_report()
         self.factory.workers.remove(worker)
         wid = identity.worker_id
-        self.factory._consecutive_failures[wid] = (
-            self.factory._consecutive_failures.get(wid, 0) + 1
+        if self.manager.state.phase in {"stopping", "stopped"}:
+            return True
+        self.factory._death_times.append(time.monotonic())
+        # A capped exponential backoff need not grow an unbounded exponent.
+        self.factory._consecutive_failures[wid] = min(
+            63, self.factory._consecutive_failures.get(wid, 0) + 1
         )
         self._cooldowns[wid] = time.monotonic() + self.factory._respawn_delay(wid)
         return True
 
+    def healthy(self, worker):
+        if self.is_active(worker):
+            self.factory._watchdog._reset_cooldown_if_healthy(worker)
+
+    def _update_limit(self):
+        """Reuse the YAML death window without running the legacy recovery loop."""
+        f = self.factory
+        now = time.monotonic()
+        count = f._death_count_in_window(now)
+        _, low, high = f._fuse_thresholds()
+        if not self._limited and count >= max(1, high):
+            self._limited = True
+            self._revision += 1
+            self.manager.restrict("worker-crashes", True, revision=self._revision)
+        if not self._limited:
+            return
+        if count >= max(1, low):
+            self._low_since = None
+            return
+        if self._low_since is None:
+            self._low_since = now
+        if now - self._low_since >= f._pause_grace_sec:
+            self._revision += 1
+            self.manager.restrict("worker-crashes", False, revision=self._revision)
+            self._limited = False
+            self._low_since = None
+
     def replenish(self):
+        if self.manager.state.phase not in {
+            "running",
+            "degraded",
+        } or self.factory._scan_mode in {"draining", "stopping"}:
+            return
+        if self.factory._death_times or self._limited:
+            self._update_limit()
         if self.manager.state.mode not in {"running", "degraded"}:
             return
         present = {w.worker_id for w in self.factory.workers}

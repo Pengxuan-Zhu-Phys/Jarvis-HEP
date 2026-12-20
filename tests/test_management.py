@@ -127,6 +127,7 @@ def test_worker_registration_reuse_and_cooldown(rig, monkeypatch):
     assert not workers.retire(old)
     q.r.delete(q._inflight_key("0"))
     assert workers.retire(old)
+    m.tick()
     m.command(0, "running")
     workers.replenish()
     assert not factory.workers
@@ -795,3 +796,58 @@ def test_outer_supervision_does_not_renew_stalled_manager(rig):
     sup._control_lease_loop(stop, "run")
     assert core._interrupt_requested and m._stop.is_set()
     assert q.r.pttl(PERMIT) <= before
+
+
+def test_worker_storm_limit_does_not_clear_user_pause(rig, monkeypatch):
+    from jarvishep2.management.workers import WorkerManager
+
+    q, m = rig
+    f = TaskFactory()
+    f.redis = q
+    f._workers_total = 1
+    f._death_rate_abs_min = 2
+    f._pause_grace_sec = 0
+    staff = WorkerManager(f, m, 1, {})
+    m.tick()
+    m.command(0, "running")
+    f._death_times.extend([time.monotonic()] * 2)
+    staff.replenish()
+    assert m.state.reasons == {"worker-crashes"}
+    m.command(m.state.version, "pause", "user")
+    f._death_times.clear()
+    staff.replenish()
+    assert m.state.reasons == {"user"}
+    m.command(m.state.version, "resume", "user")
+    monkeypatch.setattr(f, "_launch_worker", Mock())
+    q.r.delete(PERMIT)
+    staff.replenish()
+    assert not f.workers and not q.r.hexists(BOARD, "worker/0")
+    f._scan_mode = "stopping"
+    q.r.set(PERMIT, m.epoch)
+    staff.replenish()
+    f._launch_worker.assert_not_called()
+
+
+def test_worker_activation_requires_live_permit_and_generation(rig, monkeypatch):
+    from jarvishep2.management.workers import WorkerManager
+
+    q, m = rig
+    f = TaskFactory()
+    f.redis = q
+    staff = WorkerManager(f, m, 1, {})
+    monkeypatch.setattr(f, "_launch_worker", Mock())
+    w = staff.hire(0)
+    w.is_alive = Mock(return_value=True)
+    w.startup_status = Mock(return_value={"ready": True})
+    m.command(0, "running")
+    assert not staff.activate(w)
+    m.tick()
+    assert staff.activate(w)
+    f._consecutive_failures[0] = 3
+    w._spawned_at = time.time() - 1000
+    staff.healthy(w)
+    assert not f._consecutive_failures[0]
+    assert staff.revoke(w.management_identity)
+    f._consecutive_failures[0] = 2
+    staff.healthy(w)
+    assert f._consecutive_failures[0] == 2

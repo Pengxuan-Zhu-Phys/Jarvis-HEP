@@ -361,7 +361,7 @@ class _Watchdog:
         rows = redis.fetch_worker_status([str(worker_id)])
         return dict(rows.get(str(worker_id)) or {})
 
-    def inspect_workers(self, *, report=None) -> None:
+    def inspect_workers(self, *, report=None, healthy=None) -> None:
         # A candidate manager consumes observations without legacy recovery side effects.
         handle = report if report is not None else self.handle_worker_failure
         if report is None and self._factory.poll_startup_failure():
@@ -395,6 +395,8 @@ class _Watchdog:
                 continue
             if ready:
                 handle(worker, reason="inflight_without_busy")
+            elif healthy is not None:
+                healthy(worker)
             elif report is None:
                 self._reset_cooldown_if_healthy(worker)
         if report is not None:

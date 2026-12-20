@@ -79,7 +79,7 @@ class CandidateFactory(TaskFactory):
     def _step(self):
         m = self.manager
         if self.observe:
-            self._watchdog.inspect_workers(report=m.report)
+            self._watchdog.inspect_workers(report=m.report, healthy=self.staff.healthy)
         by_id = {w.management_instance: w for w in self.workers}
         for worker in list(by_id.values()):
             if not worker.is_alive():
@@ -102,6 +102,12 @@ class CandidateFactory(TaskFactory):
                     "Worker %s observation: %s", report.worker_id, report.reason
                 )
             m.acknowledge(report)
+        if (
+            m.state.phase == "draining"
+            and not self.workers
+            and self.redis.get_queue_lengths()["task_queue_length"]
+        ):
+            raise RuntimeError("no live Worker for pending drain")
         self.staff.replenish()
         self.inspections += 1
 
