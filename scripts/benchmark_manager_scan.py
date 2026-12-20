@@ -35,11 +35,14 @@ def one(case, n, workers, candidate=False):
     cfg["Scan"]["name"] = "speed"
     cfg["EnvReqs"]["V2"].update(
         workers=workers,
-        store_samples=False,
+        # Archive admission requires actual sample buckets in both variants.
+        store_samples=(case == "admission"),
         batch_size=64,
         redis=dict(host="127.0.0.1", port=port, db=0),
         factory=dict(watchdog=dict(enabled=True)),
     )
+    if case == "admission":
+        cfg["EnvReqs"]["V2"]["factory"]["archive_backpressure"] = {"enabled": True}
     sampling = cfg["Sampling"]
     sampling["Bounds"]["point_number"] = n
     if case == "profile":
@@ -77,6 +80,8 @@ def one(case, n, workers, candidate=False):
             not team.ready or self.redis._general_manager is not team.manager
         ):
             raise RuntimeError("team inactive")
+        if case == "admission" and not self.redis._dispatch_epoch:
+            raise RuntimeError("archive admission inactive")
         metrics["codec"] = self.redis._codec
         start = time.perf_counter()
         result = original(self, *args, **kw)
@@ -159,6 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("--label", default="base")
     parser.add_argument("--candidate", action="store_true")
     parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--admission", action="store_true", help="run the B09 scan only")
     parser.add_argument("--workers", type=int, nargs="+")
     parser.add_argument("--child", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -171,7 +177,7 @@ if __name__ == "__main__":
         one(case, int(n), int(w), args.candidate)
     else:
         for rep in range(1, args.rounds + 1):
-            for item in CASES:
+            for item in ([("admission", 2048, 8)] if args.admission else CASES):
                 if args.workers and item[2] not in args.workers:
                     continue
                 variants = [False, True] if args.paired else [args.candidate]
