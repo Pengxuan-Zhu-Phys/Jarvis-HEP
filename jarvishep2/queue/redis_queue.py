@@ -463,6 +463,24 @@ class RedisQueue(
                 return None
             raise
 
+    @staticmethod
+    def _reset_transport(ctrl, keys, completed=0, failed=0):
+        from jarvishep2.management.general import BOARD
+
+        # A candidate run may start during SCAN. Check at the destructive
+        # boundary and abort the entire transaction on a concurrent change.
+        with ctrl.pipeline() as pipe:
+            pipe.watch(BOARD)
+            if pipe.exists(BOARD):
+                raise RuntimeError("managed Factory has not drained; refusing queue reset")
+            pipe.multi()
+            pipe.delete(*keys)
+            pipe.hset(
+                SAMPLE_STATS,
+                mapping={"completed": completed, "failed": failed, "running": 0},
+            )
+            return int(pipe.execute()[0] or 0)
+
     def reset_run_ephemeral_keys(
         self,
         *,
@@ -528,14 +546,7 @@ class RedisQueue(
             if key not in seen:
                 seen.add(key)
                 unique_keys.append(key)
-        deleted = 0
-        if unique_keys:
-            deleted = int(ctrl.delete(*unique_keys) or 0)
-        # Explicit zeroed sample stats so readers never see missing keys as stale.
-        ctrl.hset(
-            SAMPLE_STATS,
-            mapping={"completed": 0, "failed": 0, "running": 0},
-        )
+        deleted = self._reset_transport(ctrl, unique_keys)
         return {"deleted_keys": deleted, "sample_stats_reset": 1}
 
     def reconcile_resume_ephemeral(
@@ -555,15 +566,7 @@ class RedisQueue(
         keys.extend(ctrl.scan_iter(match="hep:proc:*"))
         keys.extend(ctrl.scan_iter(match="hep:inflight:*"))
         keys.extend(ctrl.scan_iter(match=MONITOR_KEY_PATTERN))
-        deleted = int(ctrl.delete(*keys) or 0) if keys else 0
-        ctrl.hset(
-            SAMPLE_STATS,
-            mapping={
-                "completed": max(0, int(completed)),
-                "failed": max(0, int(failed)),
-                "running": 0,
-            },
-        )
+        deleted = self._reset_transport(ctrl, keys, max(0, int(completed)), max(0, int(failed)))
         return {
             "deleted_keys": deleted,
             "completed": max(0, int(completed)),

@@ -585,3 +585,42 @@ def test_recovery_after_crash_is_guarded_and_repeatable(rig, tmp_path, shared):
     assert not r.complete(worker, verified=held)
     assert cm.snapshot("X")[first.pack]["instance"] == b.identity.instance
     assert q.get_queue_lengths()["task_queue_length"] == 0
+
+
+def test_unclean_restart_preserves_markers_and_tasks(rig, tmp_path):
+    from jarvishep2.management.lifetime import DirectoryGuard
+
+    q, m = rig
+    cm = pools(rig, tmp_path)
+    guard = DirectoryGuard(cm)
+    guard.acquire()
+    q.push_task(dict(uuid="pending", u_coords=[0.2]))
+    with pytest.raises(RuntimeError, match="refusing queue reset"):
+        q.reset_run_ephemeral_keys()
+    with pytest.raises(RuntimeError, match="refusing queue reset"):
+        q.reconcile_resume_ephemeral(completed=10)
+    assert q.get_queue_lengths()["task_queue_length"] == 1
+    q.r.flushdb()
+    with pytest.raises(FileExistsError):
+        DirectoryGuard(cm).acquire()
+    with pytest.raises(RuntimeError):
+        guard.finish()
+
+
+def test_clean_stop_allows_reinitialization(rig, tmp_path):
+    from jarvishep2.management.lifetime import DirectoryGuard
+
+    q, m = rig
+    cm = pools(rig, tmp_path)
+    guard = DirectoryGuard(cm)
+    guard.acquire()
+    m.command(0, "stopping")
+    m.command(1, "stopped")
+    q.r.hset(BOARD, "worker/0", "active")
+    with pytest.raises(RuntimeError):
+        guard.finish()
+    q.r.hdel(BOARD, "worker/0")
+    guard.finish()
+    q.reset_run_ephemeral_keys()
+    assert not q.r.exists(BOARD)
+    assert not list(tmp_path.glob("*.jarvis-owner"))
