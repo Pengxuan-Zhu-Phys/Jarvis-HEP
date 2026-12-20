@@ -312,3 +312,51 @@ def test_pause_during_blocking_move(rig, monkeypatch):
     m.command(2, "resume", "user")
     assert w.pull_task_to_inflight("0") == task
     assert int(q.fetch_sample_stats()["running"]) == 1
+
+
+def pools(rig, tmp_path, shared=False, n=1):
+    from jarvishep2.management.calculators import CalculatorManager
+
+    q, m = rig
+    module = dict(name="X", path=str(tmp_path / "@PackID"), make_parallel=n)
+    modules = [module]
+    if shared:
+        modules = [
+            dict(
+                module,
+                name="X." + mode,
+                _shared_mode_pack=True,
+                _mode_parent="X",
+                _mode_name=mode,
+            )
+            for mode in ("a", "b")
+        ]
+    cm = CalculatorManager(q, m, dict(calculator_modules=modules))
+    cm.register()
+    return cm
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_inventory_rejects_reset_or_missing_slot(rig, tmp_path, shared):
+    cm = pools(rig, tmp_path, shared, 2)
+    assert set(cm.snapshot("X")) == {"001", "002"}
+    with pytest.raises(RuntimeError):
+        cm.register()
+    cm.client.hdel(cm.pools["X"].key, "slot/001")
+    with pytest.raises(RuntimeError):
+        cm.snapshot("X")
+
+
+def test_inventory_detects_aliases(tmp_path):
+    from jarvishep2.management.calculators import inventory
+
+    source = tmp_path / "source"
+    source.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(source, target_is_directory=True)
+    for modules in (
+        [dict(name="X", path=str(source), make_parallel=2)],
+        [dict(name="X", path=str(source)), dict(name="Y", path=str(alias / "child"))],
+    ):
+        with pytest.raises(ValueError, match="overlapping"):
+            inventory(dict(calculator_modules=modules), "run")

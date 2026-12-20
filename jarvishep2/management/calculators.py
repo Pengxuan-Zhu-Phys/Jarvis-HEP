@@ -1,0 +1,144 @@
+"""Physical Calculator inventories. Registration is never a pool reset."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+
+from jarvishep2.calculator_modes import mode_info, shared_mode_groups
+from jarvishep2.calculator_pools import (
+    _modules,
+    _shared_pack_modes,
+    resolve_calculator_pools,
+)
+from jarvishep2.management.general import BOARD
+from jarvishep2.queue.redis_queue import CONTROL_LOCK, format_calc_pack_id
+
+
+@dataclass(frozen=True)
+class Pool:
+    name: str
+    epoch: str
+    paths: dict[str, str]
+    modes: tuple[str, ...]
+
+    @property
+    def key(self):
+        return f"{BOARD}:{self.epoch}:pool:{self.name.encode().hex()}"
+
+    @property
+    def header(self):
+        return json.dumps(
+            [1, self.epoch, self.name, self.paths, self.modes], sort_keys=True
+        )
+
+    def free(self, mode=""):
+        return self.key + ":free:" + mode
+
+
+def inventory(config, epoch):
+    modules = _modules(config)
+    sizes = resolve_calculator_pools(config)
+    groups = shared_mode_groups(modules)
+    roots = {}
+    pools = {}
+    for module in modules:
+        info = mode_info(module)
+        name = info[0] if info else module["name"]
+        if not info and name in groups:
+            raise ValueError(f"physical pool collision: {name}")
+        template = str(
+            module.get("path", module.get("execution", {}).get("path", ".")) or "."
+        )
+        slots = sizes[name]
+        paths = {}
+        for i in range(1, slots + 1):
+            pack = format_calc_pack_id(i, slots=slots)
+            path = Path(template.replace("@PackID", pack)).resolve()
+            identity = (name, pack)
+            for root, owner in roots.items():
+                if owner != identity and (
+                    root == path or root in path.parents or path in root.parents
+                ):
+                    raise ValueError(
+                        f"overlapping Calculator directories: {root} and {path}"
+                    )
+            roots[path] = identity
+            paths[pack] = str(path)
+        pool = Pool(name, epoch, paths, tuple(groups.get(name, ())))
+        if name in pools and pools[name] != pool:
+            raise ValueError(f"modes disagree about directories: {name}")
+        pools[name] = pool
+    if pools.keys() != sizes.keys():
+        raise ValueError("managed pools require physical module definitions")
+    return pools
+
+
+_INIT = """
+if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('HGET',KEYS[2],'epoch')~=ARGV[2]
+  or redis.call('HGET',KEYS[2],'mode')~='initializing' then return 0 end
+for i=3,#KEYS do if redis.call('EXISTS',KEYS[i])~=0 then return 0 end end
+local init=cjson.decode(ARGV[4])
+redis.call('HSET',KEYS[3],'header',ARGV[3],'dirty',1,'nreq',0)
+for pack,mode in pairs(init) do
+  redis.call('HSET',KEYS[3],'slot/'..pack,cjson.encode({state='free',mode=mode}))
+  redis.call('RPUSH',KEYS[3]..':free:'..mode,pack)
+end
+redis.call('HSET',KEYS[3],'dirty',0)
+return 1
+"""
+
+
+class CalculatorManager:
+    def __init__(self, queue, manager, config):
+        self.client = queue._ctrl()
+        self.manager = manager
+        self.pools = inventory(config, manager.epoch)
+        self.modules = _modules(config)
+
+    def register(self):
+        for pool in self.pools.values():
+            modes = (
+                _shared_pack_modes(
+                    self.modules,
+                    parent=pool.name,
+                    slots=len(pool.paths),
+                    modes=list(pool.modes),
+                )
+                if pool.modes
+                else {}
+            )
+            keys = [
+                CONTROL_LOCK,
+                BOARD,
+                pool.key,
+                pool.free(),
+                *(pool.free(m) for m in pool.modes),
+            ]
+            if not self.client.eval(
+                _INIT,
+                len(keys),
+                *keys,
+                self.manager.owner,
+                pool.epoch,
+                pool.header,
+                json.dumps({p: modes.get(p, "") for p in pool.paths}),
+            ):
+                raise RuntimeError(
+                    f"refusing to initialize active or stale pool {pool.name}"
+                )
+
+    def snapshot(self, name):
+        pool = self.pools[name]
+        data = self.client.hgetall(pool.key)
+        fields = {k.decode() if isinstance(k, bytes) else k: v for k, v in data.items()}
+        header = fields.get("header")
+        if isinstance(header, bytes):
+            header = header.decode()
+        slots = {
+            k[5:]: json.loads(v) for k, v in fields.items() if k.startswith("slot/")
+        }
+        if header != pool.header or slots.keys() != pool.paths.keys():
+            raise RuntimeError("damaged Calculator inventory")
+        return slots
