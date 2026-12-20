@@ -18,6 +18,7 @@ PERMIT = BOARD + ":permit"
 _PUBLISH = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 local owner = redis.call('HGET',KEYS[2],'owner')
+if ARGV[4]=='tick' and redis.call('HEXISTS',KEYS[2],'failure')==1 then return 0 end
 if ARGV[4]=='tick' and redis.call('HGET',KEYS[2],'started')=='1'
   and redis.call('GET',KEYS[3])~=ARGV[2] then return 0 end
 if ARGV[4]=='init' then
@@ -44,7 +45,7 @@ class State:
 
     @property
     def mode(self):
-        if self.phase in {"running", "degraded"} and self.reasons:
+        if self.phase in {"running", "degraded", "draining"} and self.reasons:
             return "paused"
         return self.phase
 
@@ -68,6 +69,16 @@ class GeneralManager:
         self._lock = threading.RLock()
         self._state = State()
         self._reports: dict[tuple[int, str], Report] = {}
+        self._revision: dict[str, int] = {}
+        self._failure_lock = threading.Lock()
+        self._revoke = client.register_script("""
+if redis.call('GET',KEYS[1])==ARGV[1] and redis.call('HGET',KEYS[2],'epoch')==ARGV[2]
+  then
+  redis.call('HSET',KEYS[2],'failure',ARGV[3])
+  if redis.call('GET',KEYS[3])==ARGV[2] then return redis.call('DEL',KEYS[3]) end
+end
+return 0
+""")
         self._publish = client.register_script(_PUBLISH)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -102,6 +113,8 @@ class GeneralManager:
             s = self._state
             if expected != s.version:
                 raise ValueError("stale command")
+            if self._stop.is_set() and action not in {"stopping", "stopped"}:
+                raise RuntimeError("management stopped")
             transitions = {
                 "initializing": {"running", "stopping"},
                 "running": {"degraded", "draining", "stopping"},
@@ -113,6 +126,7 @@ class GeneralManager:
             if action in ("pause", "resume"):
                 if (
                     s.phase not in {"running", "degraded"}
+                    or reason in self._revision
                     or not reason.strip()
                     or "," in reason
                 ):
@@ -130,6 +144,46 @@ class GeneralManager:
             if new != s:
                 self._write(replace(new, version=s.version + 1), "update")
             return self._state
+
+    def restrict(self, reason: str, active: bool, *, revision: int) -> bool:
+        """Apply a single producer's observation without clearing unrelated causes.
+
+        A late callback cannot reopen a draining/stopped run. The original
+        phase survives a temporary restriction, even during initialization.
+        """
+        if not reason.strip() or "," in reason or revision < 0:
+            raise ValueError("invalid restriction")
+        with self._lock:
+            s = self._state
+            if (
+                self._stop.is_set()
+                or s.phase in {"stopping", "stopped"}
+                or revision <= self._revision.get(reason, -1)
+            ):
+                return False
+            reasons = s.reasons | {reason} if active else s.reasons - {reason}
+            if reasons != s.reasons:
+                self._write(
+                    replace(s, version=s.version + 1, reasons=reasons), "update"
+                )
+            self._revision[reason] = revision
+            return True
+
+    def fail(self, exc: Exception):
+        """Latch the first failure. No joins or worker recovery on this path."""
+        with self._failure_lock:
+            if self.error is not None:
+                return
+            self.error = exc
+            self._stop.set()
+        try:
+            self._revoke(
+                keys=[CONTROL_LOCK, BOARD, PERMIT],
+                args=[self.owner, self.epoch, str(exc)[:256]],
+            )
+        except Exception:
+            # On network loss the independent permit still expires.
+            pass
 
     def report(self, worker, *, reason):
         identity = (worker.worker_id, worker.management_instance)
@@ -172,8 +226,7 @@ class GeneralManager:
                     if self._stop.wait(interval):
                         break
             except Exception as exc:
-                self.error = exc
-                self._stop.set()
+                self.fail(exc)
 
         self._thread = threading.Thread(
             target=loop, name="Jarvis-Management", daemon=True
@@ -184,7 +237,12 @@ class GeneralManager:
         """Outer supervisor check. A stalled management thread cannot renew its own permit."""
         if self.error or time.monotonic() - self.progress >= self.ttl_ms / 1000:
             self._stop.set()
-            raise RuntimeError("management loop lost progress") from self.error
+            detail = (
+                str(self.error) if self.error else "management permit deadline exceeded"
+            )
+            raise RuntimeError(
+                f"management loop lost progress: {detail}"
+            ) from self.error
 
     def stop(self, timeout=2.0):
         self._stop.set()

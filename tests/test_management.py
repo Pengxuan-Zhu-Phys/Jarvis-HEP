@@ -723,3 +723,75 @@ def test_exhausted_unregistered_attempt_commits_original_wire(rig):
     assert tm.recover(w.identity, writers_stopped=True)
     assert q.get_queue_lengths()["archive_queue_length"] == 1
     assert q.pull_result(timeout=1)["status"] == "Failed"
+
+
+def test_restriction_reordering_and_drain(rig):
+    q, m = rig
+    assert m.restrict("archive", True, revision=3)
+    assert m.command(m.state.version, "running").mode == "paused"
+    m.command(m.state.version, "pause", "user")
+    assert m.restrict("archive", False, revision=4)
+    assert not m.restrict("archive", True, revision=3)
+    assert m.state.reasons == {"user"}
+    m.command(m.state.version, "resume", "user")
+    m.command(m.state.version, "draining")
+    m.restrict("archive", True, revision=5)
+    assert q.r.hget(BOARD, "mode") == "paused"
+    m.restrict("archive", False, revision=6)
+    assert m.state.mode == "draining"
+    m.command(m.state.version, "stopping")
+    assert not m.restrict("archive", True, revision=7)
+    assert q.r.hget(BOARD, "mode") == "stopping"
+
+
+def test_loop_failure_revokes_only_own_permit_and_allows_delivery(rig):
+    q, m = rig
+    w = activate(q, m)
+    task = dict(uuid="x", u_coords=[0.1])
+    q.push_task(task)
+    assert w.pull_task_to_inflight("0") == task
+    m.fail(RuntimeError("archive writer lost"))
+    m.fail(RuntimeError("late report"))
+    assert not q.r.exists(PERMIT)
+    assert q.r.hget(BOARD, "failure") == "archive writer lost"
+    assert w.commit_inflight_result("0", task, dict(uuid="x", status="Completed"), None)
+    q.push_task(dict(task, uuid="y"))
+    assert w.pull_task_to_inflight("0") is None
+    with pytest.raises(RuntimeError, match="archive writer lost"):
+        m.check_progress()
+    with pytest.raises(RuntimeError, match="management stopped"):
+        m.command(m.state.version, "pause", "user")
+
+
+def test_stale_controller_failure_cannot_revoke_successor(rig):
+    q, m = rig
+    m.tick()
+    q.r.set(PERMIT, "next")
+    m.fail(RuntimeError("late"))
+    assert q.r.get(PERMIT) == "next"
+
+
+def test_outer_supervision_does_not_renew_stalled_manager(rig):
+    from jarvishep2.runtime._runtime_supervisor import _RuntimeSupervisor
+    from jarvishep2.management.team import CandidateFactory
+
+    q, m = rig
+    activate(q, m)
+    f = CandidateFactory()
+    f.manager = m
+    f.ready = True
+    m.progress -= m.ttl_ms / 1000 + 1
+    core = SimpleNamespace(
+        redis=q,
+        factory=f,
+        _shutdown_done=False,
+        _interrupt_requested=False,
+        _logger=Mock(),
+    )
+    sup = _RuntimeSupervisor(core)
+    stop = Mock()
+    stop.wait.side_effect = [False, True]
+    before = q.r.pttl(PERMIT)
+    sup._control_lease_loop(stop, "run")
+    assert core._interrupt_requested and m._stop.is_set()
+    assert q.r.pttl(PERMIT) <= before

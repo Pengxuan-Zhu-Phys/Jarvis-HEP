@@ -60,7 +60,7 @@ class CandidateFactory(TaskFactory):
     def wait_for_worker_startup(self, *, timeout=120.0):
         self._wait_for_worker_startup(list(self.workers), timeout)
         self.manager.tick()
-        self.manager.command(0, "running")
+        self.manager.command(self.manager.state.version, "running")
         if not all(self.staff.activate(w) for w in self.workers):
             raise RuntimeError("incomplete startup")
         self.ready = True
@@ -70,6 +70,9 @@ class CandidateFactory(TaskFactory):
 
     def raise_if_startup_failed(self):
         super().raise_if_startup_failed()
+        self.check_management()
+
+    def check_management(self):
         if self.ready:
             self.manager.check_progress()
 
@@ -90,7 +93,7 @@ class CandidateFactory(TaskFactory):
                 if not self.recovery.complete(worker):
                     # A suspended attempt can block the sampler indefinitely.
                     # There is no dependency-aware sampler scheduler yet.
-                    m.command(m.state.version, "pause", "unverified-writer")
+                    m.restrict("unverified-writer", True, revision=1)
                     raise RuntimeError(
                         f"Worker {worker.worker_id} requires writer verification"
                     )

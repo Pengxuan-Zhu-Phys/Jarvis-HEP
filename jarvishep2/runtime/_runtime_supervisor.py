@@ -443,6 +443,17 @@ class _RuntimeSupervisor:
                 except Exception as exc:
                     core._logger.warning("control lease refresh failed -> %s", exc)
                 next_refresh = now + refresh_interval
+            # Local check only. Never extend a stalled manager's work permit
+            # from the independent control lease.
+            factory = getattr(core, "factory", None)
+            health = getattr(type(factory), "check_management", None)
+            if health is not None:
+                try:
+                    health(factory)
+                except RuntimeError as exc:
+                    core._logger.error("management failed, requesting shutdown: %s", exc)
+                    core._interrupt_requested = True
+                    return
             try:
                 self._ensure_archiver_alive()
             except Exception as exc:
