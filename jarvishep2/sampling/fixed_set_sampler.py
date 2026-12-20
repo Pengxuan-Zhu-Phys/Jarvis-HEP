@@ -73,7 +73,9 @@ class FixedSetSampler(CheckpointedSampler):
         check = self._interrupt_check
         if bool(getattr(self, "_interrupt_requested", False)) or (check and check()):
             raise KeyboardInterrupt
-        manager = getattr(self.redis, "_general_manager", None)
+        # Only an explicit Factory attachment opts in. Queue proxies can
+        # synthesize values for arbitrary attribute names via __getattr__.
+        manager = getattr(self.redis, "__dict__", {}).get("_general_manager")
         if manager is not None:
             from jarvishep2.management.tasks import sampler_boundary
             sampler_boundary(self, manager)

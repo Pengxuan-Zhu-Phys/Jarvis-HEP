@@ -644,3 +644,17 @@ def test_active_sampler_detects_stalled_management_without_redis(rig, phase, mon
     manager.progress -= manager.ttl_ms / 1000 + 1
     with pytest.raises(RuntimeError, match="lost progress"):
         sampler_boundary(None, manager)
+
+
+@pytest.mark.parametrize("kind", ["fixed", "completion"])
+def test_dynamic_queue_attributes_do_not_opt_into_management(kind):
+    from jarvishep2.sampling.fixed_set_sampler import FixedSetSampler
+    from jarvishep2.sampling.completion_sampler import CompletionSampler
+
+    cls = FixedSetSampler if kind == "fixed" else CompletionSampler
+    queue = Mock()
+    queue.read_proc_board.return_value = {"scan_mode": "paused"}
+    sampler = SimpleNamespace(redis=queue, _interrupt_check=None, _control_next_check=0)
+    with pytest.raises(RuntimeError, match="scan_mode=paused"):
+        cls.check_runtime_control(sampler)
+    queue.read_proc_board.assert_called_once_with("core")
