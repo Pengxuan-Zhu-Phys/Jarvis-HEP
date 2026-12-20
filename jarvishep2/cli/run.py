@@ -267,6 +267,7 @@ def dispatch_run(
     task_yaml: str,
     *,
     resume: bool = False,
+    manager_team: bool = False,
     check_modules: bool = False,
     skip_draw_flowchart: bool = False,
     console_level: str = "WARNING",
@@ -332,6 +333,10 @@ def dispatch_run(
         if check_modules:
             outcome = core.check_modules(timeout=check_timeout)
         else:
+            if manager_team:
+                from jarvishep2.management.team import FiveManagerFactory
+
+                core.factory = FiveManagerFactory()
             outcome = core.run(resume=resume)
     except UnitBridgeError as exc:
         # A refused unit resume is already on the console as CRITICAL.

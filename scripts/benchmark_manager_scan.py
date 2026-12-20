@@ -20,7 +20,7 @@ CARD = ROOT / ".github/reviews/2026-12-20/baseline/egg.yaml"
 CASES = [("egg", 4000, 1), ("egg", 8000, 8), ("egg", 8000, 32), ("profile", 800, 4)]
 
 
-def one(case, n, workers, candidate=False, five=False):
+def one(case, n, workers, candidate=False, five=False, cli=False):
     import jarvishep2
     from jarvishep2.runtime.core import Jarvis2Core
     from jarvishep2.sampling.completion_sampler import CompletionSampler
@@ -99,19 +99,48 @@ def one(case, n, workers, candidate=False, five=False):
         )
     Path(".jarvis-project.json").write_text("{}")
     Path("task.yaml").write_text(yaml.safe_dump(cfg))
-    core = Jarvis2Core()
-    core.load_task_yaml("task.yaml")
-    core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
     metrics = {"case": case, "workers": workers, "limit": n}
-    if candidate:
-        from jarvishep2.management.team import CandidateFactory, FiveManagerFactory
+    core = team = out = None
+    if cli:
+        from jarvishep2.client import main
+        from jarvishep2.logging import shutdown_jarvis_logging
+        from jarvishep2.runtime.factory import TaskFactory
 
-        team = FiveManagerFactory() if five else CandidateFactory()
-        core.factory = team
+        # Observe the actual CLI-created Core. Never inject a factory here.
+        run_core = Jarvis2Core.run
+
+        def observed(instance, **kw):
+            nonlocal core, team, out
+            core = instance
+            team = core.factory
+            out = run_core(instance, **kw)
+            return out
+
+        Jarvis2Core.run = observed
+        argv = ["run", "task.yaml", "--skip-draw-flowchart", "--silence"]
+        if five:
+            argv.append("--manager-team")
+        metrics["argv"] = list(argv)
+    else:
+        core = Jarvis2Core()
+        core.load_task_yaml("task.yaml")
+        core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
+        if candidate:
+            from jarvishep2.management.team import CandidateFactory, FiveManagerFactory
+
+            team = FiveManagerFactory() if five else CandidateFactory()
+            core.factory = team
     metrics["managers"] = 5 if five else (4 if candidate else 0)
     original = CompletionSampler.run_distributed
 
     def timed(self, *args, **kw):
+        if cli:
+            from jarvishep2.management.team import FiveManagerFactory
+
+            expected = FiveManagerFactory if five else TaskFactory
+            if type(core.factory) is not expected:
+                raise RuntimeError("CLI selected the wrong factory")
+            metrics["factory"] = type(core.factory).__name__
         if candidate and (
             not team.ready or self.redis._general_manager is not team.manager
         ):
@@ -137,7 +166,16 @@ def one(case, n, workers, candidate=False, five=False):
 
     CompletionSampler.run_distributed = timed
     start = time.perf_counter()
-    out = core.run(write_run_summary=False)
+    if cli:
+        status = main(argv)
+        shutdown_jarvis_logging()
+        if status or out is None or "factory" not in metrics:
+            raise RuntimeError(f"CLI scan failed ({status})")
+        logged = "Manager Team active" in Path(core.info["jarvis_log"]).read_text()
+        if logged != five:
+            raise RuntimeError("incorrect CLI activation marker")
+    else:
+        out = core.run(write_run_summary=False)
     metrics.update(
         wall=time.perf_counter() - start,
         submitted=out.submitted,
@@ -186,12 +224,13 @@ def one(case, n, workers, candidate=False, five=False):
     Path("metrics.json").write_text(json.dumps(metrics))
 
 
-def run(case, n, w, candidate=False, five=False):
+def run(case, n, w, candidate=False, five=False, cli=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env = dict(
             os.environ,
             PYTHONPATH=str(ROOT),
+            JARVIS_REDIS_NOTICE_STATE=str(root / "redis-notice"),
             JARVIS_SAMPLERS_HOME=str(root / "registry"),
             JARVIS_SCAN_REF_REGISTRY=str(root / "refs.json"),
             JARVIS_OPERAS_CURVE_CACHE_ROOT=str(root / "cache"),
@@ -205,6 +244,7 @@ def run(case, n, w, candidate=False, five=False):
                 "scripts.benchmark_manager_scan",
                 *(["--candidate"] if candidate or five else []),
                 *(["--five"] if five else []),
+                *(["--cli"] if cli else []),
                 "--child",
                 case,
                 str(n),
@@ -226,6 +266,11 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--label", default="base")
     parser.add_argument("--candidate", action="store_true")
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="compare Jarvis run with and without --manager-team",
+    )
     parser.add_argument("--paired", action="store_true")
     parser.add_argument(
         "--five", action="store_true", help="compare four against five managers"
@@ -246,13 +291,16 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, nargs="+")
     parser.add_argument("--child", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.cli:
+        args.vs_legacy = True
+        args.five = args.five or args.paired or args.candidate
     if args.child:
         case, n, w = args.child
         if not Path.cwd().is_relative_to(Path(tempfile.gettempdir()).resolve()) or any(
             Path.cwd().iterdir()
         ):
             raise RuntimeError("child requires an empty temporary directory")
-        one(case, int(n), int(w), args.candidate or args.five, args.five)
+        one(case, int(n), int(w), args.candidate or args.five, args.five, args.cli)
     else:
         for rep in range(0 if args.warmup else 1, args.rounds + 1):
             scenarios = [("admission", 2048, 8)] if args.admission else CASES
@@ -272,6 +320,7 @@ if __name__ == "__main__":
                         *item,
                         candidate=candidate or (args.five and not args.vs_legacy),
                         five=args.five and candidate,
+                        cli=args.cli,
                     )
                     hashes.add(result["hash"])
                     if rep == 0:

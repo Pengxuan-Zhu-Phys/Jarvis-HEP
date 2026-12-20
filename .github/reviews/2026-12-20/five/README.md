@@ -2,7 +2,41 @@
 
 2026-12-21 · [开发台账](../calculator-packs-ledger.md) · [职责与协议](../calculator-packs.md) · [开工清单](../manager-team-next.md)
 
-**仅限独占测试环境。** 默认 CLI 继续装配 `TaskFactory`。对照组 `CandidateFactory` 管理控制、任务、Worker 和 Calculator。实验组 `FiveManagerFactory` 另接管归档。两个工厂见 [team.py](../../../../jarvishep2/management/team.py)。一个运行只启用一套恢复者。没有增加 YAML 开关，未改动 checkpoint。C08 未放行。
+**实验性开关，仅在独占环境中试跑。** 默认 CLI 继续装配 `TaskFactory`。对照组 `CandidateFactory` 管理控制、任务、Worker 和 Calculator。实验组 `FiveManagerFactory` 另接管归档。两个工厂见 [team.py](../../../../jarvishep2/management/team.py)。一个运行只启用一套恢复者。没有增加 YAML 开关，未改动 checkpoint。C08 未放行。
+
+## 用真实任务试跑五方
+
+开关只对当前一次扫描有效。在项目目录中用安装了当前版本 Jarvis-HEP 的环境执行。两种五方命令等价，同一任务任选一条。
+
+```sh
+# 原架构，默认 TaskFactory
+Jarvis run bin/task.yaml
+
+# 五方，推荐写法
+Jarvis run bin/task.yaml --manager-team
+
+# 显式选择五方时也接受 YAML 路径在前的写法
+Jarvis bin/task.yaml --manager-team
+```
+
+- 任务卡不增加字段，Worker 数量和现有配置继续从 YAML 读取。裸路径 `Jarvis bin/task.yaml` 仍不能代替 `Jarvis run`。`check` 和 `validate` 不接受此开关。
+- 五方启动后，`logs/<scan_name>/core.log` 会出现 `Manager Team active (FiveManagerFactory, experimental)`。开关不写入配置、不跨调用继承。启动失败会报告错误，程序不会自行换回旧架构重跑。
+- 建议从新扫描名和独立输出目录开始，使用专用 Redis 和独占的 Calculator 工作目录。不要让两个架构并发操作同一批目录，或直接用旧版接管五方异常现场。`--resume` 保留已有语义，不提供跨架构接管。下次独立扫描省略开关即可使用旧版。
+
+## CLI 开关实测
+
+以 `e9283a59` 为起点，原有工作区改动保留。`--cli --paired` 在两个独立临时工程中分别调用正式 `main` 入口，保留真实的任务卡校验和启动流程，仅实验侧增加 `--manager-team`。两侧共用相同的采样参数和种子，各自使用私有 Redis 端口。基准脚本观察 CLI 创建的 Core，核对实际 Factory 类型、启动日志、管理巡检、归档线程与封存结果，不注入 Factory。此表全程从 CLI 入口计至返回和日志排空，包含命令解析与结果汇总，计时范围比下文的 Python 直接调用多。
+
+[原始记录](cli.jsonl)包含预热后的 28 轮，每轮 8000 点。两档并发各交替七对，累计 224000 点。各轮提交数、归档数、唯一 UUID 数和行数一致，无失败点，各对数据摘要一致。报告使用同轮吞吐比的中位数，不能直接用两列点速中位数相除。
+
+| Worker | TaskFactory 点/秒 | FiveManagerFactory 点/秒 | 扫描比与 95% 区间 | 全程比与 95% 区间 |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 3704 | 3857 | 1.032 [0.945, 1.204] | 1.008 [0.956, 1.120] |
+| 32 | 3748 | 4134 | 1.008 [0.928, 1.161] | 1.094 [1.005, 1.149] |
+
+两档扫描中位数未下降，区间下界低于 0.97，无法排除超过 3% 的退化。这组比较衡量两种架构的实际表现，不能单独归因于解析开关的耗时。保留实验性入口，C08 仍开放。
+
+[CLI 回归](../../../../tests/test_manager_team_cli.py)覆盖默认、显式启用、连续调用、参数传递、无自动回退、命令冲突、帮助及真实双路径扫描。专项和关联回归 77 项、42 子测试通过，另跑 CLI 版本、运行结果、任务卡 schema 和运行元数据等 52 项、52 子测试通过，重复用例不累加。独立从临时项目调用已安装的 `Jarvis task.yaml --manager-team`，未注入 PYTHONPATH，退出码 0，32 个唯一 UUID 均完成入库，启动日志匹配，运行前后任务卡字节一致。
 
 ## 读数方法
 
@@ -115,6 +149,8 @@ python3 -m scripts.benchmark_manager_scan --paired --warmup --five --vs-legacy -
 python3 -m scripts.benchmark_manager_scan --paired --warmup --five --admission --label admission > "$out/admission.jsonl"
 python3 -m scripts.benchmark_manager_scan --paired --warmup --five --slow --points 4096 --label bounded > "$out/bounded.jsonl"
 python3 -m scripts.benchmark_manager_scan --paired --warmup --five --vs-legacy --workers 4 --points 4000 --label profile > "$out/profile.jsonl"
+python3 -m pytest -q --tb=short tests/test_manager_team_cli.py
+python3 -m scripts.benchmark_manager_scan --cli --paired --warmup --rounds 7 --workers 8 32 --label cli > "$out/cli.jsonl"
 python3 -m scripts.benchmark_manager_report "$out"/*.jsonl
 ```
 

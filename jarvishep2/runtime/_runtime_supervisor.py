@@ -165,6 +165,7 @@ class _RuntimeSupervisor:
         core.factory.wait_for_worker_startup()
         if archive is not None:
             archive.start(core)
+            core._logger.info("Manager Team active (FiveManagerFactory, experimental)")
         if (core._resume_policy == "resume" or core.config.get("_check_modules_sample_layout")
                 or not uses_checkpoint_resume_protocol(core.config)):
             core._load_persisted_database_state(os.path.dirname(db_path))
