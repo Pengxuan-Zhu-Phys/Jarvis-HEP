@@ -96,3 +96,63 @@ def test_candidate_watchdog_reports_only(rig):
     f._watchdog.inspect_workers(report=m.report)
     m.acknowledge(report)
     assert [r.instance for r in m.reports()] == ["second"]
+
+
+def test_worker_registration_reuse_and_cooldown(rig, monkeypatch):
+    from jarvishep2.management.workers import WorkerManager
+
+    q, m = rig
+    factory = TaskFactory()
+    factory.redis = q
+    workers = WorkerManager(factory, m, 1, {})
+
+    def launch(worker):
+        worker.is_alive = Mock(return_value=True)
+        worker.startup_status = Mock(return_value=None)
+
+    monkeypatch.setattr(factory, "_launch_worker", launch)
+    old = workers.hire(0)
+    identity = old.management_identity
+    assert not workers.activate(old)
+    assert q.r.hget(BOARD, "worker/0").startswith("starting/")
+    old.startup_status.return_value = {"ready": True}
+    assert workers.activate(old)
+    with pytest.raises(ValueError):
+        workers.hire(0)
+    assert workers.revoke(identity)
+    assert not workers.activate(old)
+    assert not workers.retire(old)
+    old.is_alive.return_value = False
+    q.r.lpush(q._inflight_key("0"), "unfinished")
+    assert not workers.retire(old)
+    q.r.delete(q._inflight_key("0"))
+    assert workers.retire(old)
+    m.command(0, "running")
+    workers.replenish()
+    assert not factory.workers
+    workers._cooldowns.clear()
+    m.command(1, "pause", "user")
+    workers.replenish()
+    assert not factory.workers
+    m.command(2, "resume", "user")
+    workers.replenish()
+    (new,) = factory.workers
+    new.startup_status.return_value = {"ready": True}
+    assert workers.activate(new)
+    assert not workers.revoke(identity)
+    assert q.r.hget(BOARD, "worker/0") == new.management_instance != identity.instance
+
+
+def test_failed_launch_does_not_occupy_slot(rig, monkeypatch):
+    from jarvishep2.management.workers import WorkerManager
+
+    q, m = rig
+    factory = TaskFactory()
+    factory.redis = q
+    workers = WorkerManager(factory, m, 1, {})
+    monkeypatch.setattr(
+        factory, "_launch_worker", Mock(side_effect=OSError("launch failed"))
+    )
+    with pytest.raises(OSError):
+        workers.hire(0)
+    assert not factory.workers and not q.r.hexists(BOARD, "worker/0")

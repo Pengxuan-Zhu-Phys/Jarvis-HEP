@@ -394,30 +394,36 @@ class LongCalculatorHeartbeatTests(unittest.TestCase):
                 factory = TaskFactory.get_instance(redis_config)
                 factory.init_redis()
                 factory.start_workers(1, **worker_cfg)
-                factory.start_watchdog(
-                    stale_sec=1.0,
-                    poll_interval_sec=0.2,
-                    max_sample_retries=2,
-                )
-                assert factory.redis is not None
-                factory.redis.push_task(
-                    {
-                        "uuid": "long-calc-1",
-                        "u_coords": [0.1, 0.2, 0.3],
-                        "execution_plan": [
-                            {"name": "VerySlow", "type": "calculator", "layer": 0},
-                        ],
-                    }
-                )
+                try:
+                    factory.wait_for_worker_startup(timeout=20)
+                    factory.start_watchdog(
+                        stale_sec=1.0,
+                        poll_interval_sec=0.2,
+                        max_sample_retries=2,
+                    )
+                    assert factory.redis is not None
+                    factory.redis.push_task(
+                        {
+                            "uuid": "long-calc-1",
+                            "u_coords": [0.1, 0.2],
+                            "execution_plan": [
+                                {"name": "VerySlow", "type": "calculator", "layer": 0},
+                            ],
+                        }
+                    )
 
-                completed = _drain_archive_uuids(factory.redis, 1, timeout=30.0)
-                self.assertEqual(completed, ["long-calc-1"])
-                self.assertEqual(
-                    factory._respawn_count,
-                    0,
-                    "watchdog must not falsely recover a heartbeating Worker",
-                )
-                factory.shutdown()
+                    result = factory.redis.pull_result(timeout=30)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result["uuid"], "long-calc-1")
+                    self.assertEqual(result["status"], "Completed")
+                    self.assertEqual(result["observables"]["a"], 1)
+                    self.assertEqual(
+                        factory._respawn_count,
+                        0,
+                        "watchdog must not falsely recover a heartbeating Worker",
+                    )
+                finally:
+                    factory.shutdown()
         finally:
             server.shutdown()
             server.server_close()

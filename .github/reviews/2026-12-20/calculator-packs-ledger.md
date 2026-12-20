@@ -31,7 +31,7 @@
 | --- | --- | --- | --- | --- | --- |
 | M00 | GeneralManager，C00 | 记录当前 [Factory](../../../jarvishep2/runtime/factory.py#L654)、[外层监督](../../../jarvishep2/runtime/_runtime_supervisor.py#L1006)、Watchdog、Monitor 和背压的写入点与启停顺序。建立基线观测 | 能分别统计 Worker 数据请求和管理请求，记录 B01–B09 基线，未支持项注明原因 | 已完成基线观测 | [测量边界及未覆盖项](baseline/README.md#m00-观测边界) |
 | M01 | GeneralManager，M00 | 保留 TaskFactory 对外接口。建立状态版本、暂停原因、命令回执、管理循环与外层失效保护。Watchdog 只在候选路径发报告 | G01–G03、G07 的隔离测试，B07、B08 对比无逐点通信 | 隔离实现已测 | [7 对 B08](baseline/M01.jsonl)，B07 与 M03 联测 |
-| M02 | WorkerManager，M01 | 接管实例注册、启动就绪、撤销、停机、补员与冷却。[现有恢复入口](../../../jarvishep2/runtime/factory.py#L1074)拆分检测和执行 | G01、G04、G05，重复实例和晚到事件不影响新 Worker | 未开始 | — |
+| M02 | WorkerManager，M01 | 接管实例注册、启动就绪、撤销、停机、补员与冷却。[现有恢复入口](../../../jarvishep2/runtime/factory.py#L1074)拆分检测和执行 | G01、G04、G05，重复实例和晚到事件不影响新 Worker | 隔离实现已测 | 57 通过，跨组件验证待 M04 |
 | M03 | TaskManager，M02 | 将尝试身份、暂停和重试接入[领取与确认](../../../jarvishep2/queue/_redis_proc_board.py#L520)及[背压路径](../../../jarvishep2/queue/_redis_dispatch.py#L238)，统一两类 Sampler 的暂停、排空与反馈行为 | G02–G06、G08，提交前后故障不产生重复有效结果。测 B07–B09 | 未开始 | — |
 | M04 | GeneralManager 与三个领域负责人，M03、C07 | 联通恢复步骤、故障去重、局部隔离、全局排空、受控退出。归档与快照沿用现有实现。仅在测试环境按完整版本切换 | G01–G08、T01–T14、B01–B10。恢复中断和回退演练有记录 | 未开始 | — |
 | M05 | ArchiveManager，C08 通过后单独评审 | 接管[归档压力策略](../../../jarvishep2/runtime/archive_backpressure.py#L97)、Archiver 监督、持久化回执和分片封存。明确外层监督移交点 | G03、G06–G09、B09、B11。故障时无双重重启、未确认归档不报告成功 | 未开始 | — |
@@ -152,3 +152,4 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 | 2026-12-20 | C00 | 固化两类池的正常对照和 R1–R3 故障注入。运行代码未变 | 48 通过、6 个旧协议预期失败、2 个子测试通过。28 轮累计 145,600 点，无失败，组内输出摘要一致。见[基线](baseline/README.md) |
 | 2026-12-20 | M00 | C00 见 `a2ceeb8a`。98 组池数据与 56 组管理测量。B06 长稳、B09 实盘压力和完整候选待测 | 72 通过、6 旧协议预期失败、5 子测试通过。复跑脚本 512 点归档校验通过 |
 | 2026-12-20 | M01 | M00 见 `c4a8c66e`。实现版本化状态、独立许可、报告去重、只报告巡检和失效检测。生产未启用 | 30 通过。`benchmark_manager_control --paired` 每组 7 对，32 Worker 单轮中位数 1.881 → 1.912 ms，带 Monitor 2.811 → 2.880 ms。每轮新增一次脚本往返，未更改 Worker。外层联接待 M04 |
+| 2026-12-20 | M02 | M01 见 `7e8010dc`。实例注册、就绪、撤销、冷却、旧键保护和补员。未接管正式扫描，无逐点调用 | 管理、Worker 故障与 Watchdog 57 通过。历史心跳用例改用两维输入并等待就绪，1 秒阈值下验证 3 秒命令输出及零重启 |
