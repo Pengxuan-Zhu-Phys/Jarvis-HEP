@@ -90,6 +90,11 @@ class CompletionSampler(SamplingVirtual, ABC):
             self._interrupt_check and self._interrupt_check()
         ):
             raise KeyboardInterrupt
+        manager = getattr(self.redis, "_general_manager", None)
+        if manager is not None:
+            from jarvishep2.management.tasks import sampler_boundary
+            sampler_boundary(self, manager)
+            return
         now = time.monotonic()
         if self.redis is None or now < self._control_next_check:
             return
@@ -210,6 +215,8 @@ class CompletionSampler(SamplingVirtual, ABC):
         exhausted = False
         while not exhausted or self._unfinished:
             self._sampling_tick()
+            if getattr(self, "_management_draining", False):
+                exhausted = True
             room = self._max_inflight - len(self._unfinished)
             batch = []
             while not exhausted and len(batch) < min(self._batch_size, room):

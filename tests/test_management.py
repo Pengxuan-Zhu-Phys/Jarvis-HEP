@@ -156,3 +156,159 @@ def test_failed_launch_does_not_occupy_slot(rig, monkeypatch):
     with pytest.raises(OSError):
         workers.hire(0)
     assert not factory.workers and not q.r.hexists(BOARD, "worker/0")
+
+
+def activate(q, m, gate=False, codec="json"):
+    from jarvishep2.management.workers import Identity
+    from jarvishep2.management.tasks import ManagedQueue
+
+    identity = Identity(m.epoch, 0, "session")
+    q.r.hset(BOARD, "worker/0", identity.instance)
+    w = ManagedQueue({"codec": codec}, identity, client=q.r)
+    q._codec = codec
+    if gate:
+        q.init_archive_admission("gate", 1)
+        w._dispatch_epoch = "gate"
+    m.tick()
+    m.command(0, "running")
+    return w
+
+
+@pytest.mark.parametrize("gate", [False, True])
+def test_managed_pause_claim_and_late_result(rig, gate):
+    from jarvishep2.management.tasks import TaskManager
+
+    q, m = rig
+    w = activate(q, m, gate)
+    task = dict(uuid="alpha", u_coords=[0.25])
+    out = dict(uuid="alpha", status="Completed", observables={})
+    q.push_task(task)
+    m.command(1, "pause", "user")
+    assert w.pull_task_to_inflight("0") is None
+    assert w.occupy_inflight_task("0") is None
+    assert int(q.fetch_sample_stats().get("running", 0)) == 0
+    m.command(2, "resume", "user")
+    assert w.pull_task_to_inflight("0") == task
+    assert int(q.fetch_sample_stats()["running"]) == 1
+    q.r.hset(BOARD, "worker/0", "revoked/session")
+    assert not w.commit_inflight_result("0", task, out, None)
+    tm = TaskManager(q, {}, 1)
+    assert not tm.recover(w.identity, writers_stopped=False)
+    assert tm.recover(w.identity, writers_stopped=True)
+    assert tm.recover(w.identity, writers_stopped=True)
+    q.r.hset(BOARD, "worker/0", "session")
+    retry = w.pull_task_to_inflight("0")
+    assert retry == dict(task, _retry_count=1)
+    assert not w.commit_inflight_result("0", task, out, None)
+    m.command(3, "pause", "user")
+    assert w.commit_inflight_result("0", retry, out, None)
+    assert not w.commit_inflight_result("0", retry, out, None)
+    assert q.pull_result(timeout=1)["uuid"] == "alpha"
+    assert q.inflight_tasks("0") == []
+
+
+@pytest.mark.parametrize("gate", [False, True])
+def test_permit_loss_denies_new_work_and_exhaustion_is_terminal(rig, gate):
+    from jarvishep2.management.tasks import TaskManager
+
+    q, m = rig
+    w = activate(q, m, gate)
+    task = dict(uuid="beta", u_coords=[0.3])
+    q.push_task(task)
+    q.r.delete(PERMIT)
+    assert w.pull_task_to_inflight("0") is None
+    assert w.occupy_inflight_task("0") is None
+    q.r.set(PERMIT, m.epoch)
+    assert w.pull_task_to_inflight("0") == task
+    q.r.hset(BOARD, "worker/0", "revoked/session")
+    tm = TaskManager(q, {}, 0)
+    assert tm.recover(w.identity, writers_stopped=True)
+    assert q.pull_result(timeout=1)["status"] == "Failed"
+
+
+@pytest.mark.parametrize("kind", ["fixed", "completion"])
+def test_sampler_pause_is_resumable(rig, kind):
+    from jarvishep2.sampling.fixed_set_sampler import FixedSetSampler
+    from jarvishep2.sampling.completion_sampler import CompletionSampler
+    from concurrent.futures import ThreadPoolExecutor
+
+    cls = FixedSetSampler if kind == "fixed" else CompletionSampler
+    q, m = rig
+    q._general_manager = m
+    s = SimpleNamespace(redis=q, _interrupt_check=None)
+    m.command(0, "running")
+    m.command(1, "pause", "user")
+    with ThreadPoolExecutor(1) as pool:
+        f = pool.submit(cls.check_runtime_control, s)
+        try:
+            time.sleep(0.05)
+            assert not f.done()
+        finally:
+            m.command(2, "resume", "user")
+        f.result(timeout=1)
+    m.command(3, "draining")
+    cls.check_runtime_control(s)
+    assert s._management_draining
+
+
+def test_claim_commit_wire_round_trips(rig, monkeypatch):
+    q, m = rig
+    w = activate(q, m)
+
+    def submit(i):
+        task = dict(uuid=str(i), u_coords=[0.1])
+        q.push_task(task)
+        assert w.pull_task_to_inflight("0") == task
+        assert w.commit_inflight_result(
+            "0", task, dict(uuid=str(i), status="Completed", observables={}), None
+        )
+
+    submit(0)
+    calls = []
+    original = q.r.execute_command
+
+    def trace(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(q.r, "execute_command", trace)
+    submit(1)
+    assert calls == ["EVALSHA", "EVALSHA"]
+
+
+def test_msgpack_worker_and_revoked_permission(rig):
+    q, m = rig
+    from redis import Redis
+
+    with Redis(
+        unix_socket_path=q.r.connection_pool.connection_kwargs["path"]
+    ) as client:
+        binary = RedisQueue({"codec": "msgpack"}, client=client)
+        w = activate(binary, m, codec="msgpack")
+        task = dict(uuid="a", u_coords=[0.1])
+        binary.push_task(task)
+        assert w.pull_task_to_inflight("0") == task
+        assert w.commit_inflight_result(
+            "0", task, dict(uuid="a", status="Completed", observables={}), None
+        )
+
+
+def test_pause_during_blocking_move(rig, monkeypatch):
+    q, m = rig
+    w = activate(q, m)
+    task = dict(uuid="late", u_coords=[0.25])
+    move = w._blmove_to_inflight
+
+    def paused_move(key, timeout):
+        q.push_task(task)
+        raw = move(key, timeout)
+        m.command(1, "pause", "user")
+        return raw
+
+    monkeypatch.setattr(w, "_blmove_to_inflight", paused_move)
+    assert w.pull_task_to_inflight("0", timeout=1) is None
+    assert q.inflight_tasks("0") == [task]
+    assert int(q.fetch_sample_stats().get("running", 0)) == 0
+    m.command(2, "resume", "user")
+    assert w.pull_task_to_inflight("0") == task
+    assert int(q.fetch_sample_stats()["running"]) == 1

@@ -32,7 +32,7 @@
 | M00 | GeneralManager，C00 | 记录当前 [Factory](../../../jarvishep2/runtime/factory.py#L654)、[外层监督](../../../jarvishep2/runtime/_runtime_supervisor.py#L1006)、Watchdog、Monitor 和背压的写入点与启停顺序。建立基线观测 | 能分别统计 Worker 数据请求和管理请求，记录 B01–B09 基线，未支持项注明原因 | 已完成基线观测 | [测量边界及未覆盖项](baseline/README.md#m00-观测边界) |
 | M01 | GeneralManager，M00 | 保留 TaskFactory 对外接口。建立状态版本、暂停原因、命令回执、管理循环与外层失效保护。Watchdog 只在候选路径发报告 | G01–G03、G07 的隔离测试，B07、B08 对比无逐点通信 | 隔离实现已测 | [7 对 B08](baseline/M01.jsonl)，B07 与 M03 联测 |
 | M02 | WorkerManager，M01 | 接管实例注册、启动就绪、撤销、停机、补员与冷却。[现有恢复入口](../../../jarvishep2/runtime/factory.py#L1074)拆分检测和执行 | G01、G04、G05，重复实例和晚到事件不影响新 Worker | 隔离实现已测 | 57 通过，跨组件验证待 M04 |
-| M03 | TaskManager，M02 | 将尝试身份、暂停和重试接入[领取与确认](../../../jarvishep2/queue/_redis_proc_board.py#L520)及[背压路径](../../../jarvishep2/queue/_redis_dispatch.py#L238)，统一两类 Sampler 的暂停、排空与反馈行为 | G02–G06、G08，提交前后故障不产生重复有效结果。测 B07–B09 | 未开始 | — |
+| M03 | TaskManager，M02 | 将尝试身份、暂停和重试接入[领取与确认](../../../jarvishep2/queue/_redis_proc_board.py#L520)及[背压路径](../../../jarvishep2/queue/_redis_dispatch.py#L238)，统一两类 Sampler 的暂停、排空与反馈行为 | G02–G06、G08，提交前后故障不产生重复有效结果。测 B07–B09 | 已实现，性能未放行 | [初版](baseline/M03.jsonl) · [优化版](baseline/M03b.jsonl) |
 | M04 | GeneralManager 与三个领域负责人，M03、C07 | 联通恢复步骤、故障去重、局部隔离、全局排空、受控退出。归档与快照沿用现有实现。仅在测试环境按完整版本切换 | G01–G08、T01–T14、B01–B10。恢复中断和回退演练有记录 | 未开始 | — |
 | M05 | ArchiveManager，C08 通过后单独评审 | 接管[归档压力策略](../../../jarvishep2/runtime/archive_backpressure.py#L97)、Archiver 监督、持久化回执和分片封存。明确外层监督移交点 | G03、G06–G09、B09、B11。故障时无双重重启、未确认归档不报告成功 | 未开始 | — |
 | M06 | CheckpointManager，M05 后单独评审 | 落实[每小时方案](checkpoint.md#每小时如何保存)及[外部采样器](checkpoint.md#外部采样器如何接入)，按版本提交并恢复 | G09、G10、B12 和[快照验证计划](checkpoint.md#验证计划)。失败时保留旧版本 | 未开始 | — |
@@ -153,3 +153,4 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 | 2026-12-20 | M00 | C00 见 `a2ceeb8a`。98 组池数据与 56 组管理测量。B06 长稳、B09 实盘压力和完整候选待测 | 72 通过、6 旧协议预期失败、5 子测试通过。复跑脚本 512 点归档校验通过 |
 | 2026-12-20 | M01 | M00 见 `c4a8c66e`。实现版本化状态、独立许可、报告去重、只报告巡检和失效检测。生产未启用 | 30 通过。`benchmark_manager_control --paired` 每组 7 对，32 Worker 单轮中位数 1.881 → 1.912 ms，带 Monitor 2.811 → 2.880 ms。每轮新增一次脚本往返，未更改 Worker。外层联接待 M04 |
 | 2026-12-20 | M02 | M01 见 `7e8010dc`。实例注册、就绪、撤销、冷却、旧键保护和补员。未接管正式扫描，无逐点调用 | 管理、Worker 故障与 Watchdog 57 通过。历史心跳用例改用两维输入并等待就绪，1 秒阈值下验证 3 秒命令输出及零重启 |
+| 2026-12-20 | M03 | M02 见 `46e0e0aa`。验证身份、暂停、占用、重试和提交。常规 JSON 队列热命中合并 LMOVE 与占用登记，空队列保留阻塞操作并复核权限。未改变默认协议 | 145 通过，2 子测试通过。`benchmark_manager_tasks` 七对 1024 点微基准，普通路径吞吐比中位数 0.83 → 1.20，背压路径 0.85 → 0.94。背压低于门槛，不得启用，需继续优化并在实际扫描验证。B07/B09 全链路待 M04 |

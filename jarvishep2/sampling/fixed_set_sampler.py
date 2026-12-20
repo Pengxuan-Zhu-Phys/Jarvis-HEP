@@ -73,6 +73,11 @@ class FixedSetSampler(CheckpointedSampler):
         check = self._interrupt_check
         if bool(getattr(self, "_interrupt_requested", False)) or (check and check()):
             raise KeyboardInterrupt
+        manager = getattr(self.redis, "_general_manager", None)
+        if manager is not None:
+            from jarvishep2.management.tasks import sampler_boundary
+            sampler_boundary(self, manager)
+            return
         now = time.monotonic()
         if self.redis is None or now < self._control_next_check:
             return
@@ -230,7 +235,7 @@ class FixedSetSampler(CheckpointedSampler):
 
             while len(batch) < target:
                 self._sampling_tick()
-                sample = self.propose_next()
+                sample = None if getattr(self, "_management_draining", False) else self.propose_next()
                 if sample is None:
                     if batch:
                         pushed += self.flush_batch(batch)

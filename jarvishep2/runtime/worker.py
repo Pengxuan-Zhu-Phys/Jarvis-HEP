@@ -228,7 +228,12 @@ class Worker(Process):
     def _init_redis(self) -> None:
         """Connect to Redis in the child process (spawn-safe). Do not publish idle."""
         self._hb_lock()
-        self._redis = RedisQueue(self.redis_config)
+        identity = getattr(self, "management_identity", None)
+        if identity is None:
+            self._redis = RedisQueue(self.redis_config)
+        else:
+            from jarvishep2.management.tasks import ManagedQueue
+            self._redis = ManagedQueue(self.redis_config, identity)
         self._redis.connect()
         self._redis._dispatch_epoch = self.worker_config.get("_archive_admission_epoch")
 
@@ -844,6 +849,16 @@ class Worker(Process):
                 self._last_status = "busy"
             task = self._redis.pull_task_to_inflight(wid, timeout=pull_timeout)
             if task is None:
+                if getattr(self, "management_identity", None) is not None:
+                    reason = self._redis._dispatch_wait_reason
+                    if reason == "stopped":
+                        break
+                    self._heartbeat("idle")
+                    if self._redis._dispatch_epoch and self._is_running:
+                        self._redis._wait_for_admission()
+                    elif reason == "paused":
+                        time.sleep(0.1)
+                    continue
                 if self.worker_config.get("_archive_admission_epoch"):
                     if self._redis._dispatch_wait_reason == "stopped":
                         break
