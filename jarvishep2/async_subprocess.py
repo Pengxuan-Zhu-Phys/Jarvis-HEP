@@ -132,6 +132,7 @@ class SubprocessJob:
     task_id: str | None = None
     stream_logger: Any | None = None
     meta: Dict[str, Any] | None = None
+    invocation: Any | None = None
 
     def __post_init__(self):
         if self.task_id is None:
@@ -470,6 +471,8 @@ class AsyncSubprocessScheduler:
                 self._queue.task_done()
 
     async def _run_job(self, job: SubprocessJob) -> SubprocessResult:
+        if job.invocation is not None:
+            job.invocation.begin(job.task_id)
         mode = (job.log_policy or self.config.log_policy or "logger").strip().lower()
         if mode not in {"logger", "file", "quiet", "tee-limited"}:
             mode = "logger"
@@ -716,6 +719,8 @@ class AsyncSubprocessScheduler:
                         )
                     )
 
+        if job.invocation is not None:
+            job.invocation.ended(job.task_id, process.pid)
         return result
 
     async def _terminate_with_fallback(self, process: asyncio.subprocess.Process) -> None:
