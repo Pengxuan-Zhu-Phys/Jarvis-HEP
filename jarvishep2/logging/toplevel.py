@@ -63,6 +63,8 @@ _state: dict[str, Any] = {
     "console_enabled": False,
     "listener": None,
     "log_queue": None,
+    "attached": (),
+    "sinks": (),
     "log_path": None,
     "log_paths": None,
     "scan_logs_dir": None,
@@ -450,7 +452,13 @@ class JarvisContextFormatter(logging.Formatter):
             or "\n{bullet} {module} \n\t-> {timestamp} - [{level}] >>> \n"
         )
 
-        if self.colorize and sys.stderr.isatty():
+        terminal = sys.stderr
+        if (
+            self.colorize
+            and terminal is not None
+            and not getattr(terminal, "closed", False)
+            and terminal.isatty()
+        ):
             module_color = self._module_color(record, module)
             green, reset = "\033[32m", "\033[0m"
             level_colors = {
@@ -557,8 +565,23 @@ def _resolve_level(level: str | int) -> int:
     return getattr(logging, name, logging.INFO)
 
 
+class _ConsoleHandler(logging.StreamHandler):
+    """A host or test runner can replace and close its stderr between scans."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self.stream is None or getattr(self.stream, "closed", False):
+            current = sys.stderr
+            if current is None or getattr(current, "closed", False):
+                # File sinks still receive the record.
+                return
+            # handle() holds the handler lock. setStream() flushes the old,
+            # already closed stream, so it cannot be used for this recovery.
+            self.stream = current
+        super().emit(record)
+
+
 def _make_console_handler(*, level: int, style: Mapping[str, Any] | None = None) -> logging.Handler:
-    stream = logging.StreamHandler(sys.stderr)
+    stream = _ConsoleHandler(sys.stderr)
     stream.setLevel(level)
     stream.setFormatter(
         JarvisContextFormatter(
@@ -591,10 +614,22 @@ def _make_file_handler(
 
 
 def shutdown_jarvis_logging() -> None:
-    """Stop the queue listener and drain pending records."""
+    """Detach producers before the sentinel, then close only owned sinks."""
+    if not _state["configured"]:
+        return
+    logger = logging.getLogger(JARVIS_HEP_LOG_DOMAIN)
+    attached = _state["attached"]
+    for handler in attached:
+        logger.removeHandler(handler)
     listener = _state.get("listener")
     if listener is not None:
         listener.stop()
+        for handler in attached:
+            handler.close()
+    for handler in _state["sinks"]:
+        handler.close()
+    _state["attached"] = ()
+    _state["sinks"] = ()
     _state["listener"] = None
     _state["log_queue"] = None
     _state["configured"] = False
@@ -759,6 +794,8 @@ def setup_jarvis_logging(
         for handler in sink_handlers:
             logger.addHandler(handler)
 
+    _state["sinks"] = tuple(sink_handlers)
+    _state["attached"] = (queue_handler,) if use_queue and sink_handlers else _state["sinks"]
     _state["configured"] = True
     _state["console_enabled"] = use_console
     _state["log_path"] = resolved_path
@@ -769,8 +806,10 @@ def setup_jarvis_logging(
         else os.path.dirname(resolved_path)
     )
     _state["component"] = comp
-    atexit.register(shutdown_jarvis_logging)
     return resolved_path
+
+
+atexit.register(shutdown_jarvis_logging)
 
 
 def console_logging_enabled() -> bool:

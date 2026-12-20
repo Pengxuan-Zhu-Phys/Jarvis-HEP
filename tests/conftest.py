@@ -3,8 +3,20 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from collections.abc import Sequence
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _drain_scan_logging():
+    """The process-wide listener must not carry a test's capture into the next test."""
+    yield
+    module = sys.modules.get("jarvishep2.logging.toplevel")
+    if module is not None:
+        module.shutdown_jarvis_logging()
 
 
 def drop_default_slow_markexpr(
