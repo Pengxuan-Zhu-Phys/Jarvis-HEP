@@ -59,10 +59,10 @@ class CandidateFactory(TaskFactory):
 
     def wait_for_worker_startup(self, *, timeout=120.0):
         self._wait_for_worker_startup(list(self.workers), timeout)
-        if not all(self.staff.activate(w) for w in self.workers):
-            raise RuntimeError("incomplete startup")
         self.manager.tick()
         self.manager.command(0, "running")
+        if not all(self.staff.activate(w) for w in self.workers):
+            raise RuntimeError("incomplete startup")
         self.ready = True
         self.manager.start(
             self._step, interval=min(1.0, self._watchdog.poll_interval_sec)

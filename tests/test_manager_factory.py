@@ -190,3 +190,29 @@ def test_bootstrap_preserves_the_unit_of_pairing(tmp_path):
     path.write_text(path.read_text() + json.dumps(rows[0]))
     with pytest.raises(ValueError, match="duplicate"):
         list(summarize(path))
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_ready_worker_waits_for_its_own_activation(matched):
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvishep2.runtime.worker import Worker
+
+    worker = Worker(0, {}, {})
+    worker.management_identity = object()
+    worker.management_instance = "new"
+    worker._is_running = True
+    worker.enable_startup_report()
+    with ThreadPoolExecutor(1) as executor:
+        ready = executor.submit(worker._report_startup)
+        try:
+            _wait_until(lambda: worker.startup_status(), timeout=2)
+            assert not ready.done()
+            if matched:
+                worker.confirm_activation()
+            else:
+                worker._startup_reader.send("previous")
+            ready.result(timeout=2)
+            assert worker._is_running is matched
+        finally:
+            worker._is_running = False
+            worker.close_startup_report()

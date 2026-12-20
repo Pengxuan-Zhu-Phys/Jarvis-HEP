@@ -91,6 +91,7 @@ class WorkerManager:
             identity, "starting/" + identity.instance, identity.instance
         ):
             return False
+        worker.confirm_activation()
         self._active[identity.worker_id] = identity
         return True
 

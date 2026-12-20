@@ -164,7 +164,8 @@ class Worker(Process):
 
     def enable_startup_report(self) -> None:
         """Create a parent/child handshake before spawn (no Redis dependency)."""
-        self._startup_reader, self._startup_writer = _SPAWN_CTX.Pipe(duplex=False)
+        managed = getattr(self, "management_identity", None) is not None
+        self._startup_reader, self._startup_writer = _SPAWN_CTX.Pipe(duplex=managed)
 
     def start(self) -> None:
         super().start()
@@ -179,9 +180,20 @@ class Worker(Process):
                 self._startup_status = reader.recv()
             except EOFError:
                 self._startup_status = {"error": "Worker exited before reporting startup"}
-            reader.close()
-            self._startup_reader = None
+            if not self._startup_status.get("ready") or not getattr(self, "management_identity", None):
+                reader.close()
+                self._startup_reader = None
         return self._startup_status
+
+    def confirm_activation(self) -> None:
+        """Wake this specific process once, after its Redis registration commits."""
+        reader = self._startup_reader
+        if reader is not None:
+            try:
+                reader.send(self.management_instance)
+            finally:
+                reader.close()
+                self._startup_reader = None
 
     def close_startup_report(self) -> None:
         for connection in (self._startup_reader, self._startup_writer):
@@ -196,8 +208,17 @@ class Worker(Process):
                 writer.send({"ready": error is None, "error": (
                     f"{type(error).__name__}: {error}" if error is not None else None
                 )})
-            except (BrokenPipeError, OSError):
-                pass
+                if error is None and getattr(self, "management_identity", None) is not None:
+                    # A signal still breaks the wait if management stops before
+                    # activation. Redis checks remain authoritative on every claim.
+                    while self._is_running:
+                        if writer.poll(0.2):
+                            if writer.recv() != self.management_instance:
+                                self._is_running = False
+                            break
+            except (EOFError, OSError):
+                if getattr(self, "management_identity", None) is not None:
+                    self._is_running = False
             finally:
                 writer.close()
                 self._startup_writer = None
