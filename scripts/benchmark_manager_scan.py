@@ -1,0 +1,160 @@
+"""End-to-end Jarvis scan. Run with python -m scripts.benchmark_manager_scan > runs.jsonl."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CARD = ROOT / ".github/reviews/2026-12-20/baseline/egg.yaml"
+CASES = [("egg", 4000, 1), ("egg", 8000, 8), ("egg", 8000, 32), ("profile", 800, 4)]
+
+
+def one(case, n, workers):
+    import jarvishep2
+    from jarvishep2.runtime.core import Jarvis2Core
+    from jarvishep2.sampling.completion_sampler import CompletionSampler
+    from jarvishep2.database import SimpleHDF5Writer
+
+    if Path(jarvishep2.__file__).resolve().parents[1] != ROOT:
+        raise RuntimeError("Wrong checkout")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    cfg = yaml.safe_load(CARD.read_text())
+    cfg["Scan"]["name"] = "speed"
+    cfg["EnvReqs"]["V2"].update(
+        workers=workers,
+        store_samples=False,
+        batch_size=64,
+        redis=dict(host="127.0.0.1", port=port, db=0),
+        factory=dict(watchdog=dict(enabled=True)),
+    )
+    sampling = cfg["Sampling"]
+    sampling["Bounds"]["point_number"] = n
+    if case == "profile":
+        sampling["Nuisance"] = dict(
+            method="Profile1D",
+            max_attempt=8,
+            variables=[
+                dict(
+                    name="t",
+                    distribution={
+                        "type": "Flat",
+                        "parameters": {"min": 0.0, "max": 1.0},
+                    },
+                )
+            ],
+            log_likelihood=[{"name": "L", "expression": "(t-0.4)**2"}],
+            target_mode="min",
+            rerun_physics=True,
+        )
+    Path(".jarvis-project.json").write_text("{}")
+    Path("task.yaml").write_text(yaml.safe_dump(cfg))
+    core = Jarvis2Core()
+    core.load_task_yaml("task.yaml")
+    core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
+    metrics = {"case": case, "workers": workers, "limit": n}
+    original = CompletionSampler.run_distributed
+
+    def timed(self, *args, **kw):
+        metrics["codec"] = self.redis._codec
+        start = time.perf_counter()
+        result = original(self, *args, **kw)
+        metrics["scan"] = time.perf_counter() - start
+        return result
+
+    CompletionSampler.run_distributed = timed
+    start = time.perf_counter()
+    out = core.run(write_run_summary=False)
+    metrics.update(
+        wall=time.perf_counter() - start,
+        submitted=out.submitted,
+        archived=out.archived,
+        exit=out.exit_code,
+    )
+    rows = SimpleHDF5Writer(
+        str(Path("outputs/speed/DATABASE/samples.hdf5").resolve())
+    ).read_records()
+    metrics.update(
+        count=len(rows),
+        unique=len({row["uuid"] for row in rows}),
+        failed=sum(row["status"] != "Completed" for row in rows),
+    )
+    metrics["hash"] = hashlib.sha256(
+        json.dumps(
+            sorted((r["uuid"], r["x"], r["y"], r["z"], r["LogL"]) for r in rows)
+        ).encode()
+    ).hexdigest()
+    metrics["rate"] = len(rows) / metrics["scan"]
+    if (
+        out.exit_code
+        or metrics["failed"]
+        or not (n == len(rows) == metrics["unique"] == out.submitted == out.archived)
+    ):
+        raise RuntimeError(metrics)
+    Path("metrics.json").write_text(json.dumps(metrics))
+
+
+def run(case, n, w):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env = dict(
+            os.environ,
+            PYTHONPATH=str(ROOT),
+            JARVIS_SAMPLERS_HOME=str(root / "registry"),
+            JARVIS_SCAN_REF_REGISTRY=str(root / "refs.json"),
+            JARVIS_OPERAS_CURVE_CACHE_ROOT=str(root / "cache"),
+            OPENBLAS_NUM_THREADS="1",
+            OMP_NUM_THREADS="1",
+        )
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.benchmark_manager_scan",
+                "--child",
+                case,
+                str(n),
+                str(w),
+            ],
+            env=env,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if child.returncode:
+            raise RuntimeError(child.stdout[-1500:] + child.stderr[-2500:])
+        return json.loads((root / "metrics.json").read_text())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--label", default="base")
+    parser.add_argument("--child", nargs=3, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.child:
+        case, n, w = args.child
+        if not Path.cwd().is_relative_to(Path(tempfile.gettempdir()).resolve()) or any(
+            Path.cwd().iterdir()
+        ):
+            raise RuntimeError("child requires an empty temporary directory")
+        one(case, int(n), int(w))
+    else:
+        for rep in range(1, args.rounds + 1):
+            for item in CASES:
+                print(
+                    json.dumps(dict(rev=args.label, rep=rep, **run(*item))), flush=True
+                )
