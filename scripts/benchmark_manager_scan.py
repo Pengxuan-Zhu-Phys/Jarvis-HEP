@@ -20,7 +20,7 @@ CARD = ROOT / ".github/reviews/2026-12-20/baseline/egg.yaml"
 CASES = [("egg", 4000, 1), ("egg", 8000, 8), ("egg", 8000, 32), ("profile", 800, 4)]
 
 
-def one(case, n, workers):
+def one(case, n, workers, candidate=False):
     import jarvishep2
     from jarvishep2.runtime.core import Jarvis2Core
     from jarvishep2.sampling.completion_sampler import CompletionSampler
@@ -65,9 +65,18 @@ def one(case, n, workers):
     core.load_task_yaml("task.yaml")
     core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
     metrics = {"case": case, "workers": workers, "limit": n}
+    if candidate:
+        from jarvishep2.management.team import CandidateFactory
+
+        team = CandidateFactory()
+        core.factory = team
     original = CompletionSampler.run_distributed
 
     def timed(self, *args, **kw):
+        if candidate and (
+            not team.ready or self.redis._general_manager is not team.manager
+        ):
+            raise RuntimeError("team inactive")
         metrics["codec"] = self.redis._codec
         start = time.perf_counter()
         result = original(self, *args, **kw)
@@ -83,6 +92,10 @@ def one(case, n, workers):
         archived=out.archived,
         exit=out.exit_code,
     )
+    if candidate:
+        if not team.closed or not team.inspections or team.manager.error:
+            raise RuntimeError("team failed to drain")
+        metrics["inspections"] = team.inspections
     rows = SimpleHDF5Writer(
         str(Path("outputs/speed/DATABASE/samples.hdf5").resolve())
     ).read_records()
@@ -106,7 +119,7 @@ def one(case, n, workers):
     Path("metrics.json").write_text(json.dumps(metrics))
 
 
-def run(case, n, w):
+def run(case, n, w, candidate=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env = dict(
@@ -123,6 +136,7 @@ def run(case, n, w):
                 sys.executable,
                 "-m",
                 "scripts.benchmark_manager_scan",
+                *(["--candidate"] if candidate else []),
                 "--child",
                 case,
                 str(n),
@@ -143,6 +157,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--label", default="base")
+    parser.add_argument("--candidate", action="store_true")
+    parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--workers", type=int, nargs="+")
     parser.add_argument("--child", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
@@ -151,10 +168,29 @@ if __name__ == "__main__":
             Path.cwd().iterdir()
         ):
             raise RuntimeError("child requires an empty temporary directory")
-        one(case, int(n), int(w))
+        one(case, int(n), int(w), args.candidate)
     else:
         for rep in range(1, args.rounds + 1):
             for item in CASES:
-                print(
-                    json.dumps(dict(rev=args.label, rep=rep, **run(*item))), flush=True
-                )
+                if args.workers and item[2] not in args.workers:
+                    continue
+                variants = [False, True] if args.paired else [args.candidate]
+                if rep % 2 == 0:
+                    variants.reverse()
+                hashes = set()
+                for candidate in variants:
+                    result = run(*item, candidate=candidate)
+                    hashes.add(result["hash"])
+                    print(
+                        json.dumps(
+                            dict(
+                                rev=args.label,
+                                rep=rep,
+                                variant="team" if candidate else "legacy",
+                                **result,
+                            )
+                        ),
+                        flush=True,
+                    )
+                if len(hashes) != 1:
+                    raise RuntimeError("paired records differ")

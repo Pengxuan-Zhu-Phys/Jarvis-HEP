@@ -77,6 +77,9 @@ class WorkerManager:
         self.factory.workers.append(worker)
         return worker
 
+    def is_active(self, worker):
+        return self._active.get(worker.worker_id) == worker.management_identity
+
     def activate(self, worker):
         identity = worker.management_identity
         status = worker.startup_status() or {}

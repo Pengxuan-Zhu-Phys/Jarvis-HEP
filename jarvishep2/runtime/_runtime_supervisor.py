@@ -1422,6 +1422,15 @@ class _RuntimeSupervisor:
                     core.redis.clear_runtime_metadata_path()
                 except Exception as exc:
                     failed("runtime metadata clear", exc)
+            finish_management = getattr(type(core.factory), "finish_management", None)
+            if finish_management is not None:
+                try:
+                    finish_management(
+                        core.factory,
+                        clean=archiver_clean and producers_stopped and not errors,
+                    )
+                except Exception as exc:
+                    failed("managed shutdown", exc)
             try:
                 core._release_redis_control_lock()
             except Exception as exc:

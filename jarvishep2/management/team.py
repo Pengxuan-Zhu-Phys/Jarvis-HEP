@@ -1,0 +1,142 @@
+"""Single-run candidate for isolated validation. No production configuration switch."""
+
+from __future__ import annotations
+
+import time
+
+from jarvishep2.management.calculators import CalculatorManager
+from jarvishep2.management.general import GeneralManager
+from jarvishep2.management.lifetime import DirectoryGuard
+from jarvishep2.management.recovery import Recovery
+from jarvishep2.management.tasks import TaskManager
+from jarvishep2.management.workers import WorkerManager
+from jarvishep2.runtime.factory import TaskFactory
+
+
+class CandidateFactory(TaskFactory):
+    manager = None
+    ready = False
+    drained = False
+    closed = False
+    inspections = 0
+
+    def start_workers(self, n, **config):
+        if n <= 0 or self.workers or self.manager is not None:
+            raise RuntimeError("expected one nonempty managed run")
+        q = self.redis
+        self.manager = GeneralManager(q._ctrl(), config["control_lock_owner"])
+        self.calculators = CalculatorManager(q, self.manager, config)
+        self.guard = DirectoryGuard(self.calculators)
+        self.guard.acquire()
+        self.calculators.register()
+        self._management_pools = self.calculators.pools
+        self._workers_total = n
+        self._run_started_at = time.time()
+        self.staff = WorkerManager(self, self.manager, n, config)
+        self.tasks = TaskManager(q, config, self._watchdog.max_sample_retries)
+        self.recovery = Recovery(self.staff, self.tasks, self.calculators)
+        q._general_manager = self.manager
+        for wid in range(n):
+            if self.staff.hire(wid) is None:
+                raise RuntimeError(f"Worker {wid} could not register")
+        self._peak_workers_alive = len(self.workers)
+        return list(self.workers)
+
+    def start_watchdog(self, *, enabled=True, **policy):
+        # Copy the existing policy without starting the legacy recovery loop.
+        super().start_watchdog(enabled=False, **policy)
+        self.observe = enabled
+        wd = self._watchdog
+        wd.stale_sec = max(1.0, float(policy.get("stale_sec", wd.stale_sec)))
+        wd.poll_interval_sec = max(
+            0.1, float(policy.get("poll_interval_sec", wd.poll_interval_sec))
+        )
+        wd.inflight_idle_grace_sec = max(
+            0.0,
+            float(policy.get("inflight_idle_grace_sec", wd.inflight_idle_grace_sec)),
+        )
+        self.tasks.retries = max(0, int(policy.get("max_sample_retries", 3)))
+
+    def wait_for_worker_startup(self, *, timeout=120.0):
+        self._wait_for_worker_startup(list(self.workers), timeout)
+        if not all(self.staff.activate(w) for w in self.workers):
+            raise RuntimeError("incomplete startup")
+        self.manager.tick()
+        self.manager.command(0, "running")
+        self.ready = True
+        self.manager.start(
+            self._step, interval=min(1.0, self._watchdog.poll_interval_sec)
+        )
+
+    def raise_if_startup_failed(self):
+        super().raise_if_startup_failed()
+        if self.ready:
+            self.manager.check_progress()
+
+    def _step(self):
+        m = self.manager
+        if self.observe:
+            self._watchdog.inspect_workers(report=m.report)
+        by_id = {w.management_instance: w for w in self.workers}
+        for worker in list(by_id.values()):
+            if not worker.is_alive():
+                m.report(worker, reason="process_exit")
+            elif not self.staff.is_active(worker):
+                with self._startup_lock:
+                    self.staff.activate(worker)
+        for report in m.reports():
+            worker = by_id.get(report.instance)
+            if worker is not None and report.reason == "process_exit":
+                if not self.recovery.complete(worker):
+                    # A suspended attempt can block the sampler indefinitely.
+                    # There is no dependency-aware sampler scheduler yet.
+                    m.command(m.state.version, "pause", "unverified-writer")
+                    raise RuntimeError(
+                        f"Worker {worker.worker_id} requires writer verification"
+                    )
+            elif worker is not None:
+                self._logger.warning(
+                    "Worker %s observation: %s", report.worker_id, report.reason
+                )
+            m.acknowledge(report)
+        self.staff.replenish()
+        self.inspections += 1
+
+    def quiesce_workers(self, *, wait=True):
+        if self.drained:
+            return True
+        self._scan_mode = "stopping"
+        m = self.manager
+        if m is None:
+            return super().quiesce_workers(wait=wait)
+        self.ready = False
+        try:
+            m.stop()
+            if m.state.phase not in {"stopping", "stopped"}:
+                m.command(m.state.version, "stopping")
+        finally:
+            self.request_worker_shutdown()
+        if self._archive_admission is not None:
+            self._archive_admission.join()
+        deadline = time.monotonic() + (15 if wait else 0)
+        for worker in list(self.workers):
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+            if worker.is_alive() or self.redis.inflight_tasks(str(worker.worker_id)):
+                continue
+            self.recovery.complete(worker)
+        if self.workers or self.redis.get_queue_lengths()["task_queue_length"]:
+            raise RuntimeError("managed run has unresolved workers or tasks")
+        self.drained = True
+        return True
+
+    def finish_management(self, *, clean):
+        if self.closed or self.manager is None:
+            return
+        self.quiesce_workers()
+        if not clean or self.redis.get_queue_lengths()["archive_queue_length"]:
+            raise RuntimeError("managed run requires archive reconciliation")
+        m = self.manager
+        m.command(m.state.version, "stopped")
+        self.guard.finish()
+        del self.redis._general_manager
+        self.closed = True
