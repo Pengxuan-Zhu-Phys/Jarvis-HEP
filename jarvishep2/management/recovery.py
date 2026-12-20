@@ -39,7 +39,10 @@ if action=='isolate' then
   slot.state='quarantined'
   slot.reason='worker exit'
   req.state=slot.state
-  redis.call('HSET',key,'slot/'..pack,cjson.encode(slot),field,cjson.encode(req))
+  local dirty=redis.call('HGET',key,'dirty')
+  redis.call('HSET',key,'slot/'..pack,cjson.encode(slot),field,cjson.encode(req),'dirty',1)
+  if slot.mode~='' then redis.call('HINCRBY',key..':busy',slot.mode,-1) end
+  if dirty=='0' then redis.call('HSET',key,'dirty',0) end
   return 1
 end
 if action~='restore' or slot.state~='quarantined' then return 0 end

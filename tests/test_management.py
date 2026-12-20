@@ -469,7 +469,10 @@ def test_rebuild_does_not_steal_live_pack(rig, tmp_path, shared):
 
 def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
     cm, (a, b, c) = callers(rig, tmp_path, True, 3)
-    a.finish(a.acquire(1, mode="a"), reason="unconfirmed command")
+    token = a.acquire(1, mode="a")
+    assert a.finish(token, reason="unconfirmed command") == "quarantined"
+    assert a.finish(token, reason="repeat") == "quarantined"
+    assert int(cm.client.hget(cm.pools["X"].key + ":busy", "a")) == 0
     b.acquire(1, mode="b")
     assert cm.summary("X") == dict(free=1, held=1, quarantined=1)
 
@@ -576,6 +579,8 @@ def test_recovery_after_crash_is_guarded_and_repeatable(rig, tmp_path, shared):
     assert not r.complete(worker)
     assert not r.complete(worker, verified={replace(claim, seq=2)})
     assert cm.summary("X")["quarantined"] == 1
+    if shared:
+        assert int(cm.client.hget(cm.pools["X"].key + ":busy", "a")) == 0
     assert q.inflight_tasks("0") == [task]
     # Discard the coordinator's memory, retain the authoritative Redis state.
     r = Recovery(workers, tasks, cm)

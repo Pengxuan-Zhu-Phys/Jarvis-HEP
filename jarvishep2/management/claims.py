@@ -64,7 +64,9 @@ if req.state=='held' then
     req.state='quarantined'
     slot.state='quarantined'
     slot.reason=ready
-    redis.call('HSET',key,field,cjson.encode(req),'slot/'..pack,cjson.encode(slot))
+    commit(pack,slot)
+    if mode~='' then redis.call('HINCRBY',key..':busy',mode,-1) end
+    if dirty=='0' then redis.call('HSET',key,'dirty',0) end
     return {'quarantined'}
   end
   if op~='release' then return {'stale'} end
