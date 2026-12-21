@@ -6,7 +6,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from jarvishep2.io.database import discover_samples_hdf5_shards, _open_hdf5_readonly
+from jarvishep2.management.archive_index import reconcile, rows
 from jarvishep2.io.sample_bucket import archive_manifest_path, format_bucket_name
 from jarvishep2.management.delivery import keys
 from jarvishep2.management.general import BOARD
@@ -15,21 +15,12 @@ from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE, BUCKET_READY_QUEUE, _red
 
 def persisted(database):
     """Read closed shards in chunks and reject duplicate or malformed UUIDs."""
-    path = Path(database)
-    shards = discover_samples_hdf5_shards(str(path.parent))
-    if path.exists() and str(path) not in shards:
-        shards.append(str(path))
+    # Small diagnostic callers only. Production reconciliation streams rows.
     seen = set()
-    for shard in shards:
-        with _open_hdf5_readonly(shard) as handle:
-            rows = handle.get("records", ())
-            for offset in range(0, len(rows), 4096):
-                for raw in rows[offset : offset + 4096]:
-                    record = json.loads(raw)
-                    uid = str(record.get("uuid") or "").strip()
-                    if not uid or uid in seen:
-                        raise RuntimeError(f"invalid or duplicate DATABASE UUID {uid}")
-                    seen.add(uid)
+    for uid in rows(database):
+        if uid in seen:
+            raise RuntimeError(f"duplicate DATABASE UUID {uid}")
+        seen.add(uid)
     return seen
 
 
@@ -104,14 +95,9 @@ def verify(archive):
         or q.r.llen(ARCHIVE_QUEUE)
     ):
         raise RuntimeError("unconfirmed archive delivery")
-    durable = persisted(archive.database)
-    ids = {_redis_text(uid) for uid in q.r.smembers(committed)}
     stats = q.fetch_sample_stats()
     total = int(stats.get("completed", 0)) + int(stats.get("failed", 0))
-    if durable != ids | archive.prior or ids & archive.prior or len(durable) != total:
-        raise RuntimeError(
-            f"DATABASE reconciliation failed: durable={len(durable)} receipts={len(ids)} expected={total}"
-        )
+    count = reconcile(archive, committed, total)
     counts = Counter(
         {
             int(_redis_text(k)[7:]): int(v)
@@ -120,4 +106,4 @@ def verify(archive):
         }
     )
     verify_buckets(q, archive.first_bucket, counts)
-    return len(ids)
+    return count

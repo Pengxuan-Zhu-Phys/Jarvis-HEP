@@ -32,7 +32,7 @@ class ArchiveManager:
     def configure(self, config, path):
         from pathlib import Path
         from jarvishep2.management.delivery import bind
-        from jarvishep2.management.seal import persisted
+        from jarvishep2.management.archive_index import create
 
         manager = self.factory.manager
         q = self.factory.redis
@@ -40,7 +40,7 @@ class ArchiveManager:
             raise RuntimeError("archive stopping")
         if not self.token:
             self.database = str(Path(path).resolve())
-            self.prior = persisted(self.database)
+            self.index = create(self.database)
             meta = q.sample_pack_pressure()
             self.first_bucket = (
                 int(meta.get("current", 1))
@@ -163,19 +163,24 @@ class ArchiveManager:
 
     def can_restart(self):
         from jarvishep2.management.delivery import keys
-        from jarvishep2.management.seal import persisted
+        from jarvishep2.management.archive_index import reconcile
         from jarvishep2.queue.redis_queue import _redis_text
 
-        if not self.token:
+        if not self.token or self.first_bucket:
             return False
         q = self.factory.redis
         pending, committed = keys(self.epoch)
-        durable = persisted(self.database)
-        confirmed = {_redis_text(v) for v in q.r.smembers(committed)}
-        # Never replay an ambiguous prefix or race an unfinished pack.
-        if q.r.llen(pending) or durable != self.prior | confirmed or self.first_bucket:
+
+        def ready():
+            epoch, writer, publishing = q.r.hmget(BOARD, "epoch", "writer", "publishing")
+            return (not publishing and not q.r.llen(pending)
+                    and _redis_text(epoch) == self.epoch and _redis_text(writer) == self.token
+                    and q.get_control_lock_owner() == self.factory.manager.owner)
+
+        if not ready():
             return False
-        return not q.r.hexists(BOARD, "publishing")
+        reconcile(self, committed)
+        return ready()
 
     def stop(self):
         self.stopping.set()

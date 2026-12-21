@@ -247,3 +247,6 @@ class FiveManagerFactory(CandidateFactory):
         if not self.archive_manager.stopped:
             raise RuntimeError("archive supervision still active")
         super().finish_management(clean=clean and not self.archive_manager.error)
+        if self.closed and self.archive_manager.sealed and hasattr(self.archive_manager, "index"):
+            from pathlib import Path
+            Path(self.archive_manager.index).unlink(missing_ok=True)

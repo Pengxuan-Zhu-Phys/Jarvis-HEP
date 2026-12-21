@@ -47,3 +47,29 @@ def test_only_barrier_survives_drain(rig, tmp_path, managed):
     assert not q.missing_archived_uuids("scan", ["end"])
     if managed:
         assert verify(a) == 50 and not metrics["pending_count"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("changed", ["other", "a"])
+def test_reconciliation_checks_identity_not_counts(rig, tmp_path, monkeypatch, changed):
+    import h5py
+    import json
+    from test_archive_delivery import setup_writer
+    from jarvishep2.management.seal import verify
+
+    q, a, w = setup_writer(rig, tmp_path)
+    w.stop(producers_stopped=True)
+    monkeypatch.setattr(q.r, "smembers", lambda *_: pytest.fail("full set read"))
+    assert verify(a) == 2
+    with h5py.File(a.database, "r+") as h:
+        h["records"][1] = json.dumps({"uuid": changed})
+    with pytest.raises(RuntimeError, match="reconciliation"):
+        verify(a)
+
+
+def test_index_rejects_duplicate_historical_ids(tmp_path, monkeypatch):
+    from jarvishep2.management import archive_index
+    monkeypatch.setattr(archive_index, "rows", lambda _: iter(["a", "b", "a"]))
+    with pytest.raises(RuntimeError, match="duplicate"):
+        archive_index.create(str(tmp_path / "samples.hdf5"))
+    assert not list(tmp_path.iterdir())
