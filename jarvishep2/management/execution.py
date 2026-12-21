@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from threading import Lock
+import time
 
 from redis.exceptions import ConnectionError, TimeoutError as RedisTimeout
 
@@ -19,15 +20,23 @@ class ManagedCalculator:
         self._lock = Lock()
         self._seq = 0
 
-    def run(self, module, step, sample, mode, timeout):
+    def run(self, module, step, sample, mode):
         with self._lock:
             worker = self.worker
             if getattr(worker, "_management_unresolved", False):
                 raise RuntimeError("unresolved Calculator attempt")
             self._seq += 1
+
+            def waiting():
+                with worker._hb_lock():
+                    worker._calculator_waits.setdefault(step, time.monotonic())
+
             params = dict(
                 mode=mode,
-                timeout=timeout,
+                timeout=None,
+                uuid=sample.uuid,
+                stopped=lambda: not worker._is_running,
+                on_wait=waiting,
                 affinity_wait_sec=float(
                     worker.worker_config.get("shared_mode_affinity_wait_sec", 3.0)
                 ),
@@ -38,10 +47,14 @@ class ManagedCalculator:
                     claim = self.claims.acquire(self._seq, **params)
                 except (ConnectionError, RedisTimeout):
                     # Same sequence: retrieve the previous claim, never launch twice.
-                    claim = self.claims.acquire(self._seq, **{**params, "timeout": 0})
+                    claim = self.claims.acquire(self._seq, **params)
             except Exception:
                 worker._management_unresolved = True
                 raise
+            finally:
+                if step in worker._calculator_waits:
+                    with worker._hb_lock():
+                        worker._calculator_waits.pop(step, None)
             reusable = False
             try:
                 module.attach_scheduler(jobs)

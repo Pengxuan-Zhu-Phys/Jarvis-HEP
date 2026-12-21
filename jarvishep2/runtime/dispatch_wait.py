@@ -1,9 +1,34 @@
-"""Feedback wait budgets exclude only measured archive admission delay."""
+"""Exclude measured admission and Calculator contention from feedback timeouts."""
 
 from __future__ import annotations
 
 import time
+import json
 from collections.abc import Collection
+
+
+def _calculator_credits(redis, pending, elapsed):
+    # Never access Redis on the normal feedback path. Clip recorded intervals
+    # to this wait window so a previous generation cannot extend its deadline.
+    from jarvishep2.management.general import BOARD
+    from jarvishep2.queue.redis_queue import RedisQueue
+
+    if not isinstance(redis, RedisQueue):
+        return {}
+    ids = tuple(pending)
+    pipe = redis._ctrl().pipeline(transaction=True)
+    pipe.time()
+    pipe.hmget(BOARD, ["calc_wait/" + uid for uid in ids])
+    (seconds, micros), records = pipe.execute()
+    now = seconds + micros / 1e6
+    credits = {}
+    for uid, raw in zip(ids, records):
+        if raw:
+            credits[uid] = sum(
+                max(0, (span[1] if len(span) > 1 else now) - max(span[0], now - elapsed))
+                for span in json.loads(raw)["spans"]
+            )
+    return credits
 
 
 class DispatchWait:
@@ -30,6 +55,8 @@ class DispatchWait:
         credits = self._credits(pending)
         # A running task's credit is frozen at claim. A queued peer therefore
         # cannot extend the running task's feedback budget.
-        extra = min(max(0.0, credits.get(uuid, 0.0) - self._baseline.get(uuid, 0.0))
+        waits = _calculator_credits(self.redis, pending, self.timeout - remaining)
+        extra = min(waits.get(uuid, 0.0) +
+                    max(0.0, credits.get(uuid, 0.0) - self._baseline.get(uuid, 0.0))
                     for uuid in pending)
         return remaining + extra

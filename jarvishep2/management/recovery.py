@@ -5,12 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from jarvishep2.management.general import BOARD
+from jarvishep2.management.claims import _WAIT
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue.redis_queue import CONTROL_LOCK
 
 # Quarantine and release compare both sides of the original allocation.
 # Keep enough evidence for a restart even if all Worker heartbeats disappeared.
-_RECOVER = """
+_RECOVER = _WAIT + """
 local board,key=KEYS[2],KEYS[3]
 local owner,epoch,wid,instance,pack,seq,action=unpack(ARGV)
 if redis.call('GET',KEYS[1])~=owner or redis.call('HGET',board,'epoch')~=epoch
@@ -19,10 +20,12 @@ local field='request/'..instance
 local request=redis.call('HGET',key,field)
 if action=='forget' then
   if not request then return 1 end
-  local status=cjson.decode(request).state
+  local req=cjson.decode(request)
+  local status=req.state
   if status~='waiting' and status~='done' then return 0 end
   local n=tonumber(redis.call('HGET',key,'nreq'))
   if not n or n<1 then return 0 end
+  if req.wait_uid then wait_change(req.wait_uid,-1) end
   redis.call('HDEL',key,field)
   redis.call('HINCRBY',key,'nreq',-1)
   return 1

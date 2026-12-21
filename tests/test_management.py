@@ -980,3 +980,42 @@ def test_bucket_survives_worker_exit(rig, tmp_path, crash):
     q.note_sample_archived(bid)
     fields = ("assigned", "active", "completed", "archived")
     assert q.r.hmget(BUCKET_STATE.format(id=bid), fields) == ["1", "0", "1", "1"]
+
+
+def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvishep2.management.execution import ManagedCalculator
+    from jarvishep2.runtime.dispatch_wait import DispatchWait
+    from jarvishep2.runtime.worker import Worker
+    from jarvishep2.sample import Sample
+
+    q, _ = rig
+    cm, (a, b, _) = callers(rig, tmp_path)
+    lock = b.acquire(1)
+    worker = Worker(0, {}, {"calc_acquire_timeout": 0})
+    worker._redis = q
+    worker.management_identity = a.identity
+    worker._managed_calculators = {"X": ManagedCalculator(worker, a.pool)}
+    module = Mock(config={})
+    module.execute.return_value = {}
+    worker._calculators = {"X": module}
+    with ThreadPoolExecutor(1) as pool:
+        run = pool.submit(worker._run_calculator_step, "X", Sample(uuid="pending"))
+        try:
+            until = time.monotonic() + 2
+            while not worker._calculator_waits and time.monotonic() < until:
+                time.sleep(.005)
+            assert "X" in worker._calculator_waits
+            wait = DispatchWait(q, .05, ["pending"])
+            time.sleep(.08)
+            assert wait.remaining(["pending"]) > 0
+            assert wait.remaining(["pending", "other"]) < 0
+            assert not run.done()
+        finally:
+            assert b.finish(lock) == "released"
+        run.result(timeout=2)
+    assert worker._is_running and not worker._calculator_waits
+    assert not getattr(worker, "_management_unresolved", False)
+    assert cm.summary("X")["free"] == 1
+    time.sleep(.08)
+    assert wait.remaining(["pending"]) < 0

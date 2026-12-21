@@ -148,6 +148,7 @@ class Worker(Process):
         # Created child-side in _init_redis: locks/events are not spawn-picklable.
         self._heartbeat_lock: threading.Lock | None = None
         self._heartbeat_publish_lock: threading.Lock | None = None
+        self._calculator_waits = {}
         self._last_status = "starting"
         self._heartbeat_stop: threading.Event | None = None
         self._heartbeat_thread: threading.Thread | None = None
@@ -482,6 +483,7 @@ class Worker(Process):
                 self._last_status = status
             publish_status = self._last_status
             current_sample = self._current_sample_uuid
+            waiting = sorted(self._calculator_waits)
         active_pids: list[int] = []
         if self._scheduler is not None:
             active_pids = list(self._scheduler.active_subprocess_pids())
@@ -507,6 +509,11 @@ class Worker(Process):
                 if publish_status == "idle" and self._redis._dispatch_wait_reason == "paused"
                 else ""
             )
+        hb_fields["waiting_calculators"] = ",".join(waiting)
+        if waiting:
+            hb_fields["wait_reason"] = "waiting_calculator"
+        else:
+            hb_fields.setdefault("wait_reason", "")
         if self._children_board_open:
             hb_fields["file_operation_pgid"] = self._file_operation_pgid()
             hb_fields["calc_pgids"] = self._calc_session_leader_pgids()

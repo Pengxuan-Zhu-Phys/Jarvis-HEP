@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Wait for busy Calculator slots until release or shutdown. Report contention
+  on Worker heartbeats and credit overlapping waits once per pending task.
 - Bind a SAMPLE bucket once per pending UUID across Worker retries. Complete
   its counters with the guarded result and ACK, including retry exhaustion.
 - Give ArchiveManager sole authority to replace a writer after checking

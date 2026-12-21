@@ -11,9 +11,26 @@ from jarvishep2.management.calculators import Pool
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue.redis_queue import CONTROL_LOCK, _redis_text
 
+# Track only contention. Parallel Workflow branches share the union of their
+# wait intervals. Redis supplies the clock for both endpoints and timeout reads.
+_WAIT = """
+local function wait_change(uid, delta)
+    if not uid or uid=='' then return end
+    local field='calc_wait/'..uid
+    local raw=redis.call('HGET',KEYS[2],field)
+    local waits=raw and cjson.decode(raw) or {n=0, spans={}}
+    local stamp=redis.call('TIME')
+    local now=tonumber(stamp[1])+tonumber(stamp[2])/1000000
+    if waits.n==0 and delta==1 then table.insert(waits.spans,{now}) end
+    waits.n=waits.n+delta
+    if waits.n==0 then table.insert(waits.spans[#waits.spans],now) end
+    redis.call('HSET',KEYS[2],field,cjson.encode(waits))
+end
+"""
+
 # A single HSET commits the request watermark, slot, and index dirty flag.
 # A lost response is retried with exactly the same generation and sequence.
-_CHANGE = """
+_CHANGE = _WAIT + """
 local key=KEYS[4]
 local epoch,wid,instance,op,seq,mode,pack,ready=unpack(ARGV)
 seq=tonumber(seq)
@@ -80,7 +97,10 @@ if req.state=='held' then
   if dirty=='0' then redis.call('HSET',key,'dirty',0) end
   return {'released',mode=='' and redis.call('EXISTS',key..':contended') or 0}
 end
-if op=='cancel' then req.state='done' record() return {'done'} end
+local function leave_wait()
+  if req.wait_uid then wait_change(req.wait_uid,-1) req.wait_uid=nil end
+end
+if op=='cancel' then leave_wait() req.state='done' record() return {'done'} end
 if op~='claim' then return {'stale'} end
 if dirty~='0' then return {'repair'} end
 if redis.call('GET',KEYS[3])~=epoch or
@@ -93,7 +113,7 @@ if not id and mode~='' then
   id=redis.call('LINDEX',free(prior),0)
   if not id and (ARGV[10]=='1' or tonumber(redis.call('HGET',key..':busy',mode) or '0')<=0) then
     local best=0
-    for i=11,#ARGV do
+    for i=12,#ARGV do
       local size=redis.call('LLEN',free(ARGV[i]))
       if size>best then prior=ARGV[i] best=size end
     end
@@ -102,12 +122,17 @@ if not id and mode~='' then
 end
 local list=free(prior)
 if not id then
-  if not saved or cjson.decode(saved).seq~=seq then record() end
+  if not saved or cjson.decode(saved).seq~=seq then
+    req.wait_uid=ARGV[11]
+    wait_change(req.wait_uid,1)
+    record()
+  end
   if mode=='' then redis.call('SET',key..':contended','1','PX',250) end
   return {'waiting'}
 end
 local slot=read(id)
 if not slot or slot.state~='free' or slot.mode~=prior then return {'repair'} end
+leave_wait()
 req.pack=id
 req.state='held'
 commit(id,{state='held',instance=instance,wid=wid,seq=seq,mode=mode,previous=slot.mode})
@@ -139,7 +164,7 @@ class Claims:
         self._queue_until = 0.0
         self.keys = (CONTROL_LOCK, BOARD, PERMIT, pool.key)
 
-    def change(self, op, seq, mode="", pack="", ready="", *, borrow=True):
+    def change(self, op, seq, mode="", pack="", ready="", *, borrow=True, uuid=""):
         ident = self.identity
         if seq < 1 or seq >= 2**53 or mode not in (self.pool.modes or ("",)):
             raise ValueError("invalid sequence or mode")
@@ -156,6 +181,7 @@ class Claims:
                 ready,
                 len(self.pool.paths),
                 int(borrow),
+                uuid,
                 *self.pool.modes,
             ),
         )
@@ -180,19 +206,25 @@ class Claims:
             reason or ready,
         )
 
-    def acquire(self, seq, *, mode="", timeout=30, affinity_wait_sec=3.0):
-        deadline = time.monotonic() + timeout
+    def acquire(self, seq, *, mode="", timeout=30, affinity_wait_sec=3.0,
+                uuid="", on_wait=None, stopped=None):
+        deadline = float("inf") if timeout is None else time.monotonic() + timeout
         warm_until = min(deadline, time.monotonic() + affinity_wait_sec)
         # Give workers already blocked in Redis their turn on a hot pool.
         # No PackID lives on the notification list. A lost hint only costs a recheck.
-        if not mode and self._queue_until > time.monotonic() and timeout > 0:
-            self.client.blpop(self.pool.key + ":wake", timeout=min(0.1, timeout))
+        if not mode and self._queue_until > time.monotonic() and (timeout is None or timeout > 0):
+            self.client.blpop(self.pool.key + ":wake", timeout=min(0.1, timeout or 0.1))
         while True:
-            got = self.change("claim", seq, mode, borrow=time.monotonic() >= warm_until)
+            if stopped and stopped():
+                raise InterruptedError("Worker stopping during Calculator acquisition")
+            got = self.change("claim", seq, mode, borrow=time.monotonic() >= warm_until, uuid=uuid)
             if isinstance(got, Claim):
                 return got
             if got != "waiting":
                 raise RuntimeError(f"Calculator {self.pool.name} claim: {got}")
+            if on_wait:
+                on_wait()
+                on_wait = None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 cancelled = self.change("cancel", seq, mode)

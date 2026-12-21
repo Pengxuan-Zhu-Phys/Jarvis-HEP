@@ -155,7 +155,6 @@ class SampleExecutor:
         if not selection_checked and not module.should_run(sample.info):
             return
     
-        timeout = int(worker.worker_config.get("calc_acquire_timeout", 30))
         info = mode_info(module.config)
         shared_parent = info[0] if info is not None else None
         target_mode = info[1] if info is not None else None
@@ -163,7 +162,7 @@ class SampleExecutor:
         name = shared_parent or step_name
         if managed is None or name not in managed:
             raise RuntimeError(f"Calculator {name} has no managed pool")
-        managed[name].run(module, step_name, sample, target_mode or "", timeout)
+        managed[name].run(module, step_name, sample, target_mode or "")
 
     def _merge_calculator_observables(
         self,

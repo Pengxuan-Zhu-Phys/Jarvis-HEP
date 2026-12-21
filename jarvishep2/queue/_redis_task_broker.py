@@ -68,6 +68,8 @@ if bucket then
     enqueue(bucket, state)
 end
 redis.call('LREM', KEYS[1], 1, ARGV[1])
+-- Managed publication appends CONTROL_LOCK and BOARD after the queue keys.
+if #KEYS==11 then redis.call('HDEL',KEYS[11],'calc_wait/'..ARGV[2]) end
 return 1
 """
 
