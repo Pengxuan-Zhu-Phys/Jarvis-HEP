@@ -3,6 +3,19 @@
 User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
+## Unreleased
+- Try the experimental Manager Team with `Jarvis run TASK.yaml --manager-team`
+  or `Jarvis TASK.yaml --manager-team`. The flag applies to one scan, uses the
+  existing YAML and Worker count, and leaves `TaskFactory` as the default.
+- The five managers coordinate scan control, task retries, Worker replacement,
+  Calculator directory ownership and archive delivery. They reject results from
+  revoked attempts, quarantine Calculator directories when a writer may still be
+  active, and reconcile archived records before reporting success.
+- Use a dedicated Redis instance and exclusive Calculator directories for
+  [Manager Team trials](.github/reviews/2026-12-20/five/README.md#用真实任务试跑五方).
+  A failed managed scan does not restart under the default runtime. Checkpoint
+  behavior is unchanged. Archive UUIDs can accumulate in memory during long scans.
+
 ## 2.1.5 — 2026-12-13
 - Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card
   to score proposals.

@@ -15,7 +15,7 @@ python3 -m pytest -q -rx tests/test_manager_packs.py tests/test_redis_queue.py t
 
 [逐轮原始数据](runs.jsonl)中，`scan` 是 CompletionSampler.run_distributed 的秒数，`wall` 是 Core.run 的秒数，含进程启动和收尾。`rate` 为实际 HDF5 行数除以 scan。每轮校验退出码、提交数、归档数、UUID 唯一性和成功状态。对 UUID、x、y、z、LogL 排序后计算 SHA256，检查相同配置结果是否一致。固定种子 11、批量 64，关闭样本目录存储，保留归档。Profile 采用八次试算上限。该计算使用 Opera，未经过外部 Calculator。
 
-首批扫描包含冷启动。第 2–3 轮期间同时进行了少量测试和预检，保留所有轮次，不筛选最快结果。这批数值用于发现数量级退化。正式放行仍要在同一机器交替跑基线与候选，按[台账](../calculator-packs-ledger.md#性能验收)比较配对区间。
+首批扫描包含冷启动。第 2–3 轮期间同时进行了少量测试和预检，保留所有轮次，不筛选最快结果。这批数值用于发现数量级退化。历史配对区间的计算方式见[读数方法](../five/README.md#读数方法)。当前启用条件见[开发台账](../calculator-packs-ledger.md#生产验收待办)。
 
 ## 故障样本
 
