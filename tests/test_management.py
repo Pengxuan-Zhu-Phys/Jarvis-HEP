@@ -477,6 +477,12 @@ def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
     b.acquire(1, mode="b")
     assert cm.summary("X") == dict(free=1, held=1, quarantined=1)
     assert cm.monitor() == {"X:busy": 1, "X:free": 1, "X:quarantined": 1}
+    q, _ = rig
+    assert q.fetch_calculator_status() == cm.monitor()
+    assert q.fetch_calc_occupancy(["X"])["X"] == dict(busy=1, free=1, slots=3, quarantined=1)
+    busy = q.fetch_monitor_calc_busy("X")
+    assert list(busy.values()) == [str(b.identity.worker_id)]
+    assert q.fetch_calc_busy_pack_ids(["X"]) == {"X": (int(next(iter(busy))),)}
 
 
 @pytest.mark.parametrize("shared", [False, True])

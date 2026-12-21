@@ -112,7 +112,8 @@ class _MonitorTelemetry:
     ) -> dict[str, dict[str, int]]:
         """Return {name: {free, busy, slots}}. No SCAN.
 
-        busy = HLEN(calc:busy:{name}) always.
+        A managed epoch is authoritative, including quarantined slots.
+        For standalone queue clients, busy = HLEN(calc:busy:{name}).
         Exclusive pools: free = LLEN(calc:free:{name}); slots defaults to
         free+busy when *slots* omits the name.
         Shared pools: LLEN(calc:free:{name}) is 0 by construction. free =
@@ -128,6 +129,11 @@ class _MonitorTelemetry:
         cleaned = [str(name).strip() for name in names if str(name).strip()]
         if not cleaned:
             return {}
+        from jarvishep2.management.calculators import occupancy, read_slots
+
+        managed = read_slots(self._ctrl(), cleaned)
+        if managed is not None:
+            return {name: occupancy(rows) for name, rows in managed.items()}
         ctrl = self._ctrl()
         pipe = ctrl.pipeline(transaction=False)
         for name in cleaned:
@@ -163,6 +169,14 @@ class _MonitorTelemetry:
         cleaned = [str(name).strip() for name in names if str(name).strip()]
         if not cleaned:
             return {}
+        from jarvishep2.management.calculators import read_slots
+
+        managed = read_slots(self._ctrl(), cleaned)
+        if managed is not None:
+            return {
+                name: tuple(sorted(int(k) for k, v in slots.items() if v["state"] == "held"))
+                for name, slots in managed.items()
+            }
         pipe = self._ctrl().pipeline(transaction=False)
         for name in cleaned:
             pipe.hkeys(calc_busy_packs_key(name))
@@ -225,6 +239,11 @@ class _MonitorTelemetry:
         text = str(name or "").strip()
         if not text:
             return {}
+        from jarvishep2.management.calculators import read_slots
+
+        managed = read_slots(self._ctrl(), [text])
+        if managed is not None:
+            return {k: str(v["wid"]) for k, v in managed.get(text, {}).items() if v["state"] == "held"}
         raw = self._ctrl().hgetall(self.monitor_calc_busy_key(text)) or {}
         return {_redis_text(key): _redis_text(value) for key, value in dict(raw).items()}
 

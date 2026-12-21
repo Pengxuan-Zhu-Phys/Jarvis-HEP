@@ -105,6 +105,7 @@ for pack,mode in pairs(init) do
   redis.call('RPUSH',KEYS[3]..':free:'..mode,pack)
 end
 redis.call('HSET',KEYS[3],'dirty',0)
+redis.call('HSET',KEYS[2],'pools',ARGV[5])
 return 1
 """
 
@@ -143,6 +144,7 @@ class CalculatorManager:
                 pool.epoch,
                 pool.header,
                 json.dumps({p: modes.get(p, "") for p in pool.paths}),
+                json.dumps(list(self.pools)),
             ):
                 raise RuntimeError(
                     f"refusing to initialize active or stale pool {pool.name}"
@@ -239,3 +241,38 @@ class CalculatorManager:
             state: sum(row["state"] == state for row in slots.values())
             for state in ("free", "held", "quarantined")
         }
+
+def read_slots(client, names=None):
+    """Return a read-only view for external monitors. No periodic mirroring."""
+    from jarvishep2.queue.redis_queue import _redis_text
+
+    epoch, catalogue = client.hmget(BOARD, "epoch", "pools")
+    if not epoch:
+        return None
+    epoch = _redis_text(epoch)
+    registered = json.loads(catalogue or "[]")
+    wanted = set(names) if names is not None else None
+    pools = [Pool(name, epoch, {}, ()) for name in registered if wanted is None or name in wanted]
+    with client.pipeline(transaction=False) as pipe:
+        for pool in pools:
+            pipe.hgetall(pool.key)
+        pipe.hget(BOARD, "epoch")
+        rows = pipe.execute()
+    if _redis_text(rows.pop()) != epoch:
+        raise RuntimeError("Calculator ownership changed while reading monitor")
+    result = {}
+    for pool, row in zip(pools, rows):
+        fields = {_redis_text(k): v for k, v in row.items()}
+        _, _, _, paths, modes = json.loads(fields["header"])
+        definition = Pool(pool.name, epoch, paths, tuple(modes))
+        result[pool.name] = CalculatorManager._slots(definition, fields)
+    return result
+
+
+def occupancy(slots):
+    return {
+        "free": sum(s["state"] == "free" for s in slots.values()),
+        "busy": sum(s["state"] == "held" for s in slots.values()),
+        "quarantined": sum(s["state"] == "quarantined" for s in slots.values()),
+        "slots": len(slots),
+    }

@@ -622,6 +622,14 @@ class RedisQueue(
     def fetch_calculator_status(self) -> dict[str, int | float | str]:
         """Read the calculator status hash (monitor subsystem fetch)."""
         self._require_client()
+        from jarvishep2.management.calculators import occupancy, read_slots
+
+        managed = read_slots(self._ctrl())
+        if managed is not None:
+            return {
+                f"{name}:{key}": value for name, rows in managed.items()
+                for key, value in occupancy(rows).items() if key != "slots"
+            }
         calc_status = self._ctrl().hgetall(CALC_STATUS) or {}
         return {key: _coerce_numeric(value) for key, value in calc_status.items()}
 
@@ -682,7 +690,7 @@ class RedisQueue(
         }
         calc_status: dict[str, Any] = {}
         if not names:
-            calc_status = ctrl.hgetall(CALC_STATUS) or {}
+            calc_status = self.fetch_calculator_status()
             names = _pool_names_from_calc_status(calc_status)
             for name, total in _registered_slots_from_calc_status(calc_status).items():
                 slots.setdefault(name, total)
