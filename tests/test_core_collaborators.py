@@ -56,7 +56,7 @@ class CoreCollaboratorTests(unittest.TestCase):
         shutdown_params = inspect.signature(Jarvis2Core.shutdown).parameters
         self.assertEqual(list(shutdown_params), ["self", "wait", "write_run_summary"])
 
-    def test_dead_archiver_process_is_restarted(self) -> None:
+    def test_dead_archiver_process_notifies_only_archive_manager(self) -> None:
         class _DeadArchiver:
             db_path = "/tmp/samples.hdf5"
             pid = 4242
@@ -71,16 +71,21 @@ class CoreCollaboratorTests(unittest.TestCase):
         core._shutdown_done = False
         core._interrupt_requested = False
         core._logger = logging.getLogger("test.archiver_restart")
+        from jarvishep2.runtime.factory import TaskFactory
+
+        core.factory = TaskFactory()
+        core.factory.archive_manager.notify = mock.Mock()
         core.init_archiver = mock.Mock()
         with mock.patch(
             "jarvishep2.runtime._runtime_supervisor.ArchiverProcess", _DeadArchiver
         ):
             core.archiver = _DeadArchiver()
             core._runtime._ensure_archiver_alive()
-        core.init_archiver.assert_called_once_with("/tmp/samples.hdf5")
+        core.init_archiver.assert_not_called()
+        core.factory.archive_manager.notify.assert_called_once_with()
         self.assertFalse(core._interrupt_requested)
 
-    def test_archiver_restart_failure_requests_shutdown(self) -> None:
+    def test_unmanaged_writer_exit_cannot_restart_without_reconciliation(self) -> None:
         class _DeadArchiver:
             db_path = "/tmp/samples.hdf5"
             pid = 7

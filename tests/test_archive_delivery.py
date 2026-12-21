@@ -32,6 +32,19 @@ def setup_writer(rig, tmp_path, **options):
     return q, a, writer
 
 
+def test_interrupt_before_worker_readiness_can_seal_writer(archive_rig, tmp_path):
+    queue, manager = archive_rig
+    archive = ArchiveManager(SimpleNamespace(manager=manager, redis=queue, _archive_admission=None))
+    cfg = dict(store_samples=False)
+    path = str(tmp_path / "samples.hdf5")
+    archive.configure(cfg, path)
+    writer = SimpleArchiver(queue, path, sample_root=str(tmp_path / "SAMPLE"), archiver_config=cfg)
+    archive.attach(SimpleNamespace(archiver=writer))
+    archive.stop()
+    assert writer.stop(producers_stopped=True)
+    assert archive.seal() == 0
+
+
 @pytest.mark.parametrize("publish", [True, False])
 def test_reply_loss_does_not_double_count(archive_rig, tmp_path, publish):
     q, a, w = setup_writer(archive_rig, tmp_path, publish_uuid_receipts=publish)

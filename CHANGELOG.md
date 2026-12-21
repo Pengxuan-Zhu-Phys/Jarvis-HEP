@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Give ArchiveManager sole authority to replace a writer after checking
+  persisted batches. Track the writer during Worker startup, quiesce the pool
+  even if startup fails, and publish manager state changes to the monitor.
 - Require a registered Worker generation for queue access, task completion
   and Calculator calls. Retire the UUID-only acknowledgement and bare PackID
   cleanup paths. A delayed reply can only confirm its own attempt.

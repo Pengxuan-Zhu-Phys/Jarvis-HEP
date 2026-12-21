@@ -1,4 +1,4 @@
-"""Run-scoped, single-writer archive delivery for the five-manager candidate.
+"""Run-scoped, single-writer archive delivery for the manager team.
 
 Redis retains the FIFO prefix until batch fsync. An ambiguous batch is
 evidence for reconciliation, never a reason to write the same rows again.

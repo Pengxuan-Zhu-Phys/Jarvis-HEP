@@ -1,4 +1,4 @@
-"""Single archive supervisor for an explicitly managed Factory run."""
+"""Single archive supervisor for a TaskFactory run."""
 
 from __future__ import annotations
 
@@ -65,7 +65,8 @@ class ArchiveManager:
         self.sealed = True
         return self.records
 
-    def start(self, core):
+    def attach(self, core):
+        """Track a started writer even if Worker readiness is interrupted."""
         if self.thread or self.stopping.is_set() or core.archiver is None:
             raise RuntimeError("invalid archive handoff")
         self.core = core
@@ -73,6 +74,9 @@ class ArchiveManager:
         self.epoch = self.manager.epoch
         self.writer = core.archiver
         self.gate = self.factory._archive_admission
+
+    def start(self, core):
+        self.attach(core)
         self.progress = time.monotonic()
         if self.gate is not None:
             self.gate.observer = self.pressure

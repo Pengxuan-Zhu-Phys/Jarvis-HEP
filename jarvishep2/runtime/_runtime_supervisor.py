@@ -158,10 +158,7 @@ class _RuntimeSupervisor:
                     exc,
                 )
         core.init_archiver(db_path)
-        admission = getattr(core.factory, "_archive_admission", None)
         archive = getattr(core.factory, "archive_manager", None) if isinstance(core.factory, TaskFactory) else None
-        if admission is not None and archive is None and isinstance(core.factory, TaskFactory):
-            admission.start()
         core.factory.wait_for_worker_startup()
         if archive is not None:
             archive.start(core)
@@ -462,11 +459,7 @@ class _RuntimeSupervisor:
                     core._interrupt_requested = True
                     return
             try:
-                archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
-                if archive is None:
-                    self._ensure_archiver_alive()
-                else:
-                    archive.notify()
+                self._ensure_archiver_alive()
             except Exception as exc:
                 core._logger.warning("archiver liveness check failed -> %s", exc)
             try:
@@ -503,45 +496,22 @@ class _RuntimeSupervisor:
         core._control_lease_thread = None
 
     def _ensure_archiver_alive(self) -> None:
-        """Restart a dead process-mode Archiver so HDF5/SAMPLE packing resume.
-
-        A TTL blip used to kill Archiver while Core silently reclaimed the
-        lock and kept sampling. Without this check the scan ran for hours
-        with no DATABASE writes and no bucket packing.
-        """
+        """Observe the writer. Only ArchiveManager can authorize a replacement."""
         core = self._core
         if (core._shutdown_done or core._interrupt_requested
                 or getattr(core, "_shutdown_in_progress", False) is True):
             return
+        factory = getattr(core, "factory", None)
+        archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
+        if archive is not None:
+            archive.notify()
         archiver = core.archiver
         if not isinstance(archiver, ArchiverProcess):
             return
         if archiver.is_alive():
-            # Packing tar can exceed 30s; a stale board is a warning only.
             self._warn_if_archiver_board_stale()
-            return
-        db_path = str(getattr(archiver, "db_path", "") or "")
-        core._logger.error(
-            "Archiver process died (pid=%s); restarting persistence",
-            getattr(archiver, "pid", None),
-        )
-        try:
-            archiver.join(timeout=2.0)
-        except Exception:
-            pass
-        core.archiver = None
-        if not db_path:
-            core._logger.error(
-                "Archiver restart skipped (no db_path); requesting shutdown"
-            )
-            core._interrupt_requested = True
-            return
-        try:
-            core.init_archiver(db_path)
-        except Exception as exc:
-            core._logger.error(
-                "Archiver restart failed -> %s; requesting shutdown", exc
-            )
+        elif archive is None:
+            core._logger.error("Archiver exited without a manager to verify delivery")
             core._interrupt_requested = True
 
     def _archiver_board_stale_limit_sec(self) -> float:
@@ -832,7 +802,7 @@ class _RuntimeSupervisor:
         """One-shot MAIN partition of hep:proc:core. Do not reuse from lease ticks.
 
         MAIN owns run_id / started_at / workers_total and shutdown
-        draining|stopping. ``scan_mode=running|degraded|paused`` is WATCHDOG-only
+        draining|stopping. ``scan_mode=running|degraded|paused`` is manager-owned
         via ``_set_scan_mode``. PR-7 lease publishes must omit ``scan_mode`` and
         must not call this method.
         """
@@ -874,7 +844,7 @@ class _RuntimeSupervisor:
             core.redis.publish_proc_board("core", **fields)
 
     def _set_scan_mode(self, scan_mode: str, **fields: Any) -> None:
-        """Overlay WATCHDOG fuse fields on hep:proc:core. Never rewrite MAIN."""
+        """Overlay manager status fields on hep:proc:core. Never rewrite MAIN."""
         core = self._core
         if core.redis is None:
             return
@@ -1089,7 +1059,7 @@ class _RuntimeSupervisor:
         if core._resume_policy == "resume":
             prepare_resume(
                 core.redis,
-                worker_config=merged_config if reserve is None else {},
+                worker_config={},
                 persisted_count=core._persisted_records_count,
                 persisted_failed=core._persisted_failed_count,
             )
@@ -1187,9 +1157,12 @@ class _RuntimeSupervisor:
             )
             core.archiver.start()
             core._logger.info("Archiver thread started (Jarvis-HEP.Archiver)")
+        if archive is not None and archive.thread is None:
+            if factory.ready:
+                archive.start(core)
+            else:
+                archive.attach(core)
         core._restore_archiver_persistence()
-        if archive is not None and factory.ready and archive.thread is None:
-            archive.start(core)
         return core.archiver
 
     def _restore_archiver_persistence(self) -> None:
@@ -1376,16 +1349,12 @@ class _RuntimeSupervisor:
             core._logger.warning("%s failed -> %s", stage, exc)
 
         try:
-            admission = getattr(core.factory, "_archive_admission", None)
             archive = getattr(core.factory, "archive_manager", None) if isinstance(core.factory, TaskFactory) else None
             if archive is not None:
                 try:
                     archive.stop()
                 except Exception as exc:
                     failed("archive supervision", exc)
-            elif admission is not None and isinstance(core.factory, TaskFactory):
-                core.factory._scan_mode = "stopping"
-                admission.stop()
             writer = getattr(core, "checkpoint_process", None)
             if writer is not None:
                 # Checkpoint failures must never turn factory shutdown into a
@@ -1402,16 +1371,20 @@ class _RuntimeSupervisor:
                     failed("sampler checkpoint shutdown", exc)
             producers_stopped = False
             interrupted = getattr(core, "_user_interrupt", False) is True
-            if wait and archive is not None and core.factory.manager is not None:
+            if wait and isinstance(core.factory, TaskFactory):
                 try:
-                    producers_stopped = core.factory.quiesce_workers(
-                        interrupted=interrupted,
-                    ) is True
+                    # The pool can already exist when archive startup fails.
+                    if interrupted:
+                        producers_stopped = core.factory.quiesce_workers(interrupted=True) is True
+                    else:
+                        producers_stopped = core.factory.quiesce_workers() is True
                 except Exception as exc:
                     failed("worker quiesce", exc)
             # An explicit stop can leave unclaimed tasks for checkpoint replay.
             # Only flush after all current writers have proved they are done.
-            drain = not core._interrupt_requested or (interrupted and producers_stopped)
+            drain = (not core._interrupt_requested or interrupted) and (
+                archive is None or producers_stopped
+            )
             if drain:
                 try:
                     core._finalize_sample_buckets()

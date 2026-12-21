@@ -32,6 +32,7 @@ class ManagerTeam:
     def _init_management(self):
         self.archive_manager = ArchiveManager(self)
         self._inspections = {}
+        self._published_mode = None
 
     def reserve_calculators(self, config):
         # Before any install metadata changes. Resume must see no live board.
@@ -157,7 +158,25 @@ class ManagerTeam:
         ):
             raise RuntimeError("no live Worker for pending drain")
         self.staff.replenish()
+        self._publish_manager_state()
         self.inspections += 1
+
+    def _publish_manager_state(self):
+        if self._set_scan_mode is None:
+            return
+        state = self.manager.state
+        mode = "stopping" if self._scan_mode == "stopping" else state.mode
+        status = (mode, state.reasons, len(self.workers), self._respawn_count)
+        if self._published_mode == status or mode == "draining":
+            return
+        try:
+            self._set_scan_mode(
+                mode, pause_reason=",".join(sorted(state.reasons)),
+                workers_alive=len(self._alive_workers()), workers_respawned=self._respawn_count,
+            )
+            self._published_mode = status
+        except Exception as exc:
+            self._logger.warning("Could not publish manager status: %s", exc)
 
     def quiesce_workers(self, *, wait=True, interrupted=False, timeout=15.0):
         if self.drained:
@@ -176,6 +195,7 @@ class ManagerTeam:
                 for worker in list(self.workers):
                     worker.join(timeout=max(0.0, deadline - time.monotonic()))
             m.stop()
+            self._publish_manager_state()
             if m.state.phase not in {"stopping", "stopped"}:
                 m.command(m.state.version, "stopping")
         finally:
