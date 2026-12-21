@@ -1,6 +1,6 @@
 # Jarvis-HEP Manager Team 架构与 Calculator 互斥设计
 
-2026-12-20 · Jarvis-HEP · 对照版本 `f8d76979` · 五个 Manager 已隔离联测，默认协议未切换
+2026-12-20 · Jarvis-HEP · 对照版本 `f8d76979` · TaskFactory 统一装配五个 Manager
 
 [五个 Manager 开发准备清单](manager-team-next.md) · [开发台账与验收用例](calculator-packs-ledger.md) · [首期实测](baseline/validation.md) · [五方试跑](five/README.md#用真实任务试跑五方)
 
@@ -10,7 +10,7 @@
 
 ## Manager Team 总体设计
 
-沿用原文件名和原有协议编号。前半篇规定团队如何协作，后半篇第 1–8 节细化 Calculator 的所有权和失效恢复。本文的角色、接口和状态转换均为目标设计。目前 [CandidateFactory](../../../jarvishep2/management/team.py) 在独立测试中联通 GeneralManager、WorkerManager、TaskManager 和 CalculatorManager。本轮 `FiveManagerFactory` 继承该工厂并接入 ArchiveManager。[实测与未决项](five/README.md)记录当前可用的协议范围，保留现有 checkpoint 行为。图中的 CheckpointManager 属于后续讨论，1 分钟、5 分钟与原小时方案均未定为新版默认值。
+沿用原文件名和原有协议编号。前半篇规定团队如何协作，后半篇第 1–8 节细化 Calculator 的所有权和失效恢复。本文的角色、接口和状态转换均为目标设计。当前 [TaskFactory](../../../jarvishep2/runtime/factory.py) 通过 [ManagerTeam](../../../jarvishep2/management/team.py) 统一装配 GeneralManager、WorkerManager、TaskManager、CalculatorManager 和 ArchiveManager。CLI、模块检查和 Python 扫描共用这条路径。[实测与未决项](five/README.md)记录当前可用的协议范围，保留现有 checkpoint 行为。图中的 CheckpointManager 属于后续讨论，1 分钟、5 分钟与原小时方案均未定为新版默认值。
 
 ```text
 Jarvis Core / RuntimeSupervisor   管理运行环境、控制权和最外层故障
@@ -281,6 +281,8 @@ Watchdog 仅提交观察结果，不能自行停止 Worker、撤销实例、归�
 
 ## 8. 兼容与上线
 
-新旧协议不得共同管理同一批目录。旧的 `acquire_calc → str` 和按裸编号释放的适配器无法证明本次所有权，需提供携带凭证的新接口并检查全部调用者。现有 Calculator 仍可接收字符串 PackID，凭证由执行器保存。测试替身需遵守相同状态转换。监控分别显示可用、占用、隔离及索引异常，不能把隔离等同于空闲。
+正式扫描统一使用 `Jarvis run task.yaml`。项目新建时沿用现有环境模板。Manager Team 无需任务卡字段，Watchdog 按内部默认值运行，兼容已有显式参数。旧版实验开关及其路径快捷方式已删除。
 
-切换时停止发单、排空旧调用、确认旧写入者和清理者退出，核对目录后以新代际启动。回退也走相同步骤，使用独立的协议版本与键空间。禁止在线切换脚本或把新表直接转换成旧版 free 列表。旧版仍有本文所列风险，无法安全排空时保持暂停。
+Calculator 仍接收字符串 PackID。执行器保留本次归还所需的实例、代际和序号。底层队列保留独立使用的旧接口，运行中的扫描不会通过裸编号归还。监控直接读取本代登记表。
+
+升级时先排空旧进程和外部作业，再使用原项目启动。异常退出且无法确认写入者时保留目录标记及归档证据。恢复时沿用原 checkpoint 格式，归档核对分别计算历史行和当前运行新增行。禁止新旧协议共用工作目录或在线切换。需要回退版本时先结束运行并核对目录，保留异常现场。

@@ -2,26 +2,17 @@
 
 2026-12-21 · [开发台账](../calculator-packs-ledger.md) · [职责与协议](../calculator-packs.md) · [开工清单](../manager-team-next.md)
 
-**实验性开关，仅在独占环境中试跑。** 默认 CLI 继续装配 `TaskFactory`。对照组 `CandidateFactory` 管理控制、任务、Worker 和 Calculator。实验组 `FiveManagerFactory` 另接管归档。两个工厂见 [team.py](../../../../jarvishep2/management/team.py)。一个运行只启用一套恢复者。没有增加 YAML 开关，未改动 checkpoint。C08 未放行。
-
 ## 用真实任务试跑五方
 
-开关只对当前一次扫描有效。在项目目录中用安装了当前版本 Jarvis-HEP 的环境执行。两种五方命令等价，同一任务任选一条。
+在项目目录使用原任务卡即可，Worker 数量沿用原配置。
 
-```sh
-# 原架构，默认 TaskFactory
+```bash
 Jarvis run bin/task.yaml
-
-# 五方，推荐写法
-Jarvis run bin/task.yaml --manager-team
-
-# 显式选择五方时也接受 YAML 路径在前的写法
-Jarvis bin/task.yaml --manager-team
 ```
 
-- 任务卡不增加字段，Worker 数量和现有配置继续从 YAML 读取。裸路径 `Jarvis bin/task.yaml` 仍不能代替 `Jarvis run`。`check` 和 `validate` 不接受此开关。
-- 五方启动后，`logs/<scan_name>/core.log` 会出现 `Manager Team active (FiveManagerFactory, experimental)`。开关不写入配置、不跨调用继承。启动失败会报告错误，程序不会自行换回旧架构重跑。
-- 建议从新扫描名和独立输出目录开始，使用专用 Redis 和独占的 Calculator 工作目录。不要让两个架构并发操作同一批目录，或直接用旧版接管五方异常现场。`--resume` 保留已有语义，不提供跨架构接管。下次独立扫描省略开关即可使用旧版。
+五个 Manager 由 TaskFactory 统一装配。无需设置 Watchdog 或新增 YAML 字段。已移除实验开关和路径快捷方式。正常结束会核验归档并交还目录。若上次运行异常退出且所有权仍未确认，请保留现场并核实写入进程。最新状态见[开发台账](../calculator-packs-ledger.md)。
+
+以下对照数据和复跑命令记录了切换前的版本。旧开关、对照工厂和配对参数只适用于对应的历史提交。
 
 ## CLI 开关实测
 
@@ -70,7 +61,7 @@ Jarvis bin/task.yaml --manager-team
 
 ## 回退边界
 
-保留旧协议作为默认路径。正常结束先核对数据库和样本桶，再注销登记、清理目录标记，最后释放控制权。异常现场保留 `hep:management:v1`、该 epoch 的待确认记录、物理目录标记和日志。先确认所有写入进程、外部后代和文件操作已停止，再比对 HDF5、回执与附件。仓库没有提供强制清理或在线换代命令。联测中的回退使用新建的独立 Redis 和目录重跑同一输入，不覆盖异常现场。
+当前版本没有运行时回退开关。正常结束先核对数据库和样本桶，再注销登记、清理目录标记，最后释放控制权。异常现场保留 `hep:management:v1`、该 epoch 的待确认记录、物理目录标记和日志。先确认所有写入进程、外部后代和文件操作已停止，再比对 HDF5、回执与附件。仓库没有提供强制清理或在线换代命令。联测中的回退使用新建的独立 Redis 和目录重跑同一输入，不覆盖异常现场。
 
 ## 加长 Profile 复测
 
