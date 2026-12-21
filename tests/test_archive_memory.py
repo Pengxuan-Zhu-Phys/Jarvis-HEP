@@ -125,3 +125,54 @@ def test_receipt_window_hole_and_oversized_batch(monkeypatch):
     window.add(samples[:3])
     window.add(samples[3:])
     assert window.confirm() == 0 and window.pending_count() == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("stage", ["before", "fsync", "durable", "changed"])
+def test_joined_repair_requires_exact_tail(rig, tmp_path, monkeypatch, stage):
+    from test_archive_delivery import setup_writer
+    from jarvishep2.management import archive_index
+    from jarvishep2.management.delivery import recover_joined, keys
+    from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE
+    from jarvishep2.management.seal import reconcile
+
+    q, a, w = setup_writer(rig, tmp_path)
+
+    def die(*args, **kwargs):
+        raise OSError("interrupt")
+
+    with monkeypatch.context() as patch:
+        if stage == "before":
+            patch.setattr(w.processor.writer._writer, "commit_batch", die)
+        elif stage == "fsync":
+            patch.setattr(archive_index, "durable", die)
+        else:
+            patch.setattr(w._delivery, "ack", die)
+        with pytest.raises(OSError, match="interrupt"):
+            w.stop(producers_stopped=True)
+    pending, committed = keys(a.epoch)
+    if stage == "changed":
+        q.r.lset(pending, 0, "changed")
+        with pytest.raises(RuntimeError, match="ambiguous"):
+            recover_joined(a)
+        assert q.r.llen(pending) == 3
+        return
+    recover_joined(a)
+    expected = 0 if stage == "before" else 2
+    assert reconcile(a, committed) == expected
+    assert not q.r.exists(committed) and not q.r.llen(pending)
+    assert q.r.llen(ARCHIVE_QUEUE) == 3 - expected
+    assert len(q.missing_archived_uuids("scan", ["a", "b"])) == 2 - expected
+    assert a.can_restart()
+
+
+@pytest.mark.slow
+def test_duplicate_across_flushes_is_rejected_before_write(rig, tmp_path):
+    from test_archive_delivery import setup_writer
+    from jarvishep2.management.archive_index import rows
+
+    q, a, w = setup_writer(rig, tmp_path)
+    q.submit_result(dict(uuid="a"))
+    with pytest.raises(RuntimeError, match="duplicate archive"):
+        w.stop(producers_stopped=True)
+    assert list(rows(a.database)) == ["a", "b"]

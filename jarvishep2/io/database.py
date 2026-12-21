@@ -1166,6 +1166,7 @@ class RollingHDF5Writer:
             self.db_path, logger=logger, recover_stale=self._recover_stale
         )
         self._records_persisted = 0
+        self.before_commit = None
 
     @property
     def records_persisted(self) -> int:
@@ -1217,6 +1218,8 @@ class RollingHDF5Writer:
 
     def commit_batch(self) -> int:
         with self._lock:
+            if self.before_commit is not None:
+                self.before_commit(self._writer._pending)
             written = self._writer.commit_batch()
             self._records_persisted += written
             self._rollover_if_needed_locked()

@@ -1,15 +1,35 @@
-"""Disk-backed, per-run archive evidence. HDF5 remains the result store."""
+"""Per-run, single-writer evidence independent of the HDF5 result stream."""
 
 from contextlib import closing, contextmanager
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
+import time
 from tempfile import NamedTemporaryFile
 
-from jarvishep2.io.database import discover_samples_hdf5_shards, _open_hdf5_readonly
+from jarvishep2.io.database import (
+    discover_samples_hdf5_shards, _open_hdf5_readonly, SimpleHDF5Writer,
+)
+from jarvishep2.management.general import BOARD
+from jarvishep2.queue.redis_queue import _redis_text
 
 
-def rows(database):
+def _bytes(value):
+    return value.encode("utf8") if isinstance(value, str) else value
+
+
+def fingerprint(wires):
+    digest = sha256()
+    for raw in wires:
+        data = _bytes(raw)
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.digest()
+
+
+def _records(database):
     path = Path(database)
     shards = discover_samples_hdf5_shards(str(path.parent))
     if path.exists() and str(path) not in shards:
@@ -22,7 +42,12 @@ def rows(database):
                     uid = str(json.loads(raw).get("uuid") or "").strip()
                     if not uid:
                         raise RuntimeError("invalid DATABASE UUID")
-                    yield uid
+                    yield uid, sha256(_bytes(raw)).digest(), shard
+
+
+def rows(database):
+    for uid, _, _ in _records(database):
+        yield uid
 
 
 @contextmanager
@@ -44,8 +69,12 @@ def create(database):
         path = f.name
     try:
         with connect(path) as db:
-            db.execute("CREATE TABLE expected(uid TEXT UNIQUE NOT NULL)")
-            db.executemany("INSERT INTO expected VALUES (?)", ((u,) for u in rows(database)))
+            db.execute("CREATE TABLE expected(uid TEXT UNIQUE NOT NULL, digest BLOB)")
+            db.execute("CREATE TABLE history(n INTEGER NOT NULL)")
+            db.execute("""CREATE TABLE intent(token TEXT, writer TEXT, base INTEGER,
+                        n INTEGER, wires BLOB, durable INTEGER, scan TEXT, publish INTEGER)""")
+            db.executemany("INSERT INTO expected(uid) VALUES (?)", ((u,) for u in rows(database)))
+            db.execute("INSERT INTO history SELECT COUNT(*) FROM expected")
         return path
     except BaseException as exc:
         Path(path).unlink(missing_ok=True)
@@ -54,25 +83,74 @@ def create(database):
         raise
 
 
-def reconcile(archive, committed, total=None):
-    """Compare exact sets in a disk temporary table, even for unordered receipts."""
-    from jarvishep2.queue.redis_queue import _redis_text
+def prepare(path, token, writer, records, wires, scan, publish):
+    """Reserve UUIDs across all shards and log ordered intent BEFORE writing."""
+    def entries():
+        for record in records:
+            raw = SimpleHDF5Writer._encode_records([record])[0]
+            yield str(record["uuid"]).strip(), sha256(raw.encode()).digest()
 
+    with connect(path) as db:
+        base = db.execute("SELECT coalesce(max(rowid),0) FROM expected").fetchone()[0]
+        db.execute("DELETE FROM intent")
+        db.execute("INSERT INTO intent VALUES (?,?,?,?,?,0,?,?)",
+                   (token, writer, base, len(records), fingerprint(wires), scan, publish))
+        try:
+            db.executemany("INSERT INTO expected VALUES (?,?)", entries())
+        except sqlite3.IntegrityError as exc:
+            raise RuntimeError("duplicate archive UUID") from exc
+
+
+def durable(path, token):
+    with connect(path) as db:
+        if not db.execute("UPDATE intent SET durable=1 WHERE token=?", (token,)).rowcount:
+            raise RuntimeError("missing archive intent")
+
+
+def reconcile(archive, committed, total=None, *, repair=False):
+    """Only a joined, dead writer may have its final intent completed here."""
     r = archive.factory.redis.r
+    if r.exists(committed):
+        raise RuntimeError("unexpected legacy receipt set")
+    acked, receipt = r.hmget(BOARD, "archive_rows", "archive_token")
+    acked = int(acked or 0)
     with connect(archive.index) as db:
-        db.execute("CREATE TEMP TABLE missing(uid TEXT PRIMARY KEY) WITHOUT ROWID")
-        db.execute("INSERT INTO missing SELECT uid FROM expected")
-        prior = db.total_changes
-        db.executemany("INSERT OR IGNORE INTO missing VALUES (?)",
-                       ((_redis_text(u),) for u in r.sscan_iter(committed, count=512)))
-        count = db.total_changes - prior
-        if count != r.scard(committed):
-            raise RuntimeError("DATABASE reconciliation failed: historical overlap")
+        prior = db.execute("SELECT n FROM history").fetchone()[0]
+        intent = db.execute("SELECT * FROM intent").fetchone()
+        expected = db.execute("SELECT uid,digest FROM expected ORDER BY rowid")
         actual = 0
-        for uid in rows(archive.database):
-            if not db.execute("DELETE FROM missing WHERE uid=?", (uid,)).rowcount:
-                raise RuntimeError(f"DATABASE reconciliation failed: unexpected or duplicate {uid}")
+        last = None
+        for uid, digest, last in _records(archive.database):
+            item = expected.fetchone()
+            if not item or item[0] != uid or item[1] not in (None, digest):
+                raise RuntimeError(f"DATABASE reconciliation failed at {uid}")
             actual += 1
-        if actual != prior + count or (total is not None and total != actual):
-            raise RuntimeError("DATABASE reconciliation failed: missing or miscounted records")
-        return count
+            if actual % 256 == 0:
+                archive.progress = time.monotonic()
+        complete = expected.fetchone() is None
+        if complete and actual == prior + acked and (total is None or total == actual):
+            if intent and (not intent[5] or intent[0] != _redis_text(receipt)):
+                raise RuntimeError("archive receipt token mismatch")
+            return acked
+        if repair and intent:
+            token, writer, base, n, wires, synced, scan, publish = intent
+            if writer != archive.token or base != prior + acked:
+                raise RuntimeError("archive intent ownership mismatch")
+            from jarvishep2.management.delivery import restore_intent
+            if not complete and actual == base and not synced:
+                # No row of this batch reached HDF5. Check the exact prefix
+                # before releasing the reservations for replay.
+                restore_intent(archive, intent, written=False)
+                db.execute("DELETE FROM expected WHERE rowid>?", (base,))
+                db.execute("DELETE FROM intent")
+                return acked
+            if complete and actual == base + n and last:
+                # Rollover happens only BETWEEN batches. Re-sync the one
+                # affected shard if death preceded the durable transition.
+                with open(last, "rb") as f:
+                    os.fsync(f.fileno())
+                db.execute("UPDATE intent SET durable=1")
+                db.commit()
+                restore_intent(archive, intent, written=True)
+                return acked + n
+        raise RuntimeError("DATABASE reconciliation failed: incomplete or ambiguous batch")

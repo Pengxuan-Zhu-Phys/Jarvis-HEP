@@ -50,6 +50,7 @@ class ArchiveManager:
         elif str(Path(path).resolve()) != self.database:
             raise RuntimeError("archive path changed")
         self.token = bind(q, manager, self.token)
+        config["_archive_index"] = self.index
         config["_managed_archive"] = (manager.owner, manager.epoch, self.token)
 
     def seal(self):
@@ -147,8 +148,13 @@ class ArchiveManager:
                 or self.restarts >= 3
                 or q.get_control_lock_owner() != self.manager.owner
                 or q._ctrl().hget(BOARD, "epoch") not in (epoch, epoch.encode())
-                or not self.can_restart()
             ):
+                raise RuntimeError("archive restart requires reconciliation")
+            if self.token and not self.first_bucket:
+                from jarvishep2.management.delivery import keys, recover_joined
+                if q.r.llen(keys(epoch)[0]):
+                    recover_joined(self)
+            if not self.can_restart():
                 raise RuntimeError("archive restart requires reconciliation")
             if self._closing():
                 return
