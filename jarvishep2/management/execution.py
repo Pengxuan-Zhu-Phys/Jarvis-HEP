@@ -19,6 +19,7 @@ class ManagedCalculator:
         self.claims = Claims(worker._redis.r, pool, worker.management_identity)
         self._lock = Lock()
         self._seq = 0
+        self.active_claim = None
 
     def run(self, module, step, sample, mode):
         with self._lock:
@@ -55,6 +56,7 @@ class ManagedCalculator:
                 if step in worker._calculator_waits:
                     with worker._hb_lock():
                         worker._calculator_waits.pop(step, None)
+            self.active_claim = claim
             reusable = False
             try:
                 module.attach_scheduler(jobs)
@@ -94,6 +96,7 @@ class ManagedCalculator:
                         result = self.claims.finish(claim, ready=mode, reason=reason)
                     except (ConnectionError, RedisTimeout):
                         result = self.claims.finish(claim, ready=mode, reason=reason)
+                    self.active_claim = None
                     if result not in {"released", "done"}:
                         raise RuntimeError(
                             f"pack {claim.pool}/{claim.pack}: {result} {reason}"

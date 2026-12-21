@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Log long-running samples every five minutes with UUID, waiting Calculators,
+  held packs and local process IDs. Rate-limit repeated Worker warnings.
 - Replace exited Workers while their old attempts and packs remain isolated.
   Requeue after local Calculator groups and FileOperation exit. Reinstall
   affected shadow copies on the next exclusive claim, including warm caches.

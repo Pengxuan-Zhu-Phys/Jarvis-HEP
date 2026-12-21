@@ -149,6 +149,8 @@ class Worker(Process):
         self._heartbeat_lock: threading.Lock | None = None
         self._heartbeat_publish_lock: threading.Lock | None = None
         self._calculator_waits = {}
+        self._sample_started = None
+        self._next_progress_log = 0.0
         self._last_status = "starting"
         self._heartbeat_stop: threading.Event | None = None
         self._heartbeat_thread: threading.Thread | None = None
@@ -530,6 +532,25 @@ class Worker(Process):
             hb_fields["children_updated_reason"] = "heartbeat"
         self._redis.heartbeat(str(self.worker_id), **hb_fields)
 
+    def _log_long_sample(self, now: float) -> None:
+        """Diagnostic only. Long calculations and resource waits are both valid."""
+        with self._hb_lock():
+            uuid = self._current_sample_uuid
+            started = self._sample_started
+            if not uuid or started is None or now < self._next_progress_log:
+                return
+            self._next_progress_log = now + 300
+            waits = {name: round(now - since, 1) for name, since in self._calculator_waits.items()}
+            held = {name: claim.pack for name, managed in self._managed_calculators.items()
+                    if (claim := managed.active_claim) is not None}
+            pids = list(self._writer_pids or ())
+        get_jarvis_logger("worker", worker_id=self.worker_id).info(
+            "Long sample worker=%s instance=%s uuid=%s elapsed=%.1fs "
+            "waiting_seconds=%s active_packs=%s file_pid=%s calculator_groups=%s",
+            self.worker_id, self.management_instance, uuid, now - started, waits, held,
+            pids[0] if pids else None, [pid for pid in pids[1:] if pid],
+        )
+
     def _heartbeat_loop(self, stop: threading.Event, interval_sec: float) -> None:
         """Refresh the heartbeat while long calculator commands run.
 
@@ -568,6 +589,7 @@ class Worker(Process):
                             pass
                         self._is_running = False
                         return
+                self._log_long_sample(time.monotonic())
             except Exception:  # pragma: no cover - heartbeat must never kill the Worker
                 continue
 
@@ -875,6 +897,8 @@ class Worker(Process):
             with self._hb_lock():
                 self._current_task = dict(task)
                 self._current_sample_uuid = uuid or None
+                self._sample_started = time.monotonic()
+                self._next_progress_log = self._sample_started + 300
             self._heartbeat("busy")
             self.process_task(task)
             self._claimed_task = None

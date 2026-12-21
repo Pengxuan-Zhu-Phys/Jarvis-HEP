@@ -149,9 +149,14 @@ class ManagerTeam:
                         f"Worker {worker.worker_id} requires writer verification"
                     )
             elif worker is not None:
-                self._logger.warning(
-                    "Worker %s observation: %s", report.worker_id, report.reason
-                )
+                now = time.monotonic()
+                reason, due = getattr(worker, "_last_observation", (None, 0))
+                if reason != report.reason or now >= due:
+                    self._logger.warning(
+                        "Worker %s instance=%s pid=%s observation=%s",
+                        report.worker_id, report.instance, worker.pid, report.reason,
+                    )
+                    worker._last_observation = (report.reason, now + 300)
             m.acknowledge(report)
         if (
             m.state.phase == "draining"

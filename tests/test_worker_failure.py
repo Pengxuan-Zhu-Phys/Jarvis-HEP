@@ -488,3 +488,23 @@ class CircuitBreakerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_long_sample_diagnostics_are_rate_limited_and_observe_only():
+    from jarvishep2.runtime.worker import Worker
+
+    worker = Worker(1, {}, {})
+    worker.management_instance = "first"
+    worker._sample_started = 5
+    worker._next_progress_log = 305
+    worker._current_sample_uuid = "sample"
+    worker._calculator_waits = {"X": 15}
+    worker._managed_calculators = {"Y": SimpleNamespace(active_claim=SimpleNamespace(pack="003"))}
+    worker._writer_pids = [100, 200]
+    with mock.patch("jarvishep2.runtime.worker.get_jarvis_logger") as logger:
+        for now in [10, 305, 306, 600, 605]:
+            worker._log_long_sample(now)
+        log = logger.return_value.info
+        assert log.call_count == 2
+        assert log.call_args.args[1:] == (1, "first", "sample", 600, {"X": 590}, {"Y": "003"}, 100, [200])
+    assert worker._is_running and worker._calculator_waits == {"X": 15}
