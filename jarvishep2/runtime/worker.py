@@ -360,6 +360,7 @@ class Worker(Process):
         self._command_parser = CommandParser.from_picklable(self.worker_config.get("command_parser"))
         for module in self._calculators.values():
             module.attach_scheduler(self._scheduler)
+            module.attach_portal_loops(self._get_executor().portal_loops)
             module.attach_command_parser(self._command_parser)
             module.attach_expression_context(expression_context)
             module.attach_file_ops(self._file_ops)
@@ -589,6 +590,12 @@ class Worker(Process):
 
     def _shutdown_runtime(self, worker_log: Any) -> None:
         """Best-effort child cleanup; one subsystem must never skip the next."""
+        executor = getattr(self, "_executor", None)
+        if executor is not None:
+            try:
+                executor.close()
+            except Exception as exc:
+                worker_log.warning("Calculator pool shutdown failed -> %s", exc)
         try:
             self._stop_heartbeat_thread()
         except Exception as exc:

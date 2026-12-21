@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Reuse a bounded Calculator thread pool within each Worker and a Portal
+  event loop per execution thread. Drain sibling calls after a failure and
+  discard loops with unfinished work before returning a Calculator pack.
 - Check Calculator selection once before claiming a pack and skip file-service
   requests for unsaved inputs. Preserve temporary output copies and terminal
   events while grouping file-only subprocess lines from the same pipe read.

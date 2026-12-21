@@ -11,6 +11,7 @@ from jarvishep2.async_subprocess import AsyncSubprocessScheduler, SubprocessJob
 from jarvishep2.command_parser import CommandParser
 from jarvishep2.expression import ExpressionContext
 from jarvishep2.io_portal import (
+    PortalLoops,
     apply_hep_io_save,
     build_io_context,
     evaluate_io_expression,
@@ -57,6 +58,7 @@ class CalculatorModule:
         self._command_parser: CommandParser | None = None
         self._expression_context: ExpressionContext | None = None
         self._file_ops: Any | None = None
+        self._portal_loops: PortalLoops | None = None
         force = bool(self.config.get("force_reinstall", False))
         self._preparer = RuntimePreparer(
             self.spec,
@@ -86,6 +88,9 @@ class CalculatorModule:
 
     def attach_scheduler(self, scheduler: AsyncSubprocessScheduler | None) -> None:
         self._scheduler = scheduler
+
+    def attach_portal_loops(self, loops: PortalLoops) -> None:
+        self._portal_loops = loops
 
     def attach_command_parser(self, parser: CommandParser | None) -> None:
         self._command_parser = parser
@@ -465,7 +470,9 @@ class CalculatorModule:
                 name = str(spec.get("name") or "").strip() or "input"
                 logger.debug(f"Adding the file {name} as '{self._portal_type_label(spec)}' type")
             path = self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
-            portal_obs = write_io_input_sync(spec, input_data, context=context, path=path)
+            portal_obs = write_io_input_sync(
+                spec, input_data, context=context, path=path, loops=self._portal_loops
+            )
             if isinstance(portal_obs, dict):
                 for key, value in portal_obs.items():
                     if key in protected:
@@ -498,7 +505,9 @@ class CalculatorModule:
                 name = str(spec.get("name") or "").strip() or "output"
                 logger.debug(f"Loading the file {name} as '{self._portal_type_label(spec)}' type")
             path = self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
-            portal_obs = read_io_output_sync(spec, context=context, path=path)
+            portal_obs = read_io_output_sync(
+                spec, context=context, path=path, loops=self._portal_loops
+            )
             if isinstance(portal_obs, dict):
                 merged.update(portal_obs)
             # HEP FileOperation: save:true → SAMPLE/; else → SAMPLE/.temp/ (V1)

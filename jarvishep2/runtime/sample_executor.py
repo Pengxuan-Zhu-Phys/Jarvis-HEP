@@ -9,12 +9,14 @@ import json
 import os
 import time
 from contextlib import ExitStack
+from contextvars import Context
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from collections.abc import Mapping
 from typing import Any
 
 from jarvishep2.calculator_modes import mode_info
+from jarvishep2.io_portal import PortalLoops
 from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.redis_queue import (
     SHARED_HELD_PREFIX,
@@ -63,6 +65,14 @@ class SampleExecutor:
 
     def __init__(self, worker: Any) -> None:
         self._worker = worker
+        self.portal_loops = PortalLoops()
+        self._layer_pool: concurrent.futures.ThreadPoolExecutor | None = None
+
+    def close(self) -> None:
+        if self._layer_pool is not None:
+            self._layer_pool.shutdown(wait=True)
+            self._layer_pool = None
+        self.portal_loops.close()
 
     def process(self, sample: Sample) -> None:
         """Run mapper, layers, calculators, operas, likelihood, and nuisance."""
@@ -427,17 +437,25 @@ class SampleExecutor:
                 shared.setdefault(info[0], []).append(step)
         units.extend((f"{SHARED_HELD_PREFIX}{parent}", steps) for parent, steps in shared.items())
         if len(units) > 1 and not worker._force_serial_layers():
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(units)) as pool:
-                futures = [
-                    pool.submit(
-                        worker._run_shared_mode_group if key.startswith(SHARED_HELD_PREFIX) else worker._run_calculator_step,
-                        steps if key.startswith(SHARED_HELD_PREFIX) else steps[0].name,
-                        sample,
-                    )
-                    for key, steps in units
-                ]
+            if self._layer_pool is None:
+                # Threads start lazily. Allow later layers to be wider than the first.
+                self._layer_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=len(worker._calculators), thread_name_prefix="JarvisCalculator"
+                )
+            futures = []
+            try:
+                for key, steps in units:
+                    shared_pack = key.startswith(SHARED_HELD_PREFIX)
+                    run = worker._run_shared_mode_group if shared_pack else worker._run_calculator_step
+                    argument = steps if shared_pack else steps[0].name
+                    futures.append(self._layer_pool.submit(Context().run, run, argument, sample))
                 for future in concurrent.futures.as_completed(futures):
                     future.result()
+            except BaseException:
+                # Preserve the old pool context manager's join barrier, including
+                # partial submission. A sibling can still be writing to its pack.
+                concurrent.futures.wait(futures)
+                raise
             return
         for key, steps in units:
             if key.startswith(SHARED_HELD_PREFIX):

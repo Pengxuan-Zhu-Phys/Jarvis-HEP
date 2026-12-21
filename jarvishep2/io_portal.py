@@ -8,6 +8,9 @@ caching, context construction, and HEP-facing error messages.
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import Context
 from collections.abc import Mapping
 from typing import Any
 
@@ -280,15 +283,102 @@ async def read_io_output(
     return await adapter.read_output(context, _adapter_spec(spec, path=resolved_path))
 
 
-def _run_coro_sync(coro: Any) -> Any:
+class _PortalExecutor(ThreadPoolExecutor):
+    """Track even jobs submitted via run_in_executor without an asyncio Task."""
+
+    def __init__(self) -> None:
+        super().__init__(thread_name_prefix="JarvisPortal")
+        self.pending: set[Future] = set()
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = super().submit(Context().run, fn, *args, **kwargs)
+        self.pending.add(future)
+        future.add_done_callback(self.pending.discard)
+        return future
+
+
+class PortalLoops:
+    """Worker-owned cache of idle loops, one per Calculator execution thread."""
+
+    def __init__(self) -> None:
+        self._idle: dict[threading.Thread, tuple[asyncio.AbstractEventLoop, _PortalExecutor]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _clean(loop: asyncio.AbstractEventLoop, executor: _PortalExecutor) -> bool:
+        # asyncio exposes tasks publicly but not timers, callbacks or unfinished
+        # executor work. Unknown loop implementations get one-shot semantics.
+        return (
+            not getattr(loop, "_ready", True)
+            and not getattr(loop, "_scheduled", True)
+            and not getattr(loop, "_asyncgens", True)
+            and getattr(loop, "_default_executor", None) is executor
+            and not executor.pending
+            and not asyncio.all_tasks(loop)
+        )
+
+    @staticmethod
+    def _discard(loop: asyncio.AbstractEventLoop, executor: _PortalExecutor) -> None:
+        # Match asyncio.run's cleanup on the calling thread while the Calculator
+        # still owns its pack, including Python 3.10 without asyncio.Runner.
+        try:
+            tasks = asyncio.all_tasks(loop)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.run_until_complete(loop.shutdown_default_executor())
+        finally:
+            loop.close()
+            # An adapter could have replaced the default executor.
+            executor.shutdown(wait=True)
+
+    def run(self, coro: Any) -> Any:
+        thread = threading.current_thread()
+        with self._lock:
+            cached = self._idle.pop(thread, None)
+        if cached is None:
+            loop = asyncio.new_event_loop()
+            executor = _PortalExecutor()
+            loop.set_default_executor(executor)
+        else:
+            loop, executor = cached
+        try:
+            # A fresh Task inherits this call's context, never a previous sample's.
+            result = loop.run_until_complete(coro)
+            reusable = self._clean(loop, executor)
+        except BaseException:
+            self._discard(loop, executor)
+            raise
+        if reusable:
+            with self._lock:
+                self._idle[thread] = (loop, executor)
+        else:
+            self._discard(loop, executor)
+        return result
+
+    def close(self) -> None:
+        """Called after the layer pool has joined. Only idle loops remain."""
+        with self._lock:
+            for loop, executor in self._idle.values():
+                loop.close()
+                executor.shutdown(wait=True)
+            self._idle.clear()
+
+
+def _run_coro_sync(coro: Any, loops: PortalLoops | None = None) -> Any:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
-    raise RuntimeError(
-        "Synchronous Portal I/O cannot run inside an active event loop; "
-        "use the async write_io_input/read_io_output helpers instead."
-    )
+        pass
+    else:
+        coro.close()
+        raise RuntimeError(
+            "Synchronous Portal I/O cannot run inside an active event loop; "
+            "use the async write_io_input/read_io_output helpers instead."
+        )
+    return loops.run(coro) if loops is not None else asyncio.run(coro)
 
 
 def write_io_input_sync(
@@ -297,8 +387,9 @@ def write_io_input_sync(
     *,
     context,
     path: str | None = None,
+    loops: PortalLoops | None = None,
 ) -> dict[str, Any]:
-    return _run_coro_sync(write_io_input(spec, data, context=context, path=path))
+    return _run_coro_sync(write_io_input(spec, data, context=context, path=path), loops)
 
 
 def read_io_output_sync(
@@ -306,8 +397,9 @@ def read_io_output_sync(
     *,
     context,
     path: str | None = None,
+    loops: PortalLoops | None = None,
 ) -> dict[str, Any]:
-    return _run_coro_sync(read_io_output(spec, context=context, path=path))
+    return _run_coro_sync(read_io_output(spec, context=context, path=path), loops)
 
 
 __all__ = [
