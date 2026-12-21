@@ -7,14 +7,13 @@ import json
 import os
 import signal
 import tempfile
-import threading
 import time
 import unittest
 from typing import Any
 from unittest import mock
 
 import numpy as np
-from fakeredis import TcpFakeServer
+from scan_redis import start_scan_redis as _start_tcp_fakeredis
 
 from jarvishep2.Sampling.sampler import SamplingVirtial
 from jarvishep2.core import Jarvis2Core
@@ -50,14 +49,6 @@ SAMPLING_VARIABLES = [
 ]
 
 LIKELIHOOD_EXPRESSIONS = [{"name": "LogL_Z", "expression": "z"}]
-
-
-def _start_tcp_fakeredis() -> tuple[TcpFakeServer, dict[str, Any]]:
-    server = TcpFakeServer(("127.0.0.1", 0))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address
-    return server, {"host": host, "port": port, "db": 0, "managed": False}
 
 
 def _normalize_database_records(records: list[dict[str, Any]]) -> list[dict[str, float]]:

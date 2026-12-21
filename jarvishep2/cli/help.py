@@ -522,14 +522,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not build LibDeps; require every declared library path to already exist",
     )
     run_p.add_argument(
-        "--manager-team",
-        action="store_true",
-        help=(
-            "Use the experimental five-manager runtime for this scan only. "
-            "Use dedicated Redis and Calculator directories. The default is TaskFactory."
-        ),
-    )
-    run_p.add_argument(
         "--skip-draw-flowchart",
         action="store_true",
         help="Skip workflow flowchart.json / flowchart.png export",

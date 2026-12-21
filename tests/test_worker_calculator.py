@@ -8,13 +8,12 @@ import glob
 import json
 import os
 import tempfile
-import threading
 import time
 import unittest
 from typing import Any
 
 import numpy as np
-from fakeredis import TcpFakeServer
+from scan_redis import start_scan_redis as _start_tcp_fakeredis
 
 from jarvishep2.Module.calculator import CalculatorModule
 from jarvishep2.Sampling.sampler import SamplingVirtial
@@ -107,14 +106,6 @@ EGGBOX_CALC_MODULE = {
 }
 
 LIKELIHOOD_EXPRESSIONS = [{"name": "LogL", "expression": "LogGauss(z, z, 1.0)"}]
-
-
-def _start_tcp_fakeredis() -> tuple[TcpFakeServer, dict[str, Any]]:
-    server = TcpFakeServer(("127.0.0.1", 0))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address
-    return server, {"host": host, "port": port, "db": 0, "managed": False}
 
 
 def _worker_config(tmpdir: str) -> dict[str, Any]:

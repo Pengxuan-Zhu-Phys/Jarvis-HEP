@@ -288,8 +288,8 @@ class _ScanDriver:
                 if core.factory is not None:
                     core.factory.raise_if_startup_failed()
                 if threaded and not archiver.is_alive():
-                    from jarvishep2.management.team import FiveManagerFactory
-                    if isinstance(core.factory, FiveManagerFactory) and time.monotonic() < deadline:
+                    from jarvishep2.runtime.factory import TaskFactory
+                    if isinstance(core.factory, TaskFactory) and time.monotonic() < deadline:
                         core.factory.archive_manager.notify()
                         time.sleep(0.05)
                         archiver = core.archiver

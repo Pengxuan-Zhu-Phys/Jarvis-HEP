@@ -165,7 +165,7 @@ class _RuntimeSupervisor:
         core.factory.wait_for_worker_startup()
         if archive is not None:
             archive.start(core)
-            core._logger.info("Manager Team active (FiveManagerFactory, experimental)")
+            core._logger.info("Manager Team active (TaskFactory)")
         if (core._resume_policy == "resume" or core.config.get("_check_modules_sample_layout")
                 or not uses_checkpoint_resume_protocol(core.config)):
             core._load_persisted_database_state(os.path.dirname(db_path))
@@ -436,7 +436,7 @@ class _RuntimeSupervisor:
         while not stop.wait(_SUPERVISE_TICK_SEC):
             now = time.monotonic()
             redis = core.redis
-            if redis is None or core._shutdown_done or core._interrupt_requested:
+            if redis is None or core._shutdown_done:
                 return
             if now >= next_refresh:
                 try:
@@ -447,6 +447,9 @@ class _RuntimeSupervisor:
                 except Exception as exc:
                     core._logger.warning("control lease refresh failed -> %s", exc)
                 next_refresh = now + refresh_interval
+            # Keep renewing the control lease until the archive is sealed.
+            if getattr(core, "_shutdown_in_progress", False) is True or core._interrupt_requested:
+                continue
             # Local check only. Never extend a stalled manager's work permit
             # from the independent control lease.
             factory = getattr(core, "factory", None)
@@ -470,8 +473,6 @@ class _RuntimeSupervisor:
                 self._ensure_managed_redis_alive(now=now)
             except Exception as exc:
                 core._logger.warning("managed redis liveness check failed -> %s", exc)
-            if core._interrupt_requested:
-                return
 
     def _start_control_lease_refresh(self) -> None:
         core = self._core
@@ -1137,7 +1138,9 @@ class _RuntimeSupervisor:
         factory = getattr(core, "factory", None)
         archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
         if archive is not None:
-            archive.configure(archiver_config, resolved_db_path)
+            if not archive.token and core._resume_policy == "resume":
+                archive.initial_results = core._persisted_records_count
+            archive.configure(archiver_config, resolved_db_path, resume=core._resume_policy == "resume")
         elif archiver_config.get("_archive_budget"):
             from jarvishep2.io.bucket_journal import configure
             configure(core.redis, archiver_config, resolved_db_path)
@@ -1185,6 +1188,8 @@ class _RuntimeSupervisor:
             core.archiver.start()
             core._logger.info("Archiver thread started (Jarvis-HEP.Archiver)")
         core._restore_archiver_persistence()
+        if archive is not None and factory.ready and archive.thread is None:
+            archive.start(core)
         return core.archiver
 
     def _restore_archiver_persistence(self) -> None:
@@ -1204,8 +1209,8 @@ class _RuntimeSupervisor:
         factory = getattr(core, "factory", None)
         archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
         if archive is not None and archive.restarts:
-            from jarvishep2.management.delivery import keys
-            return int(core.redis._ctrl().scard(keys(archive.epoch)[1]))
+            from jarvishep2.management.general import BOARD
+            return int(core.redis._ctrl().hget(BOARD, "archive_rows") or 0)
         counter = getattr(archiver, "records_written", 0)
         if hasattr(counter, "value"):
             return int(counter.value)
@@ -1258,6 +1263,8 @@ class _RuntimeSupervisor:
                 sig_name = signal.Signals(signum).name
             except Exception:
                 sig_name = str(signum)
+            if not core._interrupt_requested:
+                core._user_interrupt = True
             core._interrupt_requested = True
             try:
                 core._logger.warning(
@@ -1394,14 +1401,18 @@ class _RuntimeSupervisor:
                 except Exception as exc:
                     failed("sampler checkpoint shutdown", exc)
             producers_stopped = False
-            if (wait and getattr(core, "_scan_completed", False) is True
-                    and not core._interrupt_requested and core.archiver is not None
-                    and isinstance(core.factory, TaskFactory)):
+            interrupted = getattr(core, "_user_interrupt", False) is True
+            if wait and archive is not None and core.factory.manager is not None:
                 try:
-                    producers_stopped = core.factory.quiesce_workers() is True
+                    producers_stopped = core.factory.quiesce_workers(
+                        interrupted=interrupted,
+                    ) is True
                 except Exception as exc:
                     failed("worker quiesce", exc)
-            if not core._interrupt_requested:
+            # An explicit stop can leave unclaimed tasks for checkpoint replay.
+            # Only flush after all current writers have proved they are done.
+            drain = not core._interrupt_requested or (interrupted and producers_stopped)
+            if drain:
                 try:
                     core._finalize_sample_buckets()
                 except Exception as exc:
@@ -1414,9 +1425,9 @@ class _RuntimeSupervisor:
                 archiver = core.archiver
                 try:
                     if isinstance(archiver, ArchiverProcess):
-                        timeout = 5.0 if core._interrupt_requested else 30.0
+                        timeout = 30.0 if drain else 5.0
                         stopped = archiver.stop(
-                            wait=wait, timeout=timeout, drain=not core._interrupt_requested,
+                            wait=wait, timeout=timeout, drain=drain,
                             producers_stopped=producers_stopped,
                         )
                         archiver_stopped = not archiver.is_alive()
@@ -1426,7 +1437,7 @@ class _RuntimeSupervisor:
                             raise RuntimeError(f"Archiver exited with code {archiver.exitcode}")
                     else:
                         stopped = archiver.stop(
-                            wait=wait, drain=not core._interrupt_requested,
+                            wait=wait, drain=drain,
                             **({"producers_stopped": True} if producers_stopped else {}),
                         )
                         archiver_stopped = (
@@ -1458,7 +1469,7 @@ class _RuntimeSupervisor:
                     core._final_archived_records = None
                 if archiver_stopped:
                     core.archiver = None
-            if archive is not None and archiver_clean and producers_stopped and not errors:
+            if archive is not None and archive.token and archiver_clean and producers_stopped and drain and not errors:
                 try:
                     core._final_archived_records = archive.seal()
                 except Exception as exc:
@@ -1481,7 +1492,7 @@ class _RuntimeSupervisor:
                         refresh_install_control_summaries(getattr(core, "_install_control_modules", []))
                     finish_management(
                         core.factory,
-                        clean=archiver_clean and producers_stopped and not errors,
+                        clean=archiver_clean and producers_stopped and drain and not errors,
                     )
                 except Exception as exc:
                     failed("managed shutdown", exc)

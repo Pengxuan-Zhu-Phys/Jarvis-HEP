@@ -259,8 +259,9 @@ def test_default_factory_policy_matches_normalized_config():
     assert factory._watchdog.stale_sec == 60.0
     assert factory._watchdog.poll_interval_sec == 2.0
     assert factory._watchdog.inflight_idle_grace_sec == 30.0
-    with mock.patch.object(factory._watchdog, "start") as start:
-        factory.start_watchdog()
-    assert start.call_args.kwargs["stale_sec"] == 60.0
-    assert start.call_args.kwargs["poll_interval_sec"] == 2.0
-    assert start.call_args.kwargs["inflight_idle_grace_sec"] == 30.0
+    factory.start_watchdog()
+    assert factory.observe
+    assert factory._watchdog.stale_sec == 60.0
+    assert factory._watchdog.poll_interval_sec == 2.0
+    assert factory._watchdog.inflight_idle_grace_sec == 30.0
+    assert factory._watchdog_thread is None

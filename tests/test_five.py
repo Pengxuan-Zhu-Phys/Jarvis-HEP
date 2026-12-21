@@ -7,7 +7,7 @@ import pytest
 
 from jarvishep2.archiver import ArchiverProcess
 from jarvishep2.management.general import BOARD, PERMIT
-from jarvishep2.management.team import FiveManagerFactory
+from jarvishep2.runtime.factory import TaskFactory
 from scripts.benchmark_manager import private_redis
 from scripts.benchmark_manager_scan import run
 from test_manager_factory import (
@@ -19,17 +19,17 @@ from test_worker_failure import _wait_until
 
 
 @pytest.mark.parametrize("case", ["egg", "grid"])
-def test_five_then_legacy(case):
-    managed = run(case, 128, 2, five=True)
-    legacy = run(case, 128, 2)
-    assert managed["managers"] == 5 and legacy["managers"] == 0
-    assert legacy["hash"] == managed["hash"]
+def test_cli_and_python_use_same_manager_team(case):
+    managed = run(case, 128, 2, cli=True)
+    python = run(case, 128, 2)
+    assert managed["managers"] == 5 and python["managers"] == 5
+    assert python["hash"] == managed["hash"]
 
 
 def test_pauses_slow_isolation_and_two_exits(tmp_path, monkeypatch):
     with private_redis() as (client, root):
         cfg = {"url": f"unix://{root}/redis.sock"}
-        f = FiveManagerFactory(cfg)
+        f = TaskFactory(cfg)
         f.init_redis()
         q = f.redis
         assert q.claim_control_lock("test", ttl_sec=120)

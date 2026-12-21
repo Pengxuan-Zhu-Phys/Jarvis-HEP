@@ -964,6 +964,7 @@ class Jarvis2Core:
         """Execute a distributed scan; return a truthful :class:`RunOutcome` (D11.1)."""
         is_check = bool(check_modules)
         self._unit_check_run = is_check
+        self._user_interrupt = False
         self._scan_completed = False
         # Smoke is never a resume: leftover checkpoints must not fast-forward
         # Bridson/CSV indices into an existing DATABASE.
@@ -1055,6 +1056,8 @@ class Jarvis2Core:
                     )
             return outcome
         except KeyboardInterrupt:
+            if not self._interrupt_requested:
+                self._user_interrupt = True
             self._interrupt_requested = True
             try:
                 self._logger.warning(

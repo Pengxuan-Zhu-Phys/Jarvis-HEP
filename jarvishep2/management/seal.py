@@ -99,7 +99,9 @@ def verify(archive):
         raise RuntimeError("unconfirmed archive delivery")
     stats = q.fetch_sample_stats()
     total = int(stats.get("completed", 0)) + int(stats.get("failed", 0))
-    count = reconcile(archive, committed, total)
+    # Sampler checkpoint counts can lag append-only DATABASE history.
+    # Verify this epoch's results independently of the historical prefix.
+    count = reconcile(archive, committed, total - archive.initial_results)
     if archive.first_bucket and not archive.journal:
         raise RuntimeError("missing SAMPLE journal")
     if not archive.journal and next(q.r.hscan_iter(BOARD, match="bucket/*", count=256), None):

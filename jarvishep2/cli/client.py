@@ -76,8 +76,7 @@ def _help_requested(argv: list[str]) -> bool:
 def normalize_argv(argv: list[str] | None) -> list[str]:
     """Rewrite explicit legacy flags into subcommands.
 
-    A bare path is not a run alias. A leading YAML path with an explicit
-    --manager-team selects run. Other shortcuts retain their meanings. Help
+    A bare path is not a run alias. Help
     requests are decided in ``main`` before this rewrite.
     """
     args = list(sys.argv[1:] if argv is None else argv)
@@ -87,9 +86,6 @@ def normalize_argv(argv: list[str] | None) -> list[str]:
     if head in _SUBCOMMANDS or head.startswith("-"):
         return args
 
-    options = args[:args.index("--")] if "--" in args else args
-    if head.lower().endswith((".yaml", ".yml")) and "--manager-team" in options:
-        return ["run", *args]
     if "--plot" in args:
         rest = [a for a in args[1:] if a != "--plot"]
         return ["plot", head, *rest]
@@ -587,7 +583,6 @@ def dispatch(args: argparse.Namespace) -> int:
         return dispatch_run(
             str(task or ""),
             resume=bool(args.resume),
-            manager_team=bool(getattr(args, "manager_team", False)),
             check_modules=False,
             skip_draw_flowchart=bool(getattr(args, "skip_draw_flowchart", False)),
             console_level=str(getattr(args, "console_level", "WARNING") or "WARNING"),

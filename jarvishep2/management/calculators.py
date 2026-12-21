@@ -37,6 +37,24 @@ class Pool:
         return self.key + ":free:" + mode
 
 
+def _sample_local(module):
+    """A shared program tree is not a shared work directory for @Sdir calls."""
+    if module.get("clone_shadow") is not False or module.get("installation") or module.get("initialization"):
+        return False
+    execution = module.get("execution") or {}
+    commands = execution.get("commands") or []
+    if not commands or any(not isinstance(c, dict) or c.get("cwd") != "@Sdir" for c in commands):
+        return False
+    for kind in ("input", "output"):
+        for entry in execution.get(kind) or ():
+            if not isinstance(entry, dict):
+                return False
+            path = Path(str(entry.get("path", "")))
+            if path.parts[:1] != ("@Sdir",) or ".." in path.parts:
+                return False
+    return True
+
+
 def inventory(config, epoch):
     modules = _modules(config)
     sizes = resolve_calculator_pools(config)
@@ -56,7 +74,8 @@ def inventory(config, epoch):
         for i in range(1, slots + 1):
             pack = format_calc_pack_id(i, slots=slots)
             path = Path(template.replace("@PackID", pack)).resolve()
-            identity = (name, pack)
+            # Only share identical source roots, never nested work trees.
+            identity = ("source", path) if _sample_local(module) and not info else (name, pack)
             for root, owner in roots.items():
                 if owner != identity and (
                     root == path or root in path.parents or path in root.parents

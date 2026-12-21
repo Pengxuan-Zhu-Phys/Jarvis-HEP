@@ -775,11 +775,11 @@ def test_stale_controller_failure_cannot_revoke_successor(rig):
 
 def test_outer_supervision_does_not_renew_stalled_manager(rig):
     from jarvishep2.runtime._runtime_supervisor import _RuntimeSupervisor
-    from jarvishep2.management.team import CandidateFactory
+    from jarvishep2.runtime.factory import TaskFactory
 
     q, m = rig
     activate(q, m)
-    f = CandidateFactory()
+    f = TaskFactory()
     f.manager = m
     f.ready = True
     m.progress -= m.ttl_ms / 1000 + 1
@@ -856,13 +856,13 @@ def test_worker_activation_requires_live_permit_and_generation(rig, monkeypatch)
 
 @pytest.mark.parametrize("failure", ["stale", "interrupted", "alias"])
 def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
-    from jarvishep2.management.team import CandidateFactory
+    from jarvishep2.runtime.factory import TaskFactory
     from jarvishep2.runtime import _runtime_supervisor as runtime
 
     server.flushdb()
     q = RedisQueue(client=server)
     assert q.claim_control_lock("run")
-    factory = CandidateFactory({})
+    factory = TaskFactory({})
     core = Mock(
         factory=factory, redis=q, config={}, runtime={}, _control_lock_owner="run"
     )
@@ -908,7 +908,7 @@ def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
         assert not (root / ".jarvis_install.json.jarvis-owner").exists()
     if failure == "interrupted":
         with pytest.raises(FileExistsError):
-            CandidateFactory.reserve_calculators(
+            TaskFactory.reserve_calculators(
                 Mock(redis=q, _reservation=None), dict(config, control_lock_owner="run")
             )
 

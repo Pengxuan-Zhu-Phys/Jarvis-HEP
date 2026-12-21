@@ -74,6 +74,19 @@ def test_reconciliation_checks_identity_not_counts(rig, tmp_path, monkeypatch, c
         verify(a)
 
 
+def test_resume_replays_history_but_rejects_a_second_current_write(tmp_path, monkeypatch):
+    from jarvishep2.management import archive_index
+
+    monkeypatch.setattr(archive_index, "rows", lambda _: iter(["a", "b", "a"]))
+    path = archive_index.create(str(tmp_path / "samples.hdf5"), resume=True)
+    args = (path, "token", "writer", [{"uuid": "a"}], ["wire"], "scan", False)
+    archive_index.prepare(*args)
+    with pytest.raises(RuntimeError, match="duplicate archive UUID"):
+        archive_index.prepare(*args)
+    with archive_index.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM expected").fetchone() == (4,)
+
+
 def test_index_rejects_duplicate_historical_ids(tmp_path, monkeypatch):
     from jarvishep2.management import archive_index
 

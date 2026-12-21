@@ -46,9 +46,12 @@ class DirectoryGuard:
                     raise ValueError(f"shared install control: {path}")
         for path, name in controls.items():
             yield name, "control", str(path)
+        guarded = set()
         for pool in self.calculators.pools.values():
             for pack, path in pool.paths.items():
-                yield pool.name, pack, path
+                if path not in guarded:
+                    guarded.add(path)
+                    yield pool.name, pack, path
 
     def verify(self):
         if not self._sealed:

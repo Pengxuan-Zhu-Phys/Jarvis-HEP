@@ -15,7 +15,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
-from fakeredis import TcpFakeServer
+from scan_redis import start_scan_redis as _start_tcp_fakeredis
 
 from jarvishep2.Sampling.Source.MCMC.config_contract import parse_common_chain_counts
 from jarvishep2.Sampling.Source.MCMC.dram_chain import DRAMChain
@@ -32,14 +32,6 @@ from jarvishep2.distributor import Distributor, STATELESS_METHODS
 from jarvishep2.factory import TaskFactory
 from jarvishep2.redis_queue import make_fakeredis_queue
 from jarvishep2.testing.eggbox import eggbox2d_numpy
-
-
-def _start_tcp_fakeredis() -> tuple[TcpFakeServer, dict]:
-    server = TcpFakeServer(("127.0.0.1", 0))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address
-    return server, {"host": host, "port": port, "db": 0, "managed": False}
 
 
 def _flat_vars(names: list[str], lo: float = 0.0, hi: float = 1.0) -> list[dict[str, Any]]:

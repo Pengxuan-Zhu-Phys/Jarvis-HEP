@@ -13,7 +13,7 @@ import unittest
 from typing import Any
 
 import numpy as np
-from fakeredis import TcpFakeServer
+from scan_redis import start_scan_redis as _start_tcp_fakeredis
 
 from jarvishep2.Sampling.Source.MCMC.engine_demcmc import DEMCMCChain
 from jarvishep2.Sampling.Source.MCMC.engine_ensemble import EnsembleChain
@@ -22,14 +22,6 @@ from jarvishep2.core import Jarvis2Core
 from jarvishep2.distributor import Distributor, STATELESS_METHODS
 from jarvishep2.factory import TaskFactory
 from jarvishep2.redis_queue import make_fakeredis_queue
-
-
-def _start_tcp_fakeredis() -> tuple[TcpFakeServer, dict]:
-    server = TcpFakeServer(("127.0.0.1", 0))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address
-    return server, {"host": host, "port": port, "db": 0, "managed": False}
 
 
 def _flat_vars(names: list[str], lo: float = 0.0, hi: float = 1.0) -> list[dict[str, Any]]:

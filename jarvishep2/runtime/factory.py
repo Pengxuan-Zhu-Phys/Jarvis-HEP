@@ -18,7 +18,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from jarvishep2.calculator_pools import register_calculator_pools
+from jarvishep2.management.team import ManagerTeam
 from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.redis_queue import RedisQueue
 from jarvishep2.runtime_config import WATCHDOG_DEFAULTS
@@ -665,7 +665,7 @@ class _Watchdog:
         self._factory._handle_worker_failure(worker, reason=reason)
 
 
-class TaskFactory:
+class TaskFactory(ManagerTeam):
     """Worker lifecycle + monitor + watchdog for Jarvis-HEP V2.
 
     Prefer constructing an instance and holding it on ``Jarvis2Core.factory``.
@@ -677,7 +677,7 @@ class TaskFactory:
     read-only monitor snapshots (invariant #6 — one Sample per Worker).
 
     Internals (D9.4): ``_MonitorLoop`` owns snapshot collection; ``_Watchdog``
-    owns dead-Worker recovery. Public methods stay on this facade.
+    reports observations to WorkerManager. Public methods stay on this facade.
     """
 
     _instance: TaskFactory | None = None
@@ -717,6 +717,7 @@ class TaskFactory:
         self._archive_admission = None
         self._startup_failure: str | None = None
         self._startup_lock = threading.RLock()
+        self._init_management()
 
     @staticmethod
     def _launch_worker(worker: Worker) -> None:
@@ -754,6 +755,7 @@ class TaskFactory:
         error = self.poll_startup_failure()
         if error:
             raise RuntimeError(error)
+        self.check_management()
 
     def _wait_for_worker_startup(self, workers: list[Worker], timeout: float) -> None:
         pending = [worker for worker in workers if callable(getattr(worker, "startup_status", None))]
@@ -773,17 +775,6 @@ class TaskFactory:
                 raise RuntimeError(f"Worker initialization timed out after {timeout:g}s")
             if pending:
                 time.sleep(0.05)
-
-    def wait_for_worker_startup(self, *, timeout: float = 120.0) -> None:
-        """Wait after other services spawn, so startup can proceed concurrently."""
-        try:
-            self._wait_for_worker_startup(list(self.workers), timeout)
-        except Exception:
-            self._scan_mode = "stopping"
-            self.stop_all_workers(graceful=True, join_timeout=5.0)
-            for worker in self.workers:
-                worker.close_startup_report()
-            raise
 
     @classmethod
     def get_instance(cls, redis_config: dict[str, Any] | None = None) -> TaskFactory:
@@ -828,61 +819,6 @@ class TaskFactory:
         )
         return epoch
 
-    def start_workers(self, n: int, **worker_kwargs: Any) -> list[Worker]:
-        """Spawn ``n`` Worker processes via the spawn context.
-
-        Each :class:`Worker` receives only picklable connection settings derived
-        from the control-process queue; child Workers open their own Redis clients
-        in ``run()``.
-
-        Raises:
-            RuntimeError: If Redis is not initialized or workers are already running.
-        """
-        if n <= 0:
-            return []
-        if self.redis is None:
-            raise RuntimeError(
-                "TaskFactory.init_redis() must be called before start_workers()"
-            )
-
-        alive = self._alive_workers()
-        if alive:
-            raise RuntimeError(
-                f"start_workers refused: {len(alive)} worker process(es) already running"
-            )
-        self.workers = [worker for worker in self.workers if worker.is_alive()]
-
-        redis_config = self.redis.connection_config()
-        shared_config = dict(worker_kwargs)
-        self._redis_connection_config = dict(redis_config)
-        self._worker_spawn_template = copy.deepcopy(shared_config)
-        register_calculator_pools(self.redis, shared_config)
-        started: list[Worker] = []
-        self._startup_failure = None
-        try:
-            for worker_id in range(n):
-                config = copy.deepcopy(shared_config)
-                worker = Worker(worker_id, redis_config, config)
-                self._launch_worker(worker)
-                started.append(worker)
-                self.workers.append(worker)
-        except BaseException:
-            self._scan_mode = "stopping"
-            self.stop_all_workers(graceful=True, join_timeout=5.0)
-            for worker in started:
-                close = getattr(worker, "close_startup_report", None)
-                if callable(close):
-                    close()
-            raise
-        self._workers_total = max(int(getattr(self, "_workers_total", 0) or 0), n)
-        if self._run_started_at is None:
-            self._run_started_at = time.time()
-        self._peak_workers_alive = max(
-            self._peak_workers_alive, len(self._alive_workers())
-        )
-        self._logger.info("started %d worker process(es)", len(started))
-        return started
-
     def get_run_metrics(self) -> dict[str, Any]:
         """Project run counters for run_summary (WP-D5.2). Honest ``None`` for untracked."""
         submitted = 0
@@ -916,6 +852,9 @@ class TaskFactory:
         """Stop all tracked Workers; SIGTERM first, then guaranteed SIGKILL fallback."""
         if not self.workers:
             return
+        if graceful and self.manager is not None:
+            self.quiesce_workers(interrupted=True, timeout=join_timeout)
+            return
         if graceful:
             self.request_worker_shutdown()
             for worker in self.workers:
@@ -934,7 +873,9 @@ class TaskFactory:
                 "failed to stop Worker pid(s): %s",
                 [worker.pid for worker in survivors],
             )
-        self.workers = survivors
+        # A dead managed process still owns its registration until recovery.
+        if self.manager is None:
+            self.workers = survivors
 
     def request_worker_shutdown(self) -> None:
         """Signal live Workers to stop after the current Sample."""
@@ -1033,7 +974,7 @@ class TaskFactory:
         pause_grace_sec: float = 60.0,
         inflight_idle_grace_sec: float = WATCHDOG_DEFAULTS["inflight_idle_grace_sec"],
     ) -> None:
-        """Launch the Worker watchdog (WP-D6.1 / D26.1 PB-11)."""
+        """Configure observations. Only the manager loop can recover Workers."""
         self._respawn_cooldown_sec_base = max(0.0, float(respawn_cooldown_sec_base))
         self._respawn_cooldown_sec_cap = max(0.0, float(respawn_cooldown_sec_cap))
         self._death_window_sec = max(1.0, float(death_window_sec))
@@ -1041,14 +982,13 @@ class TaskFactory:
         self._death_rate_frac = max(0.0, float(death_rate_frac))
         self._degraded_frac = max(0.0, float(degraded_frac))
         self._pause_grace_sec = max(0.0, float(pause_grace_sec))
-        self._watchdog.start(
-            enabled=enabled,
-            stale_sec=stale_sec,
-            poll_interval_sec=poll_interval_sec,
-            max_sample_retries=max_sample_retries,
-            inflight_idle_grace_sec=inflight_idle_grace_sec,
-        )
-
+        self.observe = enabled
+        self._watchdog.stale_sec = max(1.0, float(stale_sec))
+        self._watchdog.poll_interval_sec = max(0.1, float(poll_interval_sec))
+        self._watchdog.inflight_idle_grace_sec = max(0.0, float(inflight_idle_grace_sec))
+        self._watchdog.max_sample_retries = max(0, int(max_sample_retries))
+        if self.manager:
+            self.tasks.retries = self._watchdog.max_sample_retries
     @staticmethod
     def _heartbeat_timestamp(heartbeat: dict[str, Any]) -> float:
         return _Watchdog.heartbeat_timestamp(heartbeat)
@@ -1463,20 +1403,24 @@ class TaskFactory:
                     mode,
                 )
 
-    def quiesce_workers(self, *, wait: bool = True) -> bool:
-        """Stop result producers while keeping their Redis queues available."""
-        self._scan_mode = "stopping"
-        self.request_worker_shutdown()
-        if getattr(self, "_archive_admission", None) is not None:
-            self._archive_admission.join()
-        watchdog_stopped = self._watchdog.stop()
-        self.stop_all_workers(graceful=wait)
-        return watchdog_stopped and not self.workers
-
     def shutdown(self, *, wait: bool = True) -> None:
         """Stop monitor, signal Workers, join, and close the Redis connection."""
         self._monitor.stop()
-        self.quiesce_workers(wait=wait)
+        if self.manager is not None:
+            self.manager.stop()
+        if not self.drained:
+            try:
+                self.quiesce_workers(wait=wait)
+            except Exception:
+                self.stop_all_workers(graceful=False)
+                raise
+        if self._own_lease and self.redis is not None:
+            try:
+                if self.manager and not self.closed:
+                    self.finish_management(clean=True)
+            finally:
+                self.redis.release_control_lock(self._own_lease)
+                self._own_lease = None
         for worker in self.workers:
             close = getattr(worker, "close_startup_report", None)
             if callable(close):

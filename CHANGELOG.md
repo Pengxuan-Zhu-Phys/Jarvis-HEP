@@ -16,17 +16,15 @@ the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 - Detach Calculator sample logs after failed installation or initialization.
   Reuse an already installed ordinary PackID without reopening its installation
   log or reading its stamp. Shared modes still check the on-disk stamp.
-- Try the experimental Manager Team with `Jarvis run TASK.yaml --manager-team`
-  or `Jarvis TASK.yaml --manager-team`. The flag applies to one scan, uses the
-  existing YAML and Worker count, and leaves `TaskFactory` as the default.
-- The five managers coordinate scan control, task retries, Worker replacement,
-  Calculator directory ownership and archive delivery. They reject results from
-  revoked attempts, quarantine Calculator directories when a writer may still be
-  active, and reconcile archived records before reporting success.
-- Use a dedicated Redis instance and exclusive Calculator directories for
-  [Manager Team trials](.github/reviews/2026-12-20/five/README.md#用真实任务试跑五方).
-  A failed managed scan does not restart under the default runtime. Checkpoint
-  behavior is unchanged.
+- Run every scan with the five managers through `Jarvis run TASK.yaml`.
+  Remove the experimental `--manager-team` flag and its path shortcut.
+  Existing task cards, Worker counts and internal Watchdog defaults still apply.
+  Python scans and module checks use the same `TaskFactory`.
+- Coordinate task retries, Worker replacement, Calculator ownership and archive
+  delivery under one controller. Quarantine unconfirmed writers. On a clean
+  interrupt, finish active calls and verify archived rows before releasing
+  ownership. Resume accepts checkpoint replays of historical UUIDs while
+  rejecting duplicate writes within the new run.
 - Limit unflushed scan results to 8,192 rows and 64 MiB of encoded payloads.
   Workers wait for capacity before publishing results. Oversized results and
   waits exceeding 60 seconds report an error. These limits do not cap process RSS.

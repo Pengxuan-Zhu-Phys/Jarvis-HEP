@@ -11,13 +11,12 @@ import json
 import os
 import signal
 import tempfile
-import threading
 import time
 import unittest
 from typing import Any
 
 import numpy as np
-from fakeredis import TcpFakeServer
+from scan_redis import start_scan_redis as _start_tcp_fakeredis
 
 from jarvishep2.Sampling.adaptive_bridson import (
     AdaptiveBridsonSampler,
@@ -37,14 +36,6 @@ from jarvishep2.mp_context import get_spawn_context
 from jarvishep2.process_cleanup import kill_jarvis_processes, list_running_scans
 from jarvishep2.database import read_persisted_uuids
 from jarvishep2.redis_queue import FEEDBACK_QUEUE, make_fakeredis_queue
-
-
-def _start_tcp_fakeredis() -> tuple[TcpFakeServer, dict]:
-    server = TcpFakeServer(("127.0.0.1", 0))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address
-    return server, {"host": host, "port": port, "db": 0, "managed": False}
 
 
 def _flat_vars(names: list[str]) -> list[dict[str, Any]]:

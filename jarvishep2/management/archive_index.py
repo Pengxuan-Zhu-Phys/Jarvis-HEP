@@ -61,7 +61,7 @@ def connect(path):
             yield db
 
 
-def create(database):
+def create(database, *, resume=False):
     root = Path(database).parent
     root.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(prefix=".archive-", suffix=".sqlite", dir=root,
@@ -69,7 +69,11 @@ def create(database):
         path = f.name
     try:
         with connect(path) as db:
-            db.execute("CREATE TABLE expected(uid TEXT UNIQUE NOT NULL, digest BLOB)")
+            db.execute("CREATE TABLE expected(uid TEXT NOT NULL, digest BLOB)")
+            # Checkpoint replay appends rows, including historical UUIDs. Only
+            # this run's rows have a digest. Never accept a second live write.
+            where = " WHERE digest IS NOT NULL" if resume else ""
+            db.execute("CREATE UNIQUE INDEX by_uuid ON expected(uid)" + where)
             db.execute("CREATE TABLE history(n INTEGER NOT NULL)")
             db.execute("""CREATE TABLE intent(token TEXT, writer TEXT, base INTEGER,
                         n INTEGER, wires BLOB, durable INTEGER, scan TEXT, publish INTEGER)""")
@@ -128,7 +132,7 @@ def reconcile(archive, committed, total=None, *, repair=False):
             if actual % 256 == 0:
                 archive.progress = time.monotonic()
         complete = expected.fetchone() is None
-        if complete and actual == prior + acked and (total is None or total == actual):
+        if complete and actual == prior + acked and (total is None or total == acked):
             if intent and (not intent[5] or intent[0] != _redis_text(receipt)):
                 raise RuntimeError("archive receipt token mismatch")
             return acked

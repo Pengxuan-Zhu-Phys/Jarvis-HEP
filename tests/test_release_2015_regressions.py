@@ -221,20 +221,27 @@ def test_monitor_attach_failures_are_json(failure):
 
 def test_partial_spawn_failure_stops_already_started_workers():
     from jarvishep2.runtime.factory import TaskFactory
-    factory = TaskFactory()
-    factory.redis = make_fakeredis_queue()
+    from scan_redis import start_scan_redis
+
+    server, config = start_scan_redis()
+    factory = TaskFactory(config)
     started = []
-    class FakeWorker:
-        def __init__(self, worker_id, *args):
-            self.worker_id = worker_id
-        def start(self):
-            if self.worker_id == 1:
-                raise OSError('spawn failed')
-            started.append(self)
-        def is_alive(self):
-            return True
-    with patch('jarvishep2.runtime.factory.Worker', FakeWorker), patch.object(factory, 'stop_all_workers') as stop:
-        with pytest.raises(OSError, match='spawn failed'):
-            factory.start_workers(2)
-        assert factory.workers == started
-        stop.assert_called_once()
+    launch = factory._launch_worker
+
+    def fail_second(worker):
+        if worker.worker_id == 1:
+            raise OSError("spawn failed")
+        launch(worker)
+        started.append(worker)
+
+    try:
+        factory.init_redis()
+        with patch.object(factory, "_launch_worker", fail_second):
+            with pytest.raises(OSError, match="spawn failed"):
+                factory.start_workers(2)
+        assert len(started) == 1 and not started[0].is_alive()
+        assert not factory.workers
+        factory.shutdown()
+    finally:
+        server.shutdown()
+        server.server_close()

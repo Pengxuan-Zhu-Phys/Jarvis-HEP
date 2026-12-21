@@ -13,7 +13,7 @@ from statistics import median
 import time
 import threading
 from types import SimpleNamespace
-from jarvishep2.management.team import FiveManagerFactory
+from jarvishep2.runtime.factory import TaskFactory
 from jarvishep2.management.workers import WorkerManager
 from jarvishep2.management.recovery import Recovery
 
@@ -63,7 +63,7 @@ def measure(client, root, blocked, count, workers, shared):
     margin = []
     release = threading.Event()
     started = threading.Event()
-    factory = FiveManagerFactory()
+    factory = TaskFactory()
     factory.redis, factory.manager = q, manager
     factory.staff = WorkerManager(factory, manager, workers + 1, {})
     factory.recovery = Recovery(factory.staff, None, cm)

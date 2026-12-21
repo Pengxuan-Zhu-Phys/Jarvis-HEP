@@ -28,8 +28,9 @@ class ArchiveManager:
     token = ""
     sealed = False
     records = 0
+    initial_results = 0
 
-    def configure(self, config, path):
+    def configure(self, config, path, *, resume=False):
         from pathlib import Path
         from jarvishep2.management.delivery import bind
         from jarvishep2.management.archive_index import create
@@ -40,7 +41,7 @@ class ArchiveManager:
             raise RuntimeError("archive stopping")
         if not self.token:
             self.database = str(Path(path).resolve())
-            self.index = create(self.database)
+            self.index = create(self.database, resume=resume)
             meta = q.sample_pack_pressure()
             self.first_bucket = (
                 int(meta.get("current", 1))

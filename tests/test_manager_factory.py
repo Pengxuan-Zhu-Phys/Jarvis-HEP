@@ -6,7 +6,7 @@ import shutil
 import pytest
 
 from jarvishep2.management.general import BOARD
-from jarvishep2.management.team import CandidateFactory
+from jarvishep2.runtime.factory import TaskFactory
 from scripts.benchmark_manager import private_redis
 from scripts.benchmark_manager_scan import run
 from test_layer_concurrency import _slow_calc_module
@@ -23,7 +23,7 @@ pytestmark = [
 @contextmanager
 def running(config, count=1):
     with private_redis() as (client, root):
-        factory = CandidateFactory({"url": f"unix://{root}/redis.sock"})
+        factory = TaskFactory({"url": f"unix://{root}/redis.sock"})
         factory.init_redis()
         q = factory.redis
         assert q.claim_control_lock("test", ttl_sec=120)
@@ -51,10 +51,9 @@ def running(config, count=1):
 
 
 def test_real_scan_drains_before_lease_release():
-    base = run("egg", 128, 2)
-    candidate = run("egg", 128, 2, candidate=True)
-    assert candidate["inspections"] > 0
-    assert base["hash"] == candidate["hash"]
+    scan = run("egg", 128, 2)
+    assert scan["inspections"] > 0 and scan["archive_checks"] > 0
+    assert scan["count"] == scan["unique"] == 128
 
 
 def test_replace_dead_worker_and_reject_old_reports(tmp_path):

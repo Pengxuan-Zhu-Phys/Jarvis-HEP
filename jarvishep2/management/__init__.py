@@ -1,1 +1,1 @@
-"""Candidate Factory management protocol. No global activation or import-time threads."""
+"""Run-scoped Factory managers. Importing this package starts no threads."""

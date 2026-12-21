@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import os
 import tempfile
-import threading
 import unittest
 from typing import Any
 
 import numpy as np
-from fakeredis import TcpFakeServer
+from scan_redis import start_scan_redis as _start_tcp_fakeredis
 
 from jarvishep2.Module.nuisance import (
     NuisanceExpressionRegistry,
@@ -26,14 +25,6 @@ from jarvishep2.flowchart import build_flowchart_scene_from_config
 from jarvishep2.sample import Sample
 from jarvishep2.worker import Worker
 from jarvishep2.workflow import build_execution_plan, execution_plan_template
-
-
-def _start_tcp_fakeredis() -> tuple[TcpFakeServer, dict]:
-    server = TcpFakeServer(("127.0.0.1", 0))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    host, port = server.server_address
-    return server, {"host": host, "port": port, "db": 0, "managed": False}
 
 
 class RegistryUnitTests(unittest.TestCase):
