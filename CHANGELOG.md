@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Restrict Watchdog to observations. A stale heartbeat cannot trigger a
+  process kill, task retry or PackID release. Retry only a revoked attempt
+  after the manager has checked for outstanding writers.
 - Read Calculator occupancy and Worker ownership from the current manager
   epoch in external monitors. Count quarantined packs separately from free slots.
 - Record rejected Calculator points as failed samples after confirmed execution

@@ -719,10 +719,10 @@ class WorkerMVPTests(unittest.TestCase):
             alive["value"] = False
 
         factory.workers = [worker]
-        factory._watchdog.force_stop_worker = mock.Mock(side_effect=force_stop)
+        factory._force_stop_worker = mock.Mock(side_effect=force_stop)
         factory.stop_all_workers(graceful=False)
 
-        factory._watchdog.force_stop_worker.assert_called_once_with(worker)
+        factory._force_stop_worker.assert_called_once_with(worker)
         self.assertEqual(factory.workers, [])
 
     def test_worker_heartbeat_exposes_file_operation_pid_for_orphan_reaping(self) -> None:

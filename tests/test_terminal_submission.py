@@ -7,7 +7,7 @@ from redis.exceptions import ResponseError
 from jarvishep2.queue.redis_queue import (
     ARCHIVE_QUEUE, FEEDBACK_QUEUE, OP_COUNT, SAMPLE_STATS, RedisQueue, make_fakeredis_queue,
 )
-from jarvishep2.runtime.factory import _Watchdog
+from jarvishep2.management.tasks import TaskManager
 from jarvishep2.runtime.worker import Worker, submit_terminal_result
 from jarvishep2.sample import Sample
 from test_archive_backpressure import admission_redis as admission_redis
@@ -21,8 +21,8 @@ def claim(queue, uuid="A", retries=0):
     return queue.pull_task_to_inflight("0", timeout=1)
 
 
-def watchdog(queue, **config):
-    return _Watchdog(SimpleNamespace(redis=queue, _worker_spawn_template=config))
+def retry_manager(queue, **config):
+    return TaskManager(queue, config, 3)
 
 
 def test_legacy_feedback_error_never_sets_ack_flag():
@@ -55,7 +55,7 @@ def test_reply_lost_after_commit_cannot_publish_or_requeue_twice(codec, monkeypa
     with pytest.raises(ConnectionError):
         worker._stage_and_submit(Sample(uuid="A", sample_index=7, status="Completed"))
     assert not worker._inflight_submitted
-    assert not watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert not retry_manager(queue)._retry_attempts(queue, "0")
     assert not commit("0", task, {"uuid": "A"}, None)
     assert queue.r.llen(ARCHIVE_QUEUE) == 1
     assert queue.poll_feedback_batch(2) == [
@@ -68,16 +68,16 @@ def test_reply_lost_after_commit_cannot_publish_or_requeue_twice(codec, monkeypa
 def test_exhaustion_failure_preserves_ownership_until_feedback_can_commit():
     queue = make_fakeredis_queue()
     task = claim(queue, retries=3)
-    recovery = watchdog(queue, completion_feedback=True)
+    recovery = retry_manager(queue, completion_feedback=True)
     queue.r.set(FEEDBACK_QUEUE, "invalid-list")
     with pytest.raises(ResponseError, match="WRONGTYPE"):
-        recovery.requeue_in_flight_task({}, worker_id="0")
+        recovery._retry_attempts(queue, "0")
     assert queue.get_inflight_task("0") == task
     assert queue.r.llen(ARCHIVE_QUEUE) == 0
     assert int(queue.r.hget(SAMPLE_STATS, "running")) == 1
     queue.r.delete(FEEDBACK_QUEUE)
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert not recovery._retry_attempts(queue, "0")
+    assert not recovery._retry_attempts(queue, "0")
     assert int(queue.r.hget(SAMPLE_STATS, "failed")) == 1
     assert int(queue.r.hget(SAMPLE_STATS, "running")) == 0
     assert queue.pull_result(timeout=1)["sample_index"] == 7
@@ -97,20 +97,20 @@ def test_real_redis_attempt_ownership_and_chain_feedback(admission_redis, codec)
     queue = RedisQueue({"codec": codec}, client=client)
     queue.init_archive_admission("test", 1)
     old = claim(queue, retries=2)
-    recovery = watchdog(queue, plugin_feedback_version=1)
-    assert recovery.requeue_in_flight_task({}, worker_id="0")
+    recovery = retry_manager(queue, plugin_feedback_version=1)
+    assert recovery._retry_attempts(queue, "0")
     current = queue.pull_task_to_inflight("0")
     assert current["_retry_count"] == 3
     assert not queue.commit_inflight_result("0", old, {"uuid": "A"}, None)
     chain = current["feedback_queue"]
     client.set(chain, "wrong-type")
     with pytest.raises(redis.ResponseError, match="WRONGTYPE"):
-        recovery.requeue_in_flight_task({}, worker_id="0")
+        recovery._retry_attempts(queue, "0")
     assert queue.get_inflight_task("0") == current
     assert client.llen(ARCHIVE_QUEUE) == 0
     assert int(client.hget(SAMPLE_STATS, "running")) == 1
     client.delete(chain)
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert not recovery._retry_attempts(queue, "0")
     assert queue.get_inflight_task("0") is None
     assert client.llen(FEEDBACK_QUEUE) == 0
     failure = queue.pull_feedback(queues=[chain])
@@ -123,7 +123,7 @@ def test_real_redis_attempt_ownership_and_chain_feedback(admission_redis, codec)
         {"uuid": "B", "status": "Completed", "observables": {"LogL": -2.0}},
         worker_id="0", task=next_task,
     )
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert not recovery._retry_attempts(queue, "0")
     assert queue.pull_feedback(queues=[chain])["logL"] == -2.0
     assert queue.pull_result()["uuid"] == "B"
     assert int(client.hget(SAMPLE_STATS, "completed")) == 1
@@ -147,7 +147,7 @@ def test_worker_feedback_encoding_failure_leaves_task_for_retry(monkeypatch):
     assert not worker._inflight_submitted
     assert queue.get_inflight_task("0") == task
     assert queue.r.llen(ARCHIVE_QUEUE) == queue.r.llen(FEEDBACK_QUEUE) == 0
-    assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert retry_manager(queue)._retry_attempts(queue, "0")
     assert int(queue.r.hget(SAMPLE_STATS, "running")) == 0
     assert queue.pull_task_to_inflight("0")["_retry_count"] == 1
 
@@ -202,7 +202,7 @@ def test_lost_claim_reply_keeps_accounting_recoverable(admission_redis, admissio
     assert queue.get_inflight_task("0")["uuid"] == "A"
     assert client.sismember(INFLIGHT_UUIDS, "A")
     assert queue.fetch_sample_stats()["running"] == 1
-    assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert retry_manager(queue)._retry_attempts(queue, "0")
     assert queue.fetch_sample_stats()["running"] == 0
     assert not client.sismember(INFLIGHT_UUIDS, "A")
     assert queue.pull_task_to_inflight("0")["_retry_count"] == 1
@@ -216,7 +216,7 @@ def test_delayed_occupancy_cannot_count_a_replacement_attempt():
     raw = queue.r.lindex(key, 0)
     assert queue._run_occupancy(key, raw)["uuid"] == "A"
     assert queue.fetch_sample_stats()["running"] == 1
-    assert watchdog(queue).requeue_in_flight_task({}, worker_id="0")
+    assert retry_manager(queue)._retry_attempts(queue, "0")
     assert queue.pull_task_to_inflight("0")["_retry_count"] == 1
     assert queue._run_occupancy(key, raw) is None
     assert queue.fetch_sample_stats()["running"] == 1
@@ -234,17 +234,17 @@ def test_retry_queue_failure_preserves_inflight_attempt(admission_redis, codec, 
     if admission:
         queue.init_archive_admission("test", 1)
     original = claim(queue, retries=1)
-    recovery = watchdog(queue)
+    recovery = retry_manager(queue)
     client.set(TASK_QUEUE, "wrong type")
     with pytest.raises(redis.ResponseError, match="WRONGTYPE"):
-        recovery.requeue_in_flight_task({}, worker_id="0")
+        recovery._retry_attempts(queue, "0")
     assert queue.get_inflight_task("0") == original
     assert client.sismember(INFLIGHT_UUIDS, "A")
     assert queue.fetch_sample_stats()["running"] == 1
     assert int(client.get(OP_COUNT.format(kind="task"))) == 1
     client.delete(TASK_QUEUE)
-    assert recovery.requeue_in_flight_task({}, worker_id="0")
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert recovery._retry_attempts(queue, "0")
+    assert not recovery._retry_attempts(queue, "0")
     assert client.llen(TASK_QUEUE) == 1
     assert not client.sismember(INFLIGHT_UUIDS, "A")
     assert queue.fetch_sample_stats()["running"] == 0
@@ -267,7 +267,7 @@ def test_watchdog_retry_timeout_cannot_lose_or_duplicate_claim(
         queue.init_archive_admission("test", 1)
     original = claim(queue)
     snapshot = queue.inflight_attempts("0")
-    recovery = watchdog(queue)
+    recovery = retry_manager(queue)
     execute = queue._eval_ctrl
 
     def timeout(*args):
@@ -278,11 +278,11 @@ def test_watchdog_retry_timeout_cannot_lose_or_duplicate_claim(
     with monkeypatch.context() as patch:
         patch.setattr(queue, "_eval_ctrl", timeout)
         with pytest.raises(redis.TimeoutError):
-            recovery.requeue_in_flight_task({}, worker_id="0")
+            recovery._retry_attempts(queue, "0")
     assert queue.get_inflight_task("0") == (None if executed else original)
     assert client.llen(TASK_QUEUE) == int(executed)
     assert queue.fetch_sample_stats()["running"] == int(not executed)
-    assert recovery.requeue_in_flight_task({}, worker_id="0") is not executed
+    assert recovery._retry_attempts(queue, "0") is not executed
     assert client.llen(TASK_QUEUE) == 1
     replacement = queue.pull_task_to_inflight("0")
     assert replacement == {**original, "_retry_count": 1}
@@ -310,11 +310,11 @@ def test_retry_preserves_gate_ownership_credit_and_queue_order(admission_redis):
         client.lpush(queue._inflight_key("0"), encode_payload(
             {**original, "uuid": uuid, "_retry_count": retries},
         ))
-    recovery = watchdog(queue, completion_feedback=True)
+    recovery = retry_manager(queue, completion_feedback=True)
     assert queue.set_archive_admission("close", lease_sec=10)
     client.hset(DISPATCH_WAIT, "first", "[150000]")
-    assert recovery.requeue_in_flight_task({}, worker_id="0")
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert recovery._retry_attempts(queue, "0")
+    assert not recovery._retry_attempts(queue, "0")
     assert queue.pull_result()["uuid"] == queue.pull_feedback()["uuid"] == "spent"
     assert queue.fetch_sample_stats()["running"] == 0
     assert client.llen(TASK_QUEUE) == 3 and client.llen(DISPATCH_WAKE) == 0
@@ -328,6 +328,6 @@ def test_retry_preserves_gate_ownership_credit_and_queue_order(admission_redis):
     assert queue.fetch_sample_stats()["running"] == 3
     assert queue.set_archive_admission("stop")
     with pytest.raises(redis.ResponseError, match="stopped"):
-        recovery.requeue_in_flight_task({}, worker_id="0")
+        recovery._retry_attempts(queue, "0")
     assert queue.get_inflight_task("0") == tasks[0]
     assert queue.fetch_sample_stats()["running"] == 3

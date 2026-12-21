@@ -293,8 +293,8 @@ class MonitorSnapshotTests(unittest.TestCase):
         self.assertNotIn("current_task", heartbeat)
         self.assertIsNone(queue.decode_heartbeat_task(heartbeat))
 
-        watchdog = _Watchdog(SimpleNamespace(redis=queue))
-        self.assertTrue(watchdog.requeue_in_flight_task(heartbeat, worker_id="0"))
+        from jarvishep2.management.tasks import TaskManager
+        self.assertTrue(TaskManager(queue, {}, 3)._retry_attempts(queue, "0"))
         queued = [
             queue._decode_task_payload(raw)
             for raw in queue.r.lrange(TASK_QUEUE, 0, -1)

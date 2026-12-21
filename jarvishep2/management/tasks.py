@@ -253,13 +253,16 @@ class TaskManager:
         """Only a revoked instance with verified writer exit can be retried."""
         if not writers_stopped:
             return False
-        from jarvishep2.runtime.worker import submit_terminal_result
-
         recovery = ManagedQueue(
             self.queue.config, identity, client=self.queue._ctrl(), recovery=True
         )
         recovery._dispatch_epoch = self.queue._dispatch_epoch
-        wid = str(identity.worker_id)
+        return self._retry_attempts(recovery, str(identity.worker_id)) is not False
+
+    def _retry_attempts(self, recovery, wid):
+        """Retry exact queue attempts. None means no attempt needed requeueing."""
+        from jarvishep2.runtime.worker import submit_terminal_result
+
         retry = []
         for raw, task in recovery.inflight_attempts(wid):
             if int(task.get("_retry_count", 0)) < self.retries:
@@ -273,11 +276,12 @@ class TaskManager:
                 )
                 if "sample_index" in task:
                     failed["sample_index"] = task["sample_index"]
-                recovery._attempt = (task, task["uuid"], task.get("_retry_count"), raw)
+                if isinstance(recovery, ManagedQueue):
+                    recovery._attempt = (task, task["uuid"], task.get("_retry_count"), raw)
                 submit_terminal_result(
                     recovery, self.config, failed, task=task, worker_id=wid
                 )
-        return not retry or recovery.retry_inflight_tasks(wid, retry)
+        return recovery.retry_inflight_tasks(wid, retry) if retry else None
 
 
 def sampler_boundary(sampler, manager):

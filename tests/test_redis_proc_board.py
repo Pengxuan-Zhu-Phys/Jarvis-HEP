@@ -245,18 +245,16 @@ class InflightOwnershipTests(unittest.TestCase):
         delete.assert_not_called()
 
     def test_factory_reclaim_two_inflight_retries_each(self) -> None:
-        from types import SimpleNamespace
 
-        from jarvishep2.runtime.factory import _Watchdog
+        from jarvishep2.management.tasks import TaskManager
 
         t1 = _task("r1", _retry_count=0)
         t2 = _task("r2", _retry_count=1)
         self.queue.push_task(_task("t3"))
         self.queue.push_task(_task("t4"))
         self._plant_inflight(t1, t2)
-        watchdog = _Watchdog(SimpleNamespace(redis=self.queue))
-        watchdog.max_sample_retries = 3
-        self.assertTrue(watchdog.requeue_in_flight_task({}, worker_id="0"))
+        recovery = TaskManager(self.queue, {}, 3)
+        self.assertTrue(recovery._retry_attempts(self.queue, "0"))
         self.assertEqual(int(self.queue.r.llen(self.inflight)), 0)
         queued = [
             self.queue._decode_task_payload(raw)
@@ -268,9 +266,8 @@ class InflightOwnershipTests(unittest.TestCase):
         self.assertEqual(by_uuid["r2"], 2)
 
     def test_reclaim_lpush_batch_is_one_transaction(self) -> None:
-        from types import SimpleNamespace
 
-        from jarvishep2.runtime.factory import _Watchdog
+        from jarvishep2.management.tasks import TaskManager
 
         self._plant_inflight(_task("r1"), _task("r2"))
         executes = {"n": 0}
@@ -288,8 +285,8 @@ class InflightOwnershipTests(unittest.TestCase):
             return pipe
 
         self.queue.r.pipeline = spy_pipeline  # type: ignore[method-assign]
-        watchdog = _Watchdog(SimpleNamespace(redis=self.queue))
-        self.assertTrue(watchdog.requeue_in_flight_task({}, worker_id="0"))
+        recovery = TaskManager(self.queue, {}, 3)
+        self.assertTrue(recovery._retry_attempts(self.queue, "0"))
         self.assertEqual(executes["n"], 1)
         queued = [
             self.queue._decode_task_payload(raw)["uuid"]
@@ -298,66 +295,39 @@ class InflightOwnershipTests(unittest.TestCase):
         self.assertEqual(queued, ["r1", "r2"])
 
     def test_empty_reclaim_does_not_fallback_to_heartbeat(self) -> None:
-        from types import SimpleNamespace
 
-        from jarvishep2.runtime.factory import _Watchdog
+        from jarvishep2.management.tasks import TaskManager
 
         heartbeat = {
             "current_task": encode_payload(_task("already-acked"), codec="json"),
         }
-        watchdog = _Watchdog(SimpleNamespace(redis=self.queue))
-        self.assertFalse(watchdog.requeue_in_flight_task(heartbeat, worker_id="0"))
+        recovery = TaskManager(self.queue, {}, 3)
+        self.assertFalse(recovery._retry_attempts(self.queue, "0"))
         self.assertEqual(int(self.queue.r.llen(TASK_QUEUE)), 0)
 
-    def test_heartbeat_fallback_when_reclaim_missing(self) -> None:
-        from types import SimpleNamespace
+    def test_heartbeat_alone_is_never_a_retry_source(self):
+        from jarvishep2.management.tasks import TaskManager
 
-        from jarvishep2.runtime.factory import _Watchdog
-
-        class _NoReclaim:
-            def __init__(self, queue):
-                self.queue = queue
-
-            def decode_heartbeat_task(self, heartbeat):
-                return self.queue.decode_heartbeat_task(heartbeat)
-
-            def lpush_task(self, task):
-                self.queue.lpush_task(task)
-
-            def push_task(self, task):
-                self.queue.push_task(task)
-
-            def submit_result(self, info):
-                self.queue.submit_result(info)
-
-        heartbeat = {
-            "current_task": encode_payload(_task("hb-only"), codec="json"),
-        }
-        watchdog = _Watchdog(SimpleNamespace(redis=_NoReclaim(self.queue)))
-        self.assertTrue(watchdog.requeue_in_flight_task(heartbeat, worker_id="0"))
-        queued = [
-            self.queue._decode_task_payload(raw)
-            for raw in self.queue.r.lrange(TASK_QUEUE, 0, -1)
-        ]
-        self.assertEqual([item["uuid"] for item in queued], ["hb-only"])
-        self.assertEqual(int(queued[0]["_retry_count"]), 1)
+        self.queue.heartbeat("0", status="busy", current_sample="hb-only", pid=1)
+        self.assertIsNone(TaskManager(self.queue, {}, 3)._retry_attempts(self.queue, "0"))
+        self.assertEqual(self.queue.r.llen(TASK_QUEUE), 0)
 
     def test_retries_exhausted_failure_keeps_sample_index(self) -> None:
-        from types import SimpleNamespace
         from unittest import mock
 
-        from jarvishep2.runtime.factory import _Watchdog
+        from jarvishep2.management.tasks import TaskManager
 
         for config in ({}, {"completion_feedback": True}, {"plugin_feedback_version": 1}):
             with self.subTest(config=config):
                 redis = mock.Mock()
-                watchdog = _Watchdog(SimpleNamespace(redis=redis, _worker_spawn_template=config))
-                spent = {"_retry_count": watchdog.max_sample_retries}
-                redis.reclaim_inflight_task.return_value = [
+                recovery = TaskManager(redis, config, 3)
+                spent = {"_retry_count": recovery.retries}
+                attempts = [
                     {**_task("indexed"), "sample_index": 7, "feedback_queue": "hep:feedback:chain:2", **spent},
                     {**_task("plain"), **spent},
                 ]
-                self.assertFalse(watchdog.requeue_in_flight_task({}, worker_id="0"))
+                redis.inflight_attempts.return_value = list(enumerate(attempts))
+                self.assertFalse(recovery._retry_attempts(redis, "0"))
                 failures = [call.args[0] for call in redis.submit_result.call_args_list]
                 self.assertEqual(failures[0]["sample_index"], 7)
                 self.assertNotIn("sample_index", failures[1])

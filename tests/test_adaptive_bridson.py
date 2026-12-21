@@ -1297,9 +1297,8 @@ class LiveBandUnitTests(unittest.TestCase):
 
 @pytest.mark.parametrize("include_logl", [False, True])
 def test_failed_evaluations_finish_generation_without_scoring_inputs(tmp_path, include_logl):
-    from types import SimpleNamespace
 
-    from jarvishep2.runtime.factory import _Watchdog
+    from jarvishep2.management.tasks import TaskManager
     from jarvishep2.runtime.worker import Worker
     from jarvishep2.runtime.worker_config import build_worker_config
     from jarvishep2.sample import Sample
@@ -1317,10 +1316,9 @@ def test_failed_evaluations_finish_generation_without_scoring_inputs(tmp_path, i
     coords = [np.array([x, 0.5]) for x in (0.1, 0.5, 0.9)]
     assert sampler._submit_generation(coords, generation=0) == 3
     blueprint = build_worker_config(config, task_result_dir=str(tmp_path))
-    recovery = _Watchdog(SimpleNamespace(redis=queue, _worker_spawn_template=blueprint))
-    recovery.max_sample_retries = 0
+    recovery = TaskManager(queue, blueprint, 0)
     exhausted = queue.pull_task_to_inflight("0", timeout=1)
-    assert not recovery.requeue_in_flight_task({}, worker_id="0")
+    assert not recovery._retry_attempts(queue, "0")
     worker = Worker(1, {}, blueprint)
     worker._redis = queue
     for status in ("Failed", "Completed"):

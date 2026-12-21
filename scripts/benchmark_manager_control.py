@@ -73,7 +73,7 @@ def inspect(client, n, monitor, candidate=False):
             factory._watchdog.inspect_workers(report=manager.report)
             manager.tick()
         else:
-            factory._watchdog.inspect_workers()
+            factory._watchdog.inspect_workers(report=lambda *_a, **_k: None)
         if monitor:
             factory._monitor.collect_latest_status()
 

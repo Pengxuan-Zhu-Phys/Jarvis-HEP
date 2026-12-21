@@ -7,29 +7,21 @@ import pytest
 
 pytestmark = pytest.mark.slow
 
-import inspect
-import logging
 import os
 import signal
-import subprocess
-import sys
 import tempfile
-import threading
 import time
 import unittest
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from fakeredis import TcpFakeServer
 
-import jarvishep2.factory as factory_module
 from jarvishep2.factory import TaskFactory
 from jarvishep2.redis_queue import (
     INFLIGHT,
     RedisQueue,
     calc_status_busy_field,
-    calc_status_free_field,
     make_fakeredis_queue,
 )
 
@@ -100,9 +92,7 @@ def _worker_holds_calc_slot(
 ) -> bool:
     if factory.redis is None or not _worker_is_busy(factory, worker_id=worker_id):
         return False
-    heartbeat = factory.redis.fetch_worker_status([str(worker_id)]).get(str(worker_id), {})
-    held = factory.redis.decode_heartbeat_held_packs(heartbeat)
-    return calc_name in held
+    return str(worker_id) in factory.redis.fetch_monitor_calc_busy(calc_name).values()
 
 
 def _drain_archive_uuids(redis: RedisQueue, expected: int, *, timeout: float = 45.0) -> list[str]:
@@ -164,11 +154,13 @@ class WorkerFailureTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_sigkill_worker_releases_held_calc_slot(self) -> None:
+    def test_sigkill_worker_quarantines_unconfirmed_calc_slot(self) -> None:
         server, redis_config = _start_tcp_fakeredis()
         slow_module = _slow_calc_module("SlowA", SLOW_A_SCRIPT, "a")
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
+                slow_module["path"] = slow_module["execution"]["path"] = os.path.join(tmpdir, "work")
+                os.makedirs(slow_module["path"])
                 worker_cfg = _worker_config(tmpdir)
                 worker_cfg["calculator_modules"] = [slow_module]
                 worker_cfg["calculator_pools"] = {"SlowA": 1}
@@ -221,11 +213,13 @@ class WorkerFailureTests(unittest.TestCase):
                 )
                 status = factory.redis.fetch_calculator_status()
                 self.assertEqual(int(status.get(calc_status_busy_field("SlowA"), 0) or 0), 0)
-                self.assertGreaterEqual(
-                    int(status.get(calc_status_free_field("SlowA"), 0) or 0),
-                    1,
-                )
-                factory.shutdown()
+                self.assertEqual(status["SlowA:free"], 0)
+                self.assertEqual(status["SlowA:quarantined"], 1)
+                self.assertEqual(factory._respawn_count, 0)
+                factory.manager.stop()
+                with self.assertRaisesRegex(RuntimeError, "unresolved"):
+                    factory.shutdown()
+                factory.redis.close()
         finally:
             server.shutdown()
             server.server_close()
@@ -252,8 +246,7 @@ class IdleWatchdogTests(unittest.TestCase):
         def _record(worker, *, reason: str) -> None:
             reasons.append(reason)
 
-        factory._watchdog.handle_worker_failure = _record  # type: ignore[method-assign]
-        factory._watchdog.inspect_workers()
+        factory._watchdog.inspect_workers(report=_record)
         return reasons
 
     def test_idle_stale_heartbeat_is_recovered(self) -> None:
@@ -383,6 +376,8 @@ class LongCalculatorHeartbeatTests(unittest.TestCase):
                         "open(sys.argv[1], 'w').write(json.dumps({'a': 1}))\n"
                     )
                 slow_module = _slow_calc_module("VerySlow", script, "a")
+                slow_module["path"] = slow_module["execution"]["path"] = os.path.join(tmpdir, "work")
+                os.makedirs(slow_module["path"])
                 worker_cfg = _worker_config(tmpdir)
                 worker_cfg["calculator_modules"] = [slow_module]
                 worker_cfg["calculator_pools"] = {"VerySlow": 1}
@@ -429,485 +424,19 @@ class LongCalculatorHeartbeatTests(unittest.TestCase):
             server.server_close()
 
 
-class WorkerFailureOrderingTests(unittest.TestCase):
-    def test_kill_precedes_slot_sweep(self) -> None:
-        """Stable PackIDs alias shadow directories, so a stale-heartbeat Worker
-        must be force-stopped BEFORE its held slots return to the free list."""
-        order: list[str] = []
-
-        class _StubWorker:
-            def __init__(self, worker_id: int, *_args: Any, **_kwargs: Any) -> None:
-                self.worker_id = worker_id
-                self.pid = 4242
-
-            def start(self) -> None:
-                order.append("respawn")
-
-            def is_alive(self) -> bool:
-                return False
-
-        dead_worker = SimpleNamespace(worker_id=7, pid=1234)
-        redis_stub = SimpleNamespace(
-            decode_heartbeat_subprocess_pids=lambda heartbeat: [999999],
-            decode_heartbeat_held_packs=lambda heartbeat: {"SlowA": "001"},
-            sweep_held_calc_slots=lambda held: (order.append("sweep"), 1)[1],
-        )
-        fake_factory = SimpleNamespace(
-            _recovery_lock=threading.Lock(),
-            _last_recovered_pid={},
-            redis=redis_stub,
-            _force_stop_worker=lambda worker: order.append("stop"),
-            _kill_orphan_process_groups=lambda pids: (order.append("killpg"), 0)[1],
-            _worker_heartbeat=lambda worker_id: {},
-            _requeue_in_flight_task=lambda heartbeat, **_: (
-                order.append("requeue"),
-                False,
-            )[1],
-            workers=[dead_worker],
-            _redis_connection_config={},
-            _worker_spawn_template={},
-            _respawn_count=0,
-            _peak_workers_alive=0,
-            _alive_workers=lambda: [],
-            _logger=logging.getLogger("test.worker_failure"),
-        )
-
-        with mock.patch.object(factory_module, "Worker", _StubWorker):
-            TaskFactory._handle_worker_failure(
-                fake_factory, dead_worker, reason="stale_heartbeat"
-            )
-
-        self.assertEqual(order, ["stop", "killpg", "sweep", "requeue", "respawn"])
-        replacement = fake_factory.workers[0]
-        self.assertTrue(hasattr(replacement, "_spawned_at"))
-        self.assertGreater(replacement._spawned_at, 0)
-
-    def test_kill_orphan_process_groups_reaps_setsid_child(self) -> None:
-        """A child in its own session survives its parent's SIGKILL; the
-        watchdog must be able to reap it via the heartbeat-recorded PID."""
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            start_new_session=True,
-        )
-        try:
-            killed = TaskFactory._kill_orphan_process_groups([child.pid])
-            self.assertEqual(killed, 1)
-            self.assertIsNotNone(child.wait(timeout=5.0))
-        finally:
-            if child.poll() is None:  # pragma: no cover - cleanup on failure
-                child.kill()
-
-    def test_kill_orphan_process_groups_skips_non_leaders_and_dead_pids(self) -> None:
-        # A child WITHOUT start_new_session shares our process group, so its
-        # pid is not a group id and must be skipped (pid-recycling guard).
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        try:
-            self.assertEqual(TaskFactory._kill_orphan_process_groups([child.pid]), 0)
-            self.assertIsNone(child.poll())
-        finally:
-            child.kill()
-            child.wait(timeout=5.0)
-        self.assertEqual(TaskFactory._kill_orphan_process_groups([999999999]), 0)
-        self.assertEqual(TaskFactory._kill_orphan_process_groups([]), 0)
-
-
-def _wait_ps_command_prefix(pid: int, prefix: str, *, timeout: float = 5.0) -> str:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        completed = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,command="],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        for line in (completed.stdout or "").splitlines():
-            parts = line.strip().split(None, 1)
-            if len(parts) != 2:
-                continue
-            try:
-                found = int(parts[0])
-            except ValueError:
-                continue
-            if found == int(pid) and parts[1].startswith(prefix):
-                return parts[1]
-        time.sleep(0.05)
-    raise TimeoutError(f"ps command= for pid {pid} never started with {prefix!r}")
-
-
-class ChildrenBoardOrphanTests(unittest.TestCase):
-    def test_kill_orphan_comments_forbid_proc_comm(self) -> None:
-        from jarvishep2.runtime.factory import _Watchdog
-
-        source = inspect.getsource(_Watchdog.kill_orphan_from_children_board)
-        source += inspect.getsource(_Watchdog.kill_orphan_process_groups)
-        self.assertIn("/proc", source)
-        self.assertIn("comm", source)
-        self.assertIn("16", source)
-        self.assertIn("ps", source)
-        self.assertIn("command=", source)
-        self.assertNotIn('"/proc/', source)
-        self.assertNotIn("'/proc/", source)
-        self.assertNotIn("os.kill(", source)
-        self.assertIn("os.killpg(", source)
-        self.assertNotIn("_signal_process_tree", source)
-
-    def test_ps_timeout_skips_file_operation_killpg(self) -> None:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        try:
-            with (
-                mock.patch(
-                    "jarvishep2.runtime.factory.subprocess.run",
-                    side_effect=subprocess.TimeoutExpired("ps", 2),
-                ),
-                mock.patch.object(factory_module.os, "killpg") as killpg,
-            ):
-                killed = TaskFactory._kill_orphan_from_children_board(
-                    {
-                        "file_operation_pid": child.pid,
-                        "file_operation_pgid": child.pid,
-                        "calc_pgids": [],
-                    }
-                )
-            self.assertEqual(killed, 0)
-            killpg.assert_not_called()
-            self.assertIsNone(child.poll())
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_ps_timeout_still_kills_calculator_session_leader(self) -> None:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        try:
-            with mock.patch(
-                "jarvishep2.runtime.factory.subprocess.run",
-                side_effect=subprocess.TimeoutExpired("ps", 2),
-            ):
-                killed = TaskFactory._kill_orphan_from_children_board(
-                    {
-                        "file_operation_pgid": "",
-                        "calc_pgids": [child.pid],
-                    }
-                )
-            self.assertEqual(killed, 1)
-            self.assertIsNotNone(child.wait(timeout=5.0))
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_empty_pgid_is_killpg_noop(self) -> None:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        try:
-            with (
-                mock.patch.object(factory_module.os, "kill") as kill_one,
-                mock.patch.object(factory_module.os, "killpg") as killpg,
-            ):
-                killed = TaskFactory._kill_orphan_from_children_board(
-                    {
-                        "file_operation_pid": child.pid,
-                        "file_operation_pgid": "",
-                        "calc_pgids": [],
-                    }
-                )
-            self.assertEqual(killed, 0)
-            kill_one.assert_not_called()
-            killpg.assert_not_called()
-            self.assertIsNone(child.poll())
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_empty_pgid_without_live_child_returns_zero(self) -> None:
-        self.assertEqual(
-            TaskFactory._kill_orphan_from_children_board(
-                {
-                    "file_operation_pid": 123,
-                    "file_operation_pgid": "",
-                    "calc_pgids": [],
-                }
-            ),
-            0,
-        )
-
-    def test_file_operation_without_title_is_not_killed(self) -> None:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        try:
-            killed = TaskFactory._kill_orphan_from_children_board(
-                {
-                    "file_operation_pid": child.pid,
-                    "file_operation_pgid": child.pid,
-                    "calc_pgids": [],
-                }
-            )
-            self.assertEqual(killed, 0)
-            self.assertIsNone(child.poll())
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_setproctitle_file_operation_session_leader_is_killed(self) -> None:
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import time, setproctitle; "
-                "setproctitle.setproctitle('Jarvis-FileOperation:scan'); "
-                "time.sleep(60)",
-            ],
-            start_new_session=True,
-        )
-        try:
-            _wait_ps_command_prefix(child.pid, "Jarvis-FileOperation")
-            killed = TaskFactory._kill_orphan_from_children_board(
-                {
-                    "file_operation_pid": child.pid,
-                    "file_operation_pgid": child.pid,
-                    "calc_pgids": [],
-                }
-            )
-            self.assertEqual(killed, 1)
-            self.assertIsNotNone(child.wait(timeout=5.0))
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_calculator_session_leader_killed_without_title_check(self) -> None:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        try:
-            killed = TaskFactory._kill_orphan_from_children_board(
-                {
-                    "file_operation_pgid": "",
-                    "calc_pgids": [child.pid],
-                }
-            )
-            self.assertEqual(killed, 1)
-            self.assertIsNotNone(child.wait(timeout=5.0))
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_calculator_non_leader_is_not_killed(self) -> None:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"]
-        )
-        try:
-            with mock.patch.object(factory_module.os, "kill") as kill_one:
-                killed = TaskFactory._kill_orphan_from_children_board(
-                    {
-                        "file_operation_pgid": "",
-                        "calc_pgids": [child.pid],
-                    }
-                )
-            self.assertEqual(killed, 0)
-            kill_one.assert_not_called()
-            self.assertIsNone(child.poll())
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5.0)
-
-    def test_handle_worker_failure_prefers_children_board_pgids(self) -> None:
-        order: list[str] = []
-
-        class _StubWorker:
-            def __init__(self, worker_id: int, *_args: Any, **_kwargs: Any) -> None:
-                self.worker_id = worker_id
-                self.pid = 4242
-
-            def start(self) -> None:
-                order.append("respawn")
-
-            def is_alive(self) -> bool:
-                return False
-
-        dead_worker = SimpleNamespace(worker_id=3, pid=2222)
-        redis_stub = SimpleNamespace(
-            read_children_board=lambda worker_id: {
-                "file_operation_pgid": "",
-                "calc_pgids": [111],
-            },
-            decode_heartbeat_subprocess_pids=lambda heartbeat: (order.append("hb-pids"), [999])[1],
-            decode_heartbeat_held_packs=lambda heartbeat: {},
-            sweep_held_calc_slots=lambda held: (order.append("sweep"), 0)[1],
-        )
-        fake_factory = SimpleNamespace(
-            _recovery_lock=threading.Lock(),
-            _last_recovered_pid={},
-            redis=redis_stub,
-            _force_stop_worker=lambda worker: order.append("stop"),
-            _kill_orphan_from_children_board=lambda board: (
-                order.append("killpg-board"),
-                0,
-            )[1],
-            _kill_orphan_process_groups=lambda pids: (order.append("killpg-hb"), 0)[1],
-            _worker_heartbeat=lambda worker_id: {},
-            _requeue_in_flight_task=lambda heartbeat, **_: False,
-            workers=[dead_worker],
-            _redis_connection_config={},
-            _worker_spawn_template={},
-            _respawn_count=0,
-            _peak_workers_alive=0,
-            _alive_workers=lambda: [],
-            _logger=logging.getLogger("test.worker_failure"),
-        )
-
-        with mock.patch.object(factory_module, "Worker", _StubWorker):
-            TaskFactory._handle_worker_failure(
-                fake_factory, dead_worker, reason="process_exit"
-            )
-
-        self.assertEqual(order, ["stop", "killpg-board", "sweep", "respawn"])
-        self.assertNotIn("killpg-hb", order)
-        self.assertNotIn("hb-pids", order)
-
 class CircuitBreakerTests(unittest.TestCase):
-    def setUp(self) -> None:
-        TaskFactory.reset_instance()
-
-    def tearDown(self) -> None:
-        TaskFactory.reset_instance()
-
-    def test_cooldown_skips_worker_start_during_window(self) -> None:
-        starts: list[int] = []
-
-        class _StubWorker:
-            _pid = 1000
-
-            def __init__(self, worker_id: int, *_args: Any, **_kwargs: Any) -> None:
-                self.worker_id = worker_id
-                self.pid: int | None = None
-                self._alive = False
-
-            def start(self) -> None:
-                type(self)._pid += 1
-                self.pid = type(self)._pid
-                self._alive = True
-                starts.append(int(self.worker_id))
-
-            def is_alive(self) -> bool:
-                return self._alive
-
-        factory = TaskFactory({})
+    def test_stale_heartbeat_with_child_pids_never_signals_live_writers(self):
+        factory = TaskFactory()
         factory.redis = make_fakeredis_queue()
-        factory._workers_total = 1
-        factory._redis_connection_config = {}
-        factory._worker_spawn_template = {}
-        dead = SimpleNamespace(worker_id=0, pid=11, is_alive=lambda: False)
-        factory.workers = [dead]
-        with mock.patch.object(factory_module, "Worker", _StubWorker):
-            TaskFactory._handle_worker_failure(factory, dead, reason="process_exit")
-            self.assertEqual(starts, [0])
-            replacement = factory.workers[0]
-            replacement._alive = False
-            TaskFactory._handle_worker_failure(
-                factory, replacement, reason="process_exit"
-            )
-            self.assertEqual(starts, [0])
-            factory._inspect_workers()
-            self.assertEqual(starts, [0])
-
-    def test_death_rate_pauses_without_killing_live_workers(self) -> None:
-        factory = TaskFactory({})
-        factory.redis = make_fakeredis_queue()
-        factory._workers_total = 190
-        now = time.time()
-        factory._death_times.extend([now] * 40)
-        factory.workers = [
-            SimpleNamespace(worker_id=index, pid=2000 + index, is_alive=lambda: True)
-            for index in range(150)
-        ]
-        stopped: list[int] = []
-        factory._force_stop_worker = lambda worker: stopped.append(int(worker.worker_id))
-        factory._evaluate_fuse()
-        self.assertEqual(factory._scan_mode, "paused")
-        self.assertEqual(len(factory.workers), 150)
-        self.assertEqual(stopped, [])
-        self.assertTrue(all(worker.is_alive() for worker in factory.workers))
-        starts: list[int] = []
-
-        class _StubWorker:
-            def __init__(self, worker_id: int, *_args: Any, **_kwargs: Any) -> None:
-                self.worker_id = worker_id
-                self.pid = 9
-                self._alive = True
-
-            def start(self) -> None:
-                starts.append(int(self.worker_id))
-
-            def is_alive(self) -> bool:
-                return self._alive
-
-        dead = SimpleNamespace(worker_id=0, pid=2000, is_alive=lambda: False)
-        factory.workers[0] = dead
-        with mock.patch.object(factory_module, "Worker", _StubWorker):
-            TaskFactory._handle_worker_failure(factory, dead, reason="process_exit")
-        self.assertEqual(starts, [])
-        self.assertEqual(len(factory.workers), 149)
-        self.assertTrue(all(worker.is_alive() for worker in factory.workers))
-
-    def test_death_rate_drop_returns_to_running_and_fills_slots(self) -> None:
-        starts: list[int] = []
-
-        class _StubWorker:
-            _pid = 3000
-
-            def __init__(self, worker_id: int, *_args: Any, **_kwargs: Any) -> None:
-                self.worker_id = worker_id
-                self.pid: int | None = None
-                self._alive = False
-
-            def start(self) -> None:
-                type(self)._pid += 1
-                self.pid = type(self)._pid
-                self._alive = True
-                starts.append(int(self.worker_id))
-
-            def is_alive(self) -> bool:
-                return self._alive
-
-        factory = TaskFactory({})
-        factory.redis = make_fakeredis_queue()
-        factory._workers_total = 5
-        factory._pause_grace_sec = 1.0
-        factory._scan_mode = "paused"
-        factory._fuse_low_since = time.time() - 2.0
-        factory._cooldown_until = {}
-        factory._redis_connection_config = {}
-        factory._worker_spawn_template = {}
-        factory.workers = [
-            SimpleNamespace(
-                worker_id=index,
-                pid=4000 + index,
-                is_alive=lambda: True,
-            )
-            for index in range(3)
-        ]
-        with mock.patch.object(factory_module, "Worker", _StubWorker):
-            factory._evaluate_fuse()
-            self.assertEqual(factory._scan_mode, "running")
-            self.assertEqual(sorted(starts), [3, 4])
-            present = sorted(int(worker.worker_id) for worker in factory.workers)
-            self.assertEqual(present, [0, 1, 2, 3, 4])
+        worker = SimpleNamespace(worker_id=1, pid=4242, _spawned_at=1, is_alive=lambda: True)
+        factory.workers = [worker]
+        factory.redis.heartbeat("1", status="busy", pid=4242, ts=1, subprocess_pids=[4243])
+        report = mock.Mock()
+        with mock.patch("os.killpg") as group, mock.patch("os.kill") as kill:
+            factory._watchdog.inspect_workers(report=report)
+        report.assert_called_once_with(worker, reason="stale_heartbeat")
+        group.assert_not_called()
+        kill.assert_not_called()
 
     def test_stored_zero_fuse_values_are_not_replaced_by_defaults(self) -> None:
         factory = TaskFactory({})

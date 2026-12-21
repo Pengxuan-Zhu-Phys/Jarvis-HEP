@@ -37,8 +37,8 @@ def plant(factory, uuid="a", retry=0):
 
 def inspect(rig):
     factory, _, _ = rig
-    with mock.patch.object(factory._watchdog, "handle_worker_failure") as recover:
-        factory._inspect_workers()
+    recover = mock.Mock()
+    factory._watchdog.inspect_workers(report=recover)
     return [call.kwargs["reason"] for call in recover.call_args_list]
 
 
@@ -136,53 +136,38 @@ def test_final_check_cancels_recovery_without_touching_queue(rig, change):
     plant(factory)
     assert inspect(rig) == []
     now[0] += 31.0
-    # The first snapshot authorizes recovery; state changes while waiting for
-    # the recovery lock, before the last snapshot and any SIGKILL/reclaim.
-    class ChangeOnLock:
-        def __enter__(self):
-            if change == "busy":
-                factory.redis.heartbeat("0", status="busy", ts=time.time())
-            elif change == "empty":
-                factory.redis.r.delete(INFLIGHT.format(worker="0"))
-            elif change == "task":
-                plant(factory, "next")
-            elif change == "retry":
-                plant(factory, retry=1)
-            elif change == "replacement":
-                factory.workers = [SimpleNamespace(**vars(worker))]
-            elif change == "read_error":
-                factory.redis._watchdog_snapshot = mock.Mock(side_effect=TimeoutError("offline"))
-
-        def __exit__(self, *args):
-            pass
-
-    factory._recovery_lock = ChangeOnLock()
-    with (
-        mock.patch.object(factory, "_force_stop_worker") as kill,
-        mock.patch.object(factory, "_requeue_in_flight_task") as reclaim,
-    ):
-        factory._inspect_workers()
+    assert inspect(rig) == ["inflight_without_busy"]
+    if change == "busy":
+        factory.redis.heartbeat("0", status="busy", ts=time.time())
+    elif change == "empty":
+        factory.redis.r.delete(INFLIGHT.format(worker="0"))
+    elif change == "task":
+        plant(factory, "next")
+    elif change == "retry":
+        plant(factory, retry=1)
+    elif change == "replacement":
+        factory.workers = [SimpleNamespace(**dict(vars(worker), pid=4343))]
+    elif change == "read_error":
+        factory.redis._watchdog_snapshot = mock.Mock(side_effect=TimeoutError("offline"))
+    before = factory.redis.inflight_tasks("0")
+    with mock.patch.object(factory, "_force_stop_worker") as kill:
+        assert inspect(rig) == []
     kill.assert_not_called()
-    reclaim.assert_not_called()
+    assert before == factory.redis.inflight_tasks("0")
     assert factory._respawn_count == 0
 
 
-def test_confirmed_stall_requeues_once_and_logs_actual_identity(rig, caplog):
+def test_confirmed_stall_never_authorizes_requeue_or_kill(rig):
     factory, worker, now = rig
-    factory._scan_mode = "stopping"  # Exercise recovery without spawning a real process.
     plant(factory)
     assert inspect(rig) == []
     now[0] += 30.0
     with mock.patch.object(factory, "_force_stop_worker") as kill:
-        factory._inspect_workers()
-        factory._handle_worker_failure(worker, reason="inflight_without_busy")
-    kill.assert_called_once_with(worker)
-    task = factory.redis.pull_task(timeout=0)
-    assert task["uuid"] == "a"
-    assert task["_retry_count"] == 1
-    assert factory.redis.get_inflight_task("0") is None
-    assert "inflight_uuid=a" in caplog.text
-    assert "requeued_uuids=['a']" in caplog.text
+        for _ in range(2):
+            assert inspect(rig) == ["inflight_without_busy"]
+    kill.assert_not_called()
+    assert factory.redis.get_inflight_task("0")["uuid"] == "a"
+    assert not factory.redis.get_queue_lengths()["task_queue_length"]
 
 
 def test_snapshot_is_read_only_and_uses_one_transaction(rig):

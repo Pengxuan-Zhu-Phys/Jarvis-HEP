@@ -8,10 +8,8 @@ explicit construction preferred over the deprecated singleton shell.
 from __future__ import annotations
 
 import copy
-import json
 import os
 import signal
-import subprocess
 import threading
 import time
 from collections import deque
@@ -22,9 +20,8 @@ from jarvishep2.management.team import ManagerTeam
 from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.redis_queue import RedisQueue
 from jarvishep2.runtime_config import WATCHDOG_DEFAULTS
-from jarvishep2.runtime.worker import Worker, submit_terminal_result
+from jarvishep2.runtime.worker import Worker
 
-_FILE_OPERATION_TITLE_PREFIX = "Jarvis-FileOperation"
 
 
 def _optional_positive_pid(value: Any) -> int | None:
@@ -35,72 +32,6 @@ def _optional_positive_pid(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return pid if pid > 0 else None
-
-
-def _parse_pid_list(raw: Any) -> list[int]:
-    if raw is None or raw == "":
-        return []
-    if isinstance(raw, (list, tuple)):
-        items: Any = list(raw)
-    else:
-        try:
-            items = json.loads(str(raw))
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return []
-    if not isinstance(items, list):
-        return []
-    pids: list[int] = []
-    for item in items:
-        pid = _optional_positive_pid(item)
-        if pid is not None:
-            pids.append(pid)
-    return pids
-
-
-def _ps_command_by_pid() -> dict[int, str]:
-    """PID → command using the same ``ps`` source as list_jarvis_processes.
-
-    Never read ``/proc/{pid}/comm``: Linux truncates comm to 16 bytes
-    (``Jarvis-FileOperat``), so ``startswith("Jarvis-FileOperation")`` would
-    never match and FileOperation killpg would silently no-op.
-    """
-    try:
-        completed = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,command="],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=2.0,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        # Fail closed: skip FileOperation killpg rather than freeze recovery.
-        return {}
-    if int(completed.returncode) != 0:
-        return {}
-    mapping: dict[int, str] = {}
-    for line in (completed.stdout or "").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        parts = line.split(None, 1)
-        if len(parts) < 2:
-            continue
-        try:
-            pid = int(parts[0])
-        except ValueError:
-            continue
-        mapping[pid] = parts[1].strip()
-    return mapping
-
-
-def _is_file_operation_command(command: str) -> bool:
-    text = str(command or "").strip()
-    if not text:
-        return False
-    argv0 = text.split(None, 1)[0]
-    return argv0.startswith(_FILE_OPERATION_TITLE_PREFIX) or text.startswith(
-        _FILE_OPERATION_TITLE_PREFIX
-    )
 
 
 class _MonitorLoop:
@@ -286,7 +217,7 @@ class _MonitorLoop:
 
 
 class _Watchdog:
-    """Worker liveness watchdog: stale heartbeat / process exit → recover (D6.1 / D9.4)."""
+    """Read-only Worker observations for the manager loop."""
 
     def __init__(self, factory: TaskFactory) -> None:
         self._factory = factory
@@ -299,56 +230,7 @@ class _Watchdog:
         self._inflight_idle_since: dict[int, float] = {}
         self._inflight_idle_identity: dict[int, tuple[Any, ...]] = {}
         self._snapshot_read_errors: set[int] = set()
-        self._last_reclaimed_uuids: list[str] = []
-        self._last_requeued_uuids: list[str] = []
         self._logger = get_jarvis_logger("factory.watchdog")
-
-    def start(
-        self,
-        *,
-        enabled: bool = True,
-        stale_sec: float = WATCHDOG_DEFAULTS["stale_sec"],
-        poll_interval_sec: float = WATCHDOG_DEFAULTS["poll_interval_sec"],
-        max_sample_retries: int = 3,
-        inflight_idle_grace_sec: float = WATCHDOG_DEFAULTS["inflight_idle_grace_sec"],
-    ) -> None:
-        if not enabled:
-            return
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self.stale_sec = max(1.0, float(stale_sec))
-        self.poll_interval_sec = max(0.1, float(poll_interval_sec))
-        self.max_sample_retries = max(0, int(max_sample_retries))
-        self.inflight_idle_grace_sec = max(0.0, float(inflight_idle_grace_sec))
-        self._inflight_idle_since.clear()
-        self._inflight_idle_identity.clear()
-        self._snapshot_read_errors.clear()
-        self._running = True
-
-        def _loop() -> None:
-            while self._running:
-                try:
-                    self.inspect_workers()
-                except Exception as exc:
-                    self._logger.warning("watchdog inspection failed -> %s", exc)
-                time.sleep(self.poll_interval_sec)
-
-        self._thread = threading.Thread(
-            target=_loop,
-            name="Jarvis-FactoryWatchdog",
-            daemon=True,
-        )
-        self._thread.start()
-
-    def stop(self, *, join_timeout: float = 2.0) -> bool:
-        self._running = False
-        if self._thread is not None:
-            self._thread.join(timeout=join_timeout)
-            if self._thread.is_alive():
-                self._logger.warning("watchdog thread did not stop within timeout")
-                return False
-            self._thread = None
-        return True
 
     @staticmethod
     def heartbeat_timestamp(heartbeat: dict[str, Any]) -> float:
@@ -369,15 +251,12 @@ class _Watchdog:
         rows = redis.fetch_worker_status([str(worker_id)])
         return dict(rows.get(str(worker_id)) or {})
 
-    def inspect_workers(self, *, report=None, healthy=None) -> None:
-        # A candidate manager consumes observations without legacy recovery side effects.
-        handle = report if report is not None else self.handle_worker_failure
-        if report is None and self._factory.poll_startup_failure():
-            return
+    def inspect_workers(self, *, report, healthy=None) -> None:
+        """Report observations only. A heartbeat never authorizes a retry."""
         redis = self._factory.redis
         for worker in list(self._factory.workers):
             if not worker.is_alive():
-                handle(worker, reason="process_exit")
+                report(worker, reason="process_exit")
                 continue
             if redis is None:
                 continue
@@ -394,28 +273,17 @@ class _Watchdog:
             if last_seen <= 0:
                 age = time.time() - worker._spawned_at  # AttributeError = bug
                 if age > self.stale_sec:
-                    handle(worker, reason="stale_heartbeat")
+                    report(worker, reason="stale_heartbeat")
                 elif ready:
-                    handle(worker, reason="inflight_without_busy")
+                    report(worker, reason="inflight_without_busy")
                 continue
             if (time.time() - last_seen) > self.stale_sec:
-                handle(worker, reason="stale_heartbeat")
+                report(worker, reason="stale_heartbeat")
                 continue
             if ready:
-                handle(worker, reason="inflight_without_busy")
+                report(worker, reason="inflight_without_busy")
             elif healthy is not None:
                 healthy(worker)
-            elif report is None:
-                self._reset_cooldown_if_healthy(worker)
-        if report is not None:
-            return
-        factory = self._factory
-        evaluate = getattr(factory, "_evaluate_fuse", None)
-        if callable(evaluate):
-            evaluate()
-        fill = getattr(factory, "_fill_empty_slots", None)
-        if callable(fill):
-            fill()
 
     def _clear_inflight_idle(self, worker_id: int) -> None:
         self._inflight_idle_since.pop(worker_id, None)
@@ -476,20 +344,6 @@ class _Watchdog:
             return self.inflight_idle_grace_sec <= 0.0
         return (now - since) >= self.inflight_idle_grace_sec
 
-    def confirm_inflight_idle(self, worker: Worker) -> dict[str, Any] | None:
-        """Recheck under Factory's recovery lock, immediately before SIGKILL."""
-        worker_id = int(worker.worker_id)
-        expected = self._inflight_idle_identity.get(worker_id)
-        snapshot = self._read_snapshot(worker)
-        if snapshot is None:
-            return None
-        if expected is None or self._idle_identity(worker, snapshot) != expected:
-            self._clear_inflight_idle(worker_id)
-            return None
-        if not self._inflight_idle_ready(worker, snapshot):
-            return None
-        return snapshot
-
     def _reset_cooldown_if_healthy(self, worker: Worker) -> None:
         spawned = float(getattr(worker, "_spawned_at", 0.0) or 0.0)
         if spawned <= 0.0 or (time.time() - spawned) < self.stale_sec:
@@ -498,171 +352,6 @@ class _Watchdog:
         consec = getattr(factory, "_consecutive_failures", None)
         if isinstance(consec, dict):
             consec[int(worker.worker_id)] = 0
-
-    @staticmethod
-    def force_stop_worker(worker: Worker) -> None:
-        if not worker.is_alive():
-            return
-        if worker.pid is not None:
-            try:
-                os.kill(worker.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        worker.join(timeout=2.0)
-        if worker.is_alive():
-            worker.terminate()
-            worker.join(timeout=2.0)
-
-    def requeue_in_flight_task(
-        self,
-        heartbeat: dict[str, Any],
-        *,
-        worker_id: str,
-    ) -> bool:
-        self._last_reclaimed_uuids = []
-        self._last_requeued_uuids = []
-        redis = self._factory.redis
-        if redis is None:
-            return False
-
-        def fail_exhausted(task: dict[str, Any], *, claimed: bool) -> None:
-            uuid = str(task.get("uuid") or heartbeat.get("current_sample") or "")
-            if not uuid:
-                raise ValueError("exhausted task has no UUID")
-            failure = {
-                "uuid": uuid, "status": "Failed", "observables": {},
-                "error": "worker_failure_retries_exhausted",
-            }
-            if task.get("sample_index") is not None:
-                failure["sample_index"] = task["sample_index"]
-            submit_terminal_result(
-                redis, getattr(self._factory, "_worker_spawn_template", {}), failure,
-                task=task, worker_id=worker_id if claimed else None,
-            )
-
-        # Keep retryable attempts recoverable until their replacements are
-        # queued. Exhausted attempts consume their own claims separately.
-        if isinstance(redis, RedisQueue):
-            retries = []
-            for raw, task in redis.inflight_attempts(worker_id):
-                if int(task.get("_retry_count", 0) or 0) >= self.max_sample_retries:
-                    fail_exhausted(task, claimed=True)
-                    self._last_reclaimed_uuids.append(str(task["uuid"]))
-                else:
-                    retries.append((raw, task))
-            if not redis.retry_inflight_tasks(worker_id, retries):
-                return False
-            self._last_requeued_uuids = [str(task["uuid"]) for _, task in retries]
-            self._last_reclaimed_uuids.extend(self._last_requeued_uuids)
-            return True
-
-        # Compatibility for queue adapters without Redis claim transactions.
-        reclaim = getattr(redis, "reclaim_inflight_task", None)
-        if callable(reclaim):
-            payloads = list(reclaim(worker_id) or [])
-        else:
-            task = redis.decode_heartbeat_task(heartbeat)
-            payloads = [task] if task else []
-        self._last_reclaimed_uuids.extend(str(task.get("uuid") or "") for task in payloads)
-        to_requeue: list[dict[str, Any]] = []
-        for task in payloads:
-            retry_count = int(task.get("_retry_count", 0) or 0)
-            if retry_count >= self.max_sample_retries:
-                fail_exhausted(task, claimed=False)
-                continue
-            task["_retry_count"] = retry_count + 1
-            to_requeue.append(task)
-        if not to_requeue:
-            return False
-        # One MULTI for the whole newest-to-oldest LPUSH batch.
-        lpush_tasks = getattr(redis, "lpush_tasks", None)
-        if callable(lpush_tasks):
-            lpush_tasks(to_requeue)
-        else:
-            lpush_task = getattr(redis, "lpush_task", None)
-            for task in to_requeue:
-                if callable(lpush_task):
-                    lpush_task(task)
-                else:
-                    redis.push_task(task)
-        self._last_requeued_uuids = [str(task.get("uuid") or "") for task in to_requeue]
-        return True
-
-    @staticmethod
-    def kill_orphan_process_groups(pids: list[int]) -> int:
-        """SIGKILL session-leader process groups orphaned by a dead Worker.
-
-        Children run with ``start_new_session=True`` (calculators) or child-side
-        ``os.setsid()`` (FileOperation), so killing the Worker does not kill
-        them. Empty pgid is a no-op. Never ``os.kill`` a non-leader — that
-        helper stays on FileOperation parent ``shutdown()`` only.
-
-        Only ``getpgid(pid) == pid`` is killpg'd. A recycled pid that happens
-        to be a session leader can still be hit; this does not close the
-        theoretical PID-reuse hole. FileOperation title checks shrink that
-        window but a reused leader whose ``ps`` command= also prefixes
-        ``Jarvis-FileOperation`` can still be killed.
-
-        Linux ``/proc/{pid}/comm`` truncates to 16 bytes (``Jarvis-FileOperat``),
-        so ``startswith("Jarvis-FileOperation")`` would never match. Title
-        checks must use ``ps -ax -o pid=,command=`` like
-        ``process_cleanup.list_jarvis_processes``.
-        """
-        killed = 0
-        for pid in pids:
-            try:
-                if os.getpgid(pid) != pid:
-                    continue
-                os.killpg(pid, signal.SIGKILL)
-                killed += 1
-            except (ProcessLookupError, PermissionError, OSError):
-                continue
-        return killed
-
-    @staticmethod
-    def kill_orphan_from_children_board(board: Mapping[str, Any]) -> int:
-        """Kill session-leader pgids from a children board.
-
-        Empty ``file_operation_pgid`` is a no-op (never ``os.kill`` the pid).
-        FileOperation: require ``ps -ax -o pid=,command=`` prefix
-        ``Jarvis-FileOperation`` (allow ``:<scan>``). Do not read
-        ``/proc/{pid}/comm`` — Linux truncates comm to 16 bytes
-        (``Jarvis-FileOperat``), so a startswith guard would never match.
-
-        Calculator: session-leader only, no Jarvis- title check (binaries are
-        not named Jarvis-). PID reuse of a session leader remains a residual
-        risk; this does not close the factory.py PID-reuse hole.
-        """
-        if not board:
-            return 0
-        killed = 0
-        fo_pgid = _optional_positive_pid(board.get("file_operation_pgid"))
-        if fo_pgid is not None:
-            commands = _ps_command_by_pid()
-            try:
-                if os.getpgid(fo_pgid) == fo_pgid and _is_file_operation_command(
-                    commands.get(fo_pgid, "")
-                ):
-                    os.killpg(fo_pgid, signal.SIGKILL)
-                    killed += 1
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
-        for pid in _parse_pid_list(board.get("calc_pgids")):
-            if pid == fo_pgid:
-                continue
-            try:
-                if os.getpgid(pid) != pid:
-                    continue
-                os.killpg(pid, signal.SIGKILL)
-                killed += 1
-            except (ProcessLookupError, PermissionError, OSError):
-                continue
-        return killed
-
-    def handle_worker_failure(self, worker: Worker, *, reason: str) -> None:
-        # Lifecycle recovery stays on TaskFactory so duck-typed unit stubs
-        # (``TaskFactory._handle_worker_failure(fake, worker, ...)``) keep working.
-        self._factory._handle_worker_failure(worker, reason=reason)
 
 
 class TaskFactory(ManagerTeam):
@@ -689,13 +378,8 @@ class TaskFactory(ManagerTeam):
         self.workers: list[Worker] = []
         self._run_started_at: float | None = None
         self._peak_workers_alive = 0
-        self._worker_spawn_template: dict[str, Any] = {}
-        self._redis_connection_config: dict[str, Any] = {}
-        self._recovery_lock = threading.Lock()
-        self._last_recovered_pid: dict[int, int | None] = {}
         self._respawn_count = 0
         self._workers_total = 0
-        self._cooldown_until: dict[int, float] = {}
         self._consecutive_failures: dict[int, int] = {}
         self._death_times: deque[float] = deque()
         self._scan_mode = "running"
@@ -708,9 +392,6 @@ class TaskFactory(ManagerTeam):
         self._death_rate_frac = 0.20
         self._degraded_frac = 0.10
         self._pause_grace_sec = 60.0
-        self._fuse_low_since: float | None = None
-        self._fuse_zero_alive_since: float | None = None
-        self._last_respawn_ts: float | None = None
         self._logger = get_jarvis_logger("factory")
         self._monitor = _MonitorLoop(self)
         self._watchdog = _Watchdog(self)
@@ -848,6 +529,20 @@ class TaskFactory(ManagerTeam):
             "run_started_at": self._run_started_at,
         }
 
+    @staticmethod
+    def _force_stop_worker(worker: Worker) -> None:
+        if not worker.is_alive():
+            return
+        if worker.pid is not None:
+            try:
+                os.kill(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        worker.join(timeout=2.0)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=2.0)
+
     def stop_all_workers(self, *, graceful: bool = True, join_timeout: float = 30.0) -> None:
         """Stop all tracked Workers; SIGTERM first, then guaranteed SIGKILL fallback."""
         if not self.workers:
@@ -864,9 +559,9 @@ class TaskFactory(ManagerTeam):
             if worker.is_alive():
                 # Worker installs a SIGTERM handler, so Process.terminate()
                 # merely repeats the graceful request and cannot break a stuck
-                # scheduler/FileOperation wait.  The watchdog fallback uses
+                # scheduler/FileOperation wait.  Explicit shutdown uses
                 # SIGKILL and joins the process.
-                self._watchdog.force_stop_worker(worker)
+                self._force_stop_worker(worker)
         survivors = [worker for worker in self.workers if worker.is_alive()]
         if survivors:
             self._logger.error(
@@ -989,6 +684,7 @@ class TaskFactory(ManagerTeam):
         self._watchdog.max_sample_retries = max(0, int(max_sample_retries))
         if self.manager:
             self.tasks.retries = self._watchdog.max_sample_retries
+
     @staticmethod
     def _heartbeat_timestamp(heartbeat: dict[str, Any]) -> float:
         return _Watchdog.heartbeat_timestamp(heartbeat)
@@ -998,179 +694,6 @@ class TaskFactory(ManagerTeam):
         if watchdog is not None:
             return watchdog.worker_heartbeat(worker_id)
         return {}
-
-    def _inspect_workers(self) -> None:
-        self._watchdog.inspect_workers()
-
-    def _force_stop_worker(self, worker: Worker) -> None:
-        _Watchdog.force_stop_worker(worker)
-
-    def _requeue_in_flight_task(
-        self,
-        heartbeat: dict[str, Any],
-        *,
-        worker_id: str,
-    ) -> bool:
-        # Prefer composed watchdog when present; duck-typed stubs may override.
-        watchdog = getattr(self, "_watchdog", None)
-        if watchdog is not None:
-            return watchdog.requeue_in_flight_task(heartbeat, worker_id=str(worker_id))
-        return False
-
-    @staticmethod
-    def _kill_orphan_process_groups(pids: list[int]) -> int:
-        return _Watchdog.kill_orphan_process_groups(pids)
-
-    @staticmethod
-    def _kill_orphan_from_children_board(board: Mapping[str, Any]) -> int:
-        return _Watchdog.kill_orphan_from_children_board(board)
-
-    def _handle_worker_failure(self, worker: Worker, *, reason: str) -> None:
-        """Kill → sweep slots → requeue task → respawn (D6.1 recovery).
-
-        Implemented on the factory so unit tests can call
-        ``TaskFactory._handle_worker_failure(stub, worker, ...)`` with a
-        SimpleNamespace that supplies the same private hooks.
-        """
-        worker_id = int(worker.worker_id)
-        dead_pid = worker.pid
-        watchdog = getattr(self, "_watchdog", None)
-        with self._recovery_lock:
-            if self._last_recovered_pid.get(worker_id) == dead_pid:
-                return
-            if self.redis is None:
-                return
-
-            if reason == "inflight_without_busy":
-                if watchdog is None or not any(item is worker for item in self.workers):
-                    return
-                snapshot = watchdog.confirm_inflight_idle(worker)
-                if snapshot is None:
-                    return
-                observed = snapshot["heartbeat"]
-                self._logger.warning(
-                    "stopping worker %d (reason=%s, pid=%s, inflight_uuid=%s, "
-                    "retry_count=%s, status=%s, heartbeat_uuid=%s, "
-                    "idle_elapsed_sec=%.3f, heartbeat_age_sec=%.3f)",
-                    worker_id, reason, dead_pid, snapshot["task"]["uuid"],
-                    snapshot["task"].get("_retry_count", 0), observed.get("status"),
-                    observed.get("current_sample"),
-                    time.monotonic() - watchdog._inflight_idle_since[worker_id],
-                    time.time() - watchdog.heartbeat_timestamp(observed),
-                )
-            if watchdog is not None:
-                watchdog._clear_inflight_idle(worker_id)
-
-            # Kill first, sweep after: with stable PackIDs a slot IS its shadow
-            # directory, so returning a stale-heartbeat Worker's slot while the
-            # Worker is still alive would let a new owner write into the same
-            # directory concurrently.
-            self._force_stop_worker(worker)
-
-            heartbeat = self._worker_heartbeat(worker_id)
-            children_board: dict[str, Any] = {}
-            read_board = getattr(self.redis, "read_children_board", None)
-            if callable(read_board):
-                try:
-                    children_board = dict(read_board(str(worker_id)) or {})
-                except Exception:
-                    children_board = {}
-            if children_board:
-                kill_from_board = getattr(self, "_kill_orphan_from_children_board", None)
-                if callable(kill_from_board):
-                    orphans_killed = kill_from_board(children_board)
-                else:
-                    orphans_killed = _Watchdog.kill_orphan_from_children_board(
-                        children_board
-                    )
-            else:
-                orphan_pids = self.redis.decode_heartbeat_subprocess_pids(heartbeat)
-                orphans_killed = self._kill_orphan_process_groups(orphan_pids)
-            held_packs = self.redis.decode_heartbeat_held_packs(heartbeat)
-            released = self.redis.sweep_held_calc_slots(held_packs)
-            requeued = self._requeue_in_flight_task(
-                heartbeat, worker_id=str(worker_id)
-            )
-            self.workers = [
-                item for item in self.workers if item.worker_id != worker_id
-            ]
-            heartbeat_uuid = _inflight_uuid_from_heartbeat(self.redis, heartbeat)
-            reclaimed_uuids = getattr(watchdog, "_last_reclaimed_uuids", [])
-            requeued_uuids = getattr(watchdog, "_last_requeued_uuids", [])
-            deaths = getattr(self, "_death_times", None)
-            if deaths is not None:
-                try:
-                    deaths.append(time.time())
-                except Exception:
-                    pass
-            consec = getattr(self, "_consecutive_failures", None)
-            if isinstance(consec, dict):
-                consec[worker_id] = int(consec.get(worker_id, 0) or 0) + 1
-            evaluate = getattr(self, "_evaluate_fuse", None)
-            if callable(evaluate):
-                evaluate()
-            now = time.time()
-            scan_mode = str(getattr(self, "_scan_mode", "running") or "running")
-            cooldown_until = getattr(self, "_cooldown_until", None)
-            if not isinstance(cooldown_until, dict):
-                cooldown_until = {}
-            until = float(cooldown_until.get(worker_id, 0.0) or 0.0)
-            skip_respawn = scan_mode in {"paused", "stopping", "draining"} or now < until
-            self._last_recovered_pid[worker_id] = dead_pid
-            logger = getattr(self, "_logger", None)
-            if skip_respawn:
-                if logger is not None:
-                    logger.warning(
-                        "cooldown skip respawn worker %d (reason=%s, requeued=%s, "
-                        "heartbeat_uuid=%s, reclaimed_uuids=%s, requeued_uuids=%s, "
-                        "cooldown=%.1f, scan_mode=%s)",
-                        worker_id,
-                        reason,
-                        requeued,
-                        heartbeat_uuid,
-                        reclaimed_uuids,
-                        requeued_uuids,
-                        max(0.0, until - now),
-                        scan_mode,
-                    )
-                return
-            replacement = Worker(
-                worker_id,
-                self._redis_connection_config,
-                copy.deepcopy(self._worker_spawn_template),
-            )
-            TaskFactory._launch_worker(replacement)
-            self.workers.append(replacement)
-            self._respawn_count += 1
-            self._last_respawn_ts = time.time()
-            self._peak_workers_alive = max(
-                self._peak_workers_alive, len(self._alive_workers())
-            )
-            delay_fn = getattr(self, "_respawn_delay", None)
-            delay = float(delay_fn(worker_id)) if callable(delay_fn) else 5.0
-            cooldown_until[worker_id] = time.time() + delay
-            try:
-                self._cooldown_until = cooldown_until
-            except Exception:
-                pass
-            if logger is not None:
-                logger.warning(
-                    "recovered dead worker %d (reason=%s, requeued=%s, "
-                    "heartbeat_uuid=%s, reclaimed_uuids=%s, requeued_uuids=%s, "
-                    "cooldown=%.1f, scan_mode=%s, "
-                    "orphans_killed=%d, released_slots=%d, new_pid=%s)",
-                    worker_id,
-                    reason,
-                    requeued,
-                    heartbeat_uuid,
-                    reclaimed_uuids,
-                    requeued_uuids,
-                    delay,
-                    scan_mode,
-                    orphans_killed,
-                    released,
-                    replacement.pid,
-                )
 
     def _float_attr(self, name: str, default: float) -> float:
         if not hasattr(self, name):
@@ -1221,188 +744,6 @@ class TaskFactory(ManagerTeam):
             return 0
         return len(deaths)
 
-    def _evaluate_fuse(self) -> None:
-        now = time.time()
-        death_count = self._death_count_in_window(now)
-        total, degraded_threshold, pause_threshold = self._fuse_thresholds()
-        alive = sum(1 for worker in list(self.workers) if worker.is_alive())
-        mode = str(getattr(self, "_scan_mode", "running") or "running")
-        if mode in {"draining", "stopping"}:
-            self._publish_fuse(mode, death_count=death_count, alive=alive)
-            return
-        pause_grace = self._float_attr("_pause_grace_sec", 60.0)
-        below = death_count < degraded_threshold
-        if below:
-            low_since = getattr(self, "_fuse_low_since", None)
-            if low_since is None:
-                self._fuse_low_since = now
-                low_since = now
-            low_long_enough = (now - float(low_since)) >= pause_grace
-        else:
-            self._fuse_low_since = None
-            low_long_enough = False
-        new_mode = mode
-        pause_reason = ""
-        if mode == "running":
-            if death_count >= pause_threshold:
-                new_mode = "paused"
-                pause_reason = "death_rate"
-            elif death_count >= degraded_threshold:
-                new_mode = "degraded"
-                pause_reason = "death_rate"
-        elif mode == "degraded":
-            if death_count >= pause_threshold:
-                new_mode = "paused"
-                pause_reason = "death_rate"
-            elif low_long_enough:
-                new_mode = "running"
-            else:
-                pause_reason = "death_rate"
-        elif mode == "paused":
-            pause_reason = "death_rate"
-            if alive == 0:
-                zero_since = getattr(self, "_fuse_zero_alive_since", None)
-                if zero_since is None:
-                    self._fuse_zero_alive_since = now
-                    zero_since = now
-                if (now - float(zero_since)) >= pause_grace:
-                    new_mode = "stopping"
-                    pause_reason = "workers_alive=0"
-            else:
-                self._fuse_zero_alive_since = None
-                if low_long_enough:
-                    new_mode = "running"
-                    pause_reason = ""
-        if new_mode != mode:
-            self._scan_mode = new_mode
-            if new_mode == "running":
-                self._fuse_low_since = None
-                self._fuse_zero_alive_since = None
-            logger = getattr(self, "_logger", None)
-            if logger is not None:
-                log = logger.error if new_mode in {"paused", "stopping"} else logger.warning
-                log(
-                    "scan_mode=%s death_rate_1m=%s workers_alive=%s pause_reason=%s",
-                    new_mode,
-                    death_count,
-                    alive,
-                    pause_reason,
-                )
-        if new_mode == "degraded" and not pause_reason:
-            pause_reason = "death_rate"
-        self._publish_fuse(
-            new_mode,
-            death_count=death_count,
-            alive=alive,
-            pause_reason=pause_reason,
-        )
-        if new_mode == "stopping" and mode != "stopping":
-            self._request_fuse_interrupt(pause_reason=pause_reason or "workers_alive=0")
-        if mode == "paused" and new_mode == "running":
-            fill = getattr(self, "_fill_empty_slots", None)
-            if callable(fill):
-                fill()
-
-    def _publish_fuse(
-        self,
-        scan_mode: str,
-        *,
-        death_count: int,
-        alive: int,
-        pause_reason: str = "",
-    ) -> None:
-        setter = getattr(self, "_set_scan_mode", None)
-        if not callable(setter):
-            core = getattr(self, "_core", None)
-            setter = getattr(core, "_set_scan_mode", None) if core is not None else None
-        if not callable(setter):
-            return
-        fields: dict[str, Any] = {
-            "pause_reason": pause_reason,
-            "workers_alive": int(alive),
-            "workers_respawned": int(getattr(self, "_respawn_count", 0) or 0),
-            "death_window_respawns": int(death_count),
-            "death_rate_1m": int(death_count),
-        }
-        last_respawn = getattr(self, "_last_respawn_ts", None)
-        if last_respawn is not None:
-            fields["last_respawn_ts"] = last_respawn
-        setter(scan_mode, **fields)
-
-    def _request_fuse_interrupt(self, *, pause_reason: str) -> None:
-        core = getattr(self, "_core", None)
-        if core is not None:
-            core._interrupt_requested = True
-        redis = getattr(core, "redis", None) if core is not None else None
-        if redis is None:
-            redis = getattr(self, "redis", None)
-        closer = getattr(redis, "close", None)
-        if callable(closer):
-            try:
-                closer()
-            except Exception:
-                pass
-        shutdown = getattr(self, "request_worker_shutdown", None)
-        if callable(shutdown):
-            shutdown()
-        logger = getattr(self, "_logger", None)
-        if logger is not None:
-            logger.error(
-                "scan_mode=stopping pause_reason=%s; closed core redis clients",
-                pause_reason,
-            )
-
-    def _fill_empty_slots(self) -> None:
-        mode = str(getattr(self, "_scan_mode", "running") or "running")
-        if mode in {"paused", "stopping", "draining"}:
-            return
-        if getattr(self, "redis", None) is None:
-            return
-        total = int(getattr(self, "_workers_total", 0) or 0)
-        if total <= 0:
-            return
-        present = {int(worker.worker_id) for worker in list(self.workers)}
-        now = time.time()
-        cooldown = getattr(self, "_cooldown_until", None)
-        if not isinstance(cooldown, dict):
-            cooldown = {}
-        delay_fn = getattr(self, "_respawn_delay", None)
-        for worker_id in range(total):
-            if worker_id in present:
-                continue
-            until = float(cooldown.get(worker_id, 0.0) or 0.0)
-            if now < until:
-                continue
-            replacement = Worker(
-                worker_id,
-                getattr(self, "_redis_connection_config", {}) or {},
-                copy.deepcopy(getattr(self, "_worker_spawn_template", {}) or {}),
-            )
-            TaskFactory._launch_worker(replacement)
-            self.workers.append(replacement)
-            present.add(worker_id)
-            self._last_recovered_pid[worker_id] = replacement.pid
-            self._respawn_count += 1
-            self._last_respawn_ts = time.time()
-            delay = float(delay_fn(worker_id)) if callable(delay_fn) else 5.0
-            cooldown[worker_id] = time.time() + delay
-            try:
-                self._cooldown_until = cooldown
-            except Exception:
-                pass
-            self._peak_workers_alive = max(
-                getattr(self, "_peak_workers_alive", 0),
-                len(self._alive_workers()),
-            )
-            logger = getattr(self, "_logger", None)
-            if logger is not None:
-                logger.warning(
-                    "filled empty worker slot %d (cooldown=%.1f, scan_mode=%s)",
-                    worker_id,
-                    delay,
-                    mode,
-                )
-
     def shutdown(self, *, wait: bool = True) -> None:
         """Stop monitor, signal Workers, join, and close the Redis connection."""
         self._monitor.stop()
@@ -1436,39 +777,14 @@ class TaskFactory(ManagerTeam):
         self._monitor.clear()
         self._run_started_at = None
         self._peak_workers_alive = 0
-        self._worker_spawn_template.clear()
-        self._redis_connection_config.clear()
-        self._last_recovered_pid.clear()
         self._respawn_count = 0
         self._workers_total = 0
-        self._cooldown_until.clear()
         self._consecutive_failures.clear()
         self._death_times.clear()
         self._scan_mode = "running"
-        self._fuse_low_since = None
-        self._fuse_zero_alive_since = None
-        self._last_respawn_ts = None
         self._startup_failure = None
         self._archive_admission = None
         self._logger.info("TaskFactory shutdown complete")
-
-
-def _inflight_uuid_from_heartbeat(redis: Any, heartbeat: dict[str, Any]) -> str:
-    task = None
-    decode = getattr(redis, "decode_heartbeat_task", None)
-    if callable(decode):
-        try:
-            task = decode(heartbeat)
-        except Exception:
-            task = None
-    if isinstance(task, dict) and task.get("uuid"):
-        return str(task.get("uuid") or "")
-    return str(
-        heartbeat.get("current_sample")
-        or heartbeat.get("current_uuid")
-        or heartbeat.get("current_task")
-        or ""
-    )
 
 
 __all__ = ["TaskFactory"]
