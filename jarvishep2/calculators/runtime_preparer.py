@@ -361,14 +361,11 @@ class RuntimePreparer:
 
     def _shared_parent_is_ready(
         self,
-        runtime: str,
-        *,
-        stamp: Mapping[str, Any] | None = None,
+        current: Mapping[str, Any] | None,
     ) -> bool:
         """Whether a shared pack's common base can be retained for a mode switch."""
         if self.force_reinstall:
             return False
-        current = stamp if stamp is not None else read_install_stamp(runtime)
         if not isinstance(current, Mapping):
             return False
         extra = current.get("extra")
@@ -391,10 +388,11 @@ class RuntimePreparer:
         root = runtime or self.shadow_runtime_path()
         if not os.path.isdir(root):
             return False
-        stamp = read_install_stamp(root)
-        if not stamp:
+        return self._matches_install(read_install_stamp(root), self.install_fingerprint())
+
+    def _matches_install(self, stamp: Mapping[str, Any] | None, expected: str) -> bool:
+        if self.force_reinstall or not stamp:
             return False
-        expected = self.install_fingerprint()
         try:
             stamp_epoch = max(0, int(stamp.get("epoch", 0) or 0))
         except (TypeError, ValueError):
@@ -419,6 +417,7 @@ class RuntimePreparer:
         *,
         run_stage: Callable[[list[Mapping[str, Any]], str], None],
         logger: Any | None = None,
+        install_logger: Callable[[bool], Any] | None = None,
     ) -> None:
         """Physical install of a shadow pack (once per matching config).
 
@@ -450,7 +449,11 @@ class RuntimePreparer:
         os.makedirs(runtime, exist_ok=True)
         fingerprint = self.install_fingerprint()
 
-        if self.can_reuse_install(runtime):
+        old_stamp = read_install_stamp(runtime)
+        reuse = self._matches_install(old_stamp, fingerprint)
+        if install_logger is not None:
+            logger = install_logger(reuse)
+        if reuse:
             if not self.spec.shared_mode_pack:
                 self._installed_shadows.add(pack_id)
             self.last_install_action = "reused"
@@ -466,7 +469,6 @@ class RuntimePreparer:
                     pass
             return
 
-        old_stamp = read_install_stamp(runtime)
         # Shared packs may currently hold a different mode. Clear the old
         # stamp before touching the directory: a failed rebuild must never be
         # mistaken for a healthy copy of the prior mode on the next acquire.
@@ -477,7 +479,7 @@ class RuntimePreparer:
         if self.spec.shared_mode_pack:
             # The parent block builds the common physical base. A normal mode
             # switch retains that base and runs only this mode's installation.
-            parent_needed = not self._shared_parent_is_ready(runtime, stamp=old_stamp)
+            parent_needed = not self._shared_parent_is_ready(old_stamp)
             if parent_needed:
                 if self.spec.parent_installation:
                     run_stage(list(self.spec.parent_installation), "install")
@@ -569,9 +571,12 @@ class RuntimePreparer:
         *,
         run_stage: Callable[[list[Mapping[str, Any]], str], None],
         logger: Any | None = None,
+        install_logger: Callable[[bool], Any] | None = None,
     ) -> None:
         if self.spec.clone_shadow:
-            self.ensure_shadow_installed(run_stage=run_stage, logger=logger)
+            self.ensure_shadow_installed(
+                run_stage=run_stage, logger=logger, install_logger=install_logger
+            )
             self.run_initialization(run_stage=run_stage)
         else:
             self.ensure_symlink_runtime(sample_info)

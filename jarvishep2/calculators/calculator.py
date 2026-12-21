@@ -187,42 +187,39 @@ class CalculatorModule:
     def ensure_symlink_runtime(self, sample_info: Mapping[str, Any]) -> str | None:
         return self._preparer.ensure_symlink_runtime(sample_info)
 
+    def _open_install_log(self, reused: bool) -> Any:
+        """Called only after the preparer has ruled out a local cache hit."""
+        if not self.sample_info.get("store_samples", True):
+            return self._logger()
+        try:
+            if not reused:
+                return self.ensure_install_logger()
+            from jarvishep2.sample_logger import SampleLogger
+
+            path = self.install_log_path()
+            self._install_logger = SampleLogger.open(path, module=f"{self.name}-{self.PackID}")
+            self._install_log_path = path
+            return self._install_logger
+        except Exception:
+            return self._logger()
+
     def prepare_runtime(self, sample_info: Mapping[str, Any]) -> None:
         self.sample_info = dict(sample_info)
-        # Fresh command index sequence for install/init/execution of this sample.
         self._command_counter = 0
-        if self.logger is None:
-            self.update_sample_logger(sample_info)
         try:
-            # Install stage: use pack Installation_*.log only when we may actually install.
-            # Reuse hits still log a short line there if the stamp file already exists.
-            install_log = self._logger()
-            if self.clone_shadow and self.PackID and sample_info.get("store_samples", True):
-                try:
-                    if not self._preparer.can_reuse_install():
-                        install_log = self.ensure_install_logger()
-                    else:
-                        # Append a one-liner to the pack install log without "Start install".
-                        from jarvishep2.sample_logger import SampleLogger
-
-                        path = self.install_log_path()
-                        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-                        pack = str(self.PackID)
-                        reuse_log = SampleLogger.open(
-                            path, module=f"{self.name}-{pack}"
-                        )
-                        install_log = reuse_log
-                        self._install_logger = reuse_log
-                        self._install_log_path = path
-                except Exception:
-                    install_log = self._logger()
+            if self.logger is None:
+                self.update_sample_logger(sample_info)
             self._preparer.prepare(
                 sample_info,
                 run_stage=self._run_stage_commands,
-                logger=install_log,
+                install_logger=self._open_install_log,
             )
+        except BaseException:
+            # Workers prepare before execute(), so its finally may never run.
+            self.close_sample_logger()
+            self.sample_info = {}
+            raise
         finally:
-            # Install log (if opened) is pack-local; never leave it bound into init/exec.
             self.close_install_logger()
 
     def _logger(self):
@@ -569,13 +566,12 @@ class CalculatorModule:
     def execute(self, sample_info: Mapping[str, Any], *, runtime_prepared: bool = False) -> dict[str, Any]:
         """load_input → run commands → read_output (scheduler required when selected)."""
         self.sample_info = dict(sample_info)
-        if not self.should_run(sample_info):
-            return {}
-        # Prefer a single bind for prepare+execute (Worker may prepare first).
-        if self.logger is None:
-            self.update_sample_logger(sample_info)
-        self._require_scheduler()
         try:
+            if not self.should_run(sample_info):
+                return {}
+            if self.logger is None:
+                self.update_sample_logger(sample_info)
+            self._require_scheduler()
             if not runtime_prepared:
                 self.prepare_runtime(sample_info)
             input_data = dict(sample_info.get("observables") or sample_info.get("params") or {})

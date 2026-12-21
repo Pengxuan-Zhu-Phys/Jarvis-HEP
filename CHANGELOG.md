@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Detach Calculator sample logs after failed installation or initialization.
+  Reuse an already installed ordinary PackID without reopening its installation
+  log or reading its stamp. Shared modes still check the on-disk stamp.
 - Try the experimental Manager Team with `Jarvis run TASK.yaml --manager-team`
   or `Jarvis TASK.yaml --manager-team`. The flag applies to one scan, uses the
   existing YAML and Worker count, and leaves `TaskFactory` as the default.
