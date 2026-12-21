@@ -73,3 +73,55 @@ def test_index_rejects_duplicate_historical_ids(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="duplicate"):
         archive_index.create(str(tmp_path / "samples.hdf5"))
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("managed", [False, True])
+def test_archive_capacity_survives_pull_and_releases_after_commit(rig, tmp_path, managed):
+    from concurrent.futures import ThreadPoolExecutor
+    from test_worker_failure import _wait_until
+    from jarvishep2.io.archiver import SimpleArchiver
+    from jarvishep2.management.archive import ArchiveManager
+
+    q, m = rig
+    q.init_archive_budget("run", rows=1, capacity=512)
+    cfg = dict(store_samples=False, batch_size=2, control_lock_owner="run", _archive_budget=True)
+    db = str(tmp_path / "samples.hdf5")
+    if managed:
+        a = ArchiveManager(SimpleNamespace(manager=m, redis=q))
+        a.epoch = m.epoch
+        a.configure(cfg, db)
+    w = SimpleArchiver(q, db, sample_root=str(tmp_path), archiver_config=cfg)
+    with pytest.raises(ValueError, match="byte budget"):
+        q.submit_result(dict(uuid="big", payload="x" * 600))
+    q.submit_result(dict(uuid="α"))
+    w._ingest_result(w._pull(0, block=False))
+    assert q.archive_memory_snapshot("scan")["reserved_count"] == 1
+    q.push_task(dict(uuid="b", u_coords=[0.1]))
+    task = q.pull_task_to_inflight("0")
+    with ThreadPoolExecutor(1) as pool:
+        f = pool.submit(q.commit_inflight_result, "0", task, dict(uuid="b"), None)
+        _wait_until(lambda: q.archive_memory_snapshot("scan")["paused"], timeout=2)
+        assert q.get_inflight_task("0") and not f.done()
+        w._flush_and_note(force=True)
+        assert f.result(timeout=3)
+    q.push_archive_marker("end")
+    assert w.stop(producers_stopped=True)
+    metrics = q.archive_memory_snapshot("scan")
+    assert metrics["reserved_count"] == metrics["reserved_bytes"] == metrics["paused"] == 0
+
+
+def test_receipt_window_hole_and_oversized_batch(monkeypatch):
+    from jarvishep2.sampling import archive_receipts as ar
+    monkeypatch.setattr(ar, "_MAX_PENDING", 3)
+    monkeypatch.setattr(ar, "_CONFIRM_CHUNK", 1)
+    q = SimpleNamespace(missing_archived_uuids=lambda _, ids: ["0"] if "0" in ids else [],
+                        remove_archived_uuids=lambda _, ids: None)
+    window = ar.ArchiveReceipts(q, "scan")
+    samples = [SimpleNamespace(uuid=str(i), sample_index=i) for i in range(4)]
+    with pytest.raises(ValueError, match="window"):
+        window.add(samples)
+    assert not window.pending_count()
+    window.add(samples[:3])
+    window.add(samples[3:])
+    assert window.confirm() == 0 and window.pending_count() == 1

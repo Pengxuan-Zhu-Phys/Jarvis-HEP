@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from jarvishep2.queue import archive_budget as budget
 from jarvishep2.queue.redis_queue import (
     ARCHIVE_MARKER_FIELD,
     ARCHIVE_QUEUE,
@@ -30,12 +31,14 @@ from jarvishep2.queue.redis_queue import (
 
 # Compare the raw task, including its retry number, for both wire codecs.
 # A lost reply after execution leaves no task for Watchdog to resubmit.
-_COMMIT_INFLIGHT = """
+_COMMIT_INFLIGHT = budget.RESERVE + """
 if not redis.call('LPOS', KEYS[1], ARGV[1]) then return 0 end
 -- Redis scripts do not roll back earlier writes on a wrong-type error.
 redis.call('LLEN', KEYS[2])
 if ARGV[5] ~= '' then redis.call('LLEN', KEYS[6]) end
 local counted = redis.call('SISMEMBER', KEYS[4], ARGV[2])
+local admission = reserve(KEYS[7], ARGV[4])
+if admission ~= 1 then return admission end
 redis.call('HINCRBY', KEYS[3], ARGV[3], 1)
 if counted == 1 then
     redis.call('HINCRBY', KEYS[3], 'running', -1)
@@ -118,6 +121,21 @@ class _TaskBroker:
             drained += 1
         return drained
 
+    def init_archive_budget(self, owner, *, rows=budget.MAX_ROWS, capacity=budget.MAX_BYTES):
+        """Call before Worker startup, never when replacing the writer."""
+        from jarvishep2.queue.redis_queue import CONTROL_LOCK
+        if rows < 1 or capacity < 1:
+            raise ValueError("invalid archive budget")
+        with self._ctrl().pipeline() as p:
+            p.watch(CONTROL_LOCK, ARCHIVE_QUEUE, budget.BUDGET)
+            if (_redis_text(p.get(CONTROL_LOCK)) != owner or p.llen(ARCHIVE_QUEUE)
+                    or p.exists(budget.BUDGET)):
+                raise RuntimeError("unsafe archive budget reset")
+            p.multi()
+            p.hset(budget.BUDGET, mapping=dict(owner=owner, limit=rows, capacity=capacity,
+                                               rows=0, bytes=0))
+            p.execute()
+
     def archive_memory_snapshot(self, scan_name: str, epoch: str = "") -> dict[str, int]:
         """On-demand Redis diagnostics. Never enumerate UUIDs or scan a queue."""
         targets = {
@@ -132,9 +150,13 @@ class _TaskBroker:
         for key, op in targets.values():
             getattr(pipe, op)(key)
             pipe.memory_usage(key)
+        pipe.hmget(budget.BUDGET, "rows", "bytes", "paused")
         values = iter(pipe.execute())
-        return {name + suffix: int(next(values) or 0)
-                for name in targets for suffix in ("_count", "_bytes")}
+        result = {name + suffix: int(next(values) or 0)
+                  for name in targets for suffix in ("_count", "_bytes")}
+        for name, value in zip(("reserved_count", "reserved_bytes", "paused"), next(values)):
+            result[name] = int(value or 0)
+        return result
 
     def add_archived_uuids(self, scan_name: str, uuids: Sequence[str]) -> int:
         """Publish UUIDs only after their HDF5 batch is durable."""
@@ -222,18 +244,17 @@ class _TaskBroker:
         encoded = encode_payload(dict(info), codec=self._codec)
         status = str(info.get("status", "Completed"))
         uuid = str(info.get("uuid") or "")
-        pipe = self.r.pipeline(transaction=True)
-        pipe.rpush(ARCHIVE_QUEUE, encoded)
-        if status == "Failed":
-            pipe.hincrby(SAMPLE_STATS, "failed", 1)
+        def submit(pipe):
+            pipe.multi()
+            pipe.rpush(ARCHIVE_QUEUE, encoded)
+            pipe.hincrby(SAMPLE_STATS, "failed" if status == "Failed" else "completed", 1)
             pipe.hincrby(SAMPLE_STATS, "running", -1)
-        else:
-            pipe.hincrby(SAMPLE_STATS, "completed", 1)
-            pipe.hincrby(SAMPLE_STATS, "running", -1)
-        if uuid:
-            pipe.srem(INFLIGHT_UUIDS, uuid)
-        pipe.incr(OP_COUNT.format(kind="sample"))
-        pipe.execute()
+            if uuid:
+                pipe.srem(INFLIGHT_UUIDS, uuid)
+            pipe.incr(OP_COUNT.format(kind="sample"))
+            return True
+
+        budget.watched_publish(self.r, encoded, submit)
 
     def inflight_attempts(self, worker_id: str) -> list[tuple[str | bytes, dict[str, Any]]]:
         """Keep original wire bytes for compare-and-requeue, including retry numbers."""
@@ -310,16 +331,16 @@ class _TaskBroker:
         destination = _normalize_feedback_queue_name(queue)
         op_count = OP_COUNT.format(kind="sample")
         try:
-            return bool(self._eval_ctrl(
-                _COMMIT_INFLIGHT, 6, inflight, ARCHIVE_QUEUE, SAMPLE_STATS,
-                INFLIGHT_UUIDS, op_count, destination, raw, uuid, counter, result, reply,
+            return budget.publish(lambda: self._eval_ctrl(
+                _COMMIT_INFLIGHT, 7, inflight, ARCHIVE_QUEUE, SAMPLE_STATS,
+                INFLIGHT_UUIDS, op_count, destination, budget.BUDGET, raw, uuid, counter, result, reply,
             ))
         except Exception as exc:
             if not _lua_unavailable(exc):
                 raise
 
         # fakeredis without Lua. WATCH also detects a concurrent reclaim.
-        with self._ctrl().pipeline(transaction=True) as pipe:
+        def commit(pipe):
             pipe.watch(inflight)
             if raw not in pipe.lrange(inflight, 0, -1):
                 return False
@@ -337,8 +358,9 @@ class _TaskBroker:
                 pipe.srem(INFLIGHT_UUIDS, uuid)
             pipe.incr(op_count)
             pipe.lrem(inflight, 1, raw)
-            pipe.execute()
             return True
+
+        return budget.watched_publish(self._ctrl(), result, commit)
 
     def publish_feedback(
         self,
@@ -498,7 +520,7 @@ class _TaskBroker:
                 drained += 1
         return drained
 
-    def pull_result(self, timeout: int = 1, *, block: bool = True) -> dict[str, Any] | None:
+    def pull_result(self, timeout: int = 1, *, block: bool = True, charge=None) -> dict[str, Any] | None:
         self._require_client()
         if block:
             raw = self._blpop(ARCHIVE_QUEUE, timeout=timeout)
@@ -510,6 +532,8 @@ class _TaskBroker:
         decoded = decode_payload(payload, codec=self._codec)
         if not isinstance(decoded, dict):
             raise CodecError("result payload must decode to a dict")
+        if charge is not None and not decoded.get(ARCHIVE_MARKER_FIELD):
+            charge(budget.wire_size(payload))
         return decoded
 
     def store_result_hash(self, uuid: str, info: Mapping[str, Any]) -> None:

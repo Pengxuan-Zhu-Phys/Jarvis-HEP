@@ -411,12 +411,15 @@ class RedisEvaluationPool:
             samples.append(sample)
 
         ordered = [s.uuid for s in samples]
-        if self.on_submit is not None and samples:
-            self.on_submit(samples)
         futs = self._register_waiters(ordered)
         try:
-            for i in range(0, len(samples), self.batch_size):
-                chunk = samples[i : i + self.batch_size]
+            # Register only tasks about to be published. A large map must
+            # never wait for receipts from its own unsubmitted tail.
+            step = min(self.batch_size, 1024)
+            for i in range(0, len(samples), step):
+                chunk = samples[i : i + step]
+                if self.on_submit is not None:
+                    self.on_submit(chunk)
                 self.redis.push_many_tasks([s.to_task_dict() for s in chunk])
             values = self._wait_feedback(ordered, futs)
         except Exception:

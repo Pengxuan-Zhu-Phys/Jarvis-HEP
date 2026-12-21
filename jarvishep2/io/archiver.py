@@ -396,6 +396,12 @@ class SimpleArchiver:
             cfg.update(archiver_config)
         self._delivery = None
         self._delivery_failed = False
+        self._budget_owner = cfg.get("control_lock_owner") if cfg.get("_archive_budget") else None
+        self._wire_bytes = 0
+        self._pull = self.redis.pull_result
+        if self._budget_owner:
+            from functools import partial
+            self._pull = partial(self.redis.pull_result, charge=self._charge)
         if cfg.get("_managed_archive"):
             from jarvishep2.management.delivery import Delivery
             # In thread mode bucket packers and the sampler share a Python
@@ -538,6 +544,9 @@ class SimpleArchiver:
             level="debug",
         )
 
+    def _charge(self, size):
+        self._wire_bytes += size
+
     def _note_last_flushed(self) -> None:
         """Post receipts for the batch just written (may enqueue pack)."""
         flushed = self.processor.take_last_flushed()
@@ -552,6 +561,10 @@ class SimpleArchiver:
                 self.scan_name,
                 [str(item.get("uuid") or "").strip() for item in flushed],
             )
+        if self._budget_owner:
+            from jarvishep2.queue.archive_budget import release_batch
+            release_batch(self.redis.r, self._budget_owner, len(flushed), self._wire_bytes)
+            self._wire_bytes = 0
         counts = Counter(
             str(item["bucket_id"]) for item in flushed if item.get("bucket_id") is not None
         )
@@ -750,7 +763,7 @@ class SimpleArchiver:
     def _run_loop_body(self) -> None:
         timeout = max(1, int(round(self.poll_timeout)))
         while not self._stop_event.is_set():
-            result = self._pull(timeout=timeout) if self._delivery else self.redis.pull_result(timeout=timeout)
+            result = self._pull(timeout=timeout)
             if result is None:
                 if self.processor.has_pending():
                     # Once the archive queue has been idle for one poll, no
@@ -769,8 +782,7 @@ class SimpleArchiver:
         idle_deadline = time.monotonic() + max(0.1, float(idle_timeout))
         drained = 0
         while not wait_for_late_results or time.monotonic() < idle_deadline:
-            pull = self._pull if self._delivery else self.redis.pull_result
-            result = pull(timeout=timeout, block=wait_for_late_results)
+            result = self._pull(timeout=timeout, block=wait_for_late_results)
             if result is None:
                 if not wait_for_late_results:
                     break

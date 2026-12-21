@@ -1092,6 +1092,8 @@ class _RuntimeSupervisor:
                 persisted_count=core._persisted_records_count,
                 persisted_failed=core._persisted_failed_count,
             )
+        if core._control_lock_owner and isinstance(core.redis, RedisQueue):
+            core.redis.init_archive_budget(core._control_lock_owner)
         policy = get_archive_backpressure_config(core.config)
         if policy["enabled"]:
             merged_config["_archive_admission_epoch"] = core.factory.prepare_archive_admission(
@@ -1131,6 +1133,7 @@ class _RuntimeSupervisor:
         archiver_config.setdefault("console_level", str(getattr(core, "_console_level", "WARNING")))
         if core._control_lock_owner:
             archiver_config["control_lock_owner"] = str(core._control_lock_owner)
+            archiver_config["_archive_budget"] = isinstance(core.redis, RedisQueue)
         factory = getattr(core, "factory", None)
         archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
         if archive is not None:

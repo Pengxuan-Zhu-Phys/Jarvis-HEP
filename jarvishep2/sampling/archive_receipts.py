@@ -4,14 +4,15 @@
 from __future__ import annotations
 
 import threading
+import time
+from collections import OrderedDict
+from itertools import islice
 from collections.abc import Iterable
 from typing import Any
 
-# One SISMEMBER pipeline per chunk keeps each Redis round trip short.
-_CONFIRM_CHUNK = 10_000
-# ``add`` prunes confirmed receipts once the pending set reaches this size and
-# again each time it doubles, so memory stays bounded without checkpoints.
-_PRUNE_MIN = 20_000
+_CONFIRM_CHUNK = 1024
+_MAX_PENDING = 20_000
+_MAX_BYTES = 8 * 1024 * 1024
 
 
 def needs_archive_receipts(sampler) -> bool:
@@ -36,53 +37,70 @@ class ArchiveReceipts:
     def __init__(self, redis: Any, scan_name: str) -> None:
         self._redis = redis
         self._scan = str(scan_name or "scan")
-        self._pending: dict[int, str] = {}
+        self._pending: OrderedDict[int, str] = OrderedDict()
         self._next_index: int | None = None
-        self._prune_at = _PRUNE_MIN
+        self._bytes = 0
         self._lock = threading.Lock()
 
     def add(self, samples: Iterable[Any]) -> None:
         """Record samples just before their tasks are pushed."""
-        with self._lock:
-            for sample in samples:
-                index = getattr(sample, "sample_index", None)
-                uuid = str(getattr(sample, "uuid", "") or "").strip()
-                if index is None or not uuid:
-                    continue
-                index = int(index)
-                self._pending[index] = uuid
-                if self._next_index is None or index >= self._next_index:
-                    self._next_index = index + 1
-            prune = len(self._pending) >= self._prune_at
-        if prune:
-            self.confirm()
+        batch = {}
+        size = 0
+        for sample in samples:
+            index = getattr(sample, "sample_index", None)
+            uuid = str(getattr(sample, "uuid", "") or "").strip()
+            if index is None or not uuid:
+                continue
+            index = int(index)
+            if index in batch:
+                raise ValueError("duplicate receipt index")
+            batch[index] = uuid
+            size += len(uuid.encode())
+            if len(batch) > _MAX_PENDING or size > _MAX_BYTES:
+                raise ValueError("submission batch exceeds archive receipt window")
+        if not batch:
+            return
+
+        # Wait only for earlier submissions. Waiting for any part of this
+        # batch would deadlock the caller before it can publish the tasks.
+        deadline = time.monotonic() + 60
+        while True:
             with self._lock:
-                self._prune_at = max(_PRUNE_MIN, 2 * len(self._pending))
+                if len(self._pending) + len(batch) <= _MAX_PENDING and self._bytes + size <= _MAX_BYTES:
+                    if any(i in self._pending for i in batch):
+                        raise ValueError("receipt index still pending")
+                    self._pending.update(batch)
+                    self._bytes += size
+                    self._next_index = max(self._next_index or 0, max(batch) + 1)
+                    return
+            self.confirm()
+            if time.monotonic() >= deadline:
+                raise TimeoutError("archive receipt window stalled")
+            time.sleep(0.01)
 
     def pending_count(self) -> int:
         with self._lock:
             return len(self._pending)
 
     def confirm(self) -> int | None:
-        """Return the durable index cursor, or None before the first ``add``."""
+        """Rotate missing entries to the tail, visiting each index once."""
         with self._lock:
-            if self._next_index is None:
-                return None
-            pending = list(self._pending.items())
-        confirmed: list[tuple[int, str]] = []
-        for start in range(0, len(pending), _CONFIRM_CHUNK):
-            chunk = pending[start : start + _CONFIRM_CHUNK]
-            missing = set(
-                self._redis.missing_archived_uuids(self._scan, [uuid for _, uuid in chunk])
-            )
-            confirmed.extend(item for item in chunk if item[1] not in missing)
-        if confirmed:
-            self._redis.remove_archived_uuids(self._scan, [uuid for _, uuid in confirmed])
-        with self._lock:
-            for index, uuid in confirmed:
-                if self._pending.get(index) == uuid:
-                    del self._pending[index]
+            remaining = len(self._pending)
+            while remaining:
+                chunk = list(islice(self._pending.items(), min(_CONFIRM_CHUNK, remaining)))
+                remaining -= len(chunk)
+                missing = set(self._redis.missing_archived_uuids(
+                    self._scan, [uuid for _, uuid in chunk]))
+                confirmed = [uuid for _, uuid in chunk if uuid not in missing]
+                if confirmed:
+                    self._redis.remove_archived_uuids(self._scan, confirmed)
+                for index, uuid in chunk:
+                    if uuid in missing:
+                        self._pending.move_to_end(index)
+                    else:
+                        del self._pending[index]
+                        self._bytes -= len(uuid.encode())
             return min(self._pending) if self._pending else self._next_index
 
 
-__all__ = ["ArchiveReceipts"]
+__all__ = ["ArchiveReceipts", "needs_archive_receipts"]

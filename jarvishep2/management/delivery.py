@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 from jarvishep2.management.general import BOARD
+from jarvishep2.queue.archive_budget import BUDGET, RELEASE, wire_size
 from jarvishep2.queue._redis_sample_buckets import _ENQUEUE_BUCKET
 from jarvishep2.queue.redis_queue import (
     ARCHIVED_UUIDS,
@@ -52,18 +53,18 @@ return batch
 )
 
 _ACK = (
-    _GUARD
+    _GUARD + RELEASE
     + """
 local meta,ready=KEYS[4],KEYS[5]
 local token,prefix,counts,marker,publish=ARGV[4],ARGV[5],cjson.decode(ARGV[6]),ARGV[7],ARGV[8]
-local n=#ARGV-8
+local n=#ARGV-9
 if redis.call('HGET',KEYS[2],'receipt')==token then return 1 end
 if redis.call('LLEN',KEYS[3])<n or n<1 then return 0 end
 """
     + _ENQUEUE_BUCKET
     + """
 if marker=='' then
-  for i=9,#ARGV,512 do
+  for i=10,#ARGV,512 do
     local matches=redis.call('SMISMEMBER',KEYS[7],unpack(ARGV,i,math.min(i+511,#ARGV)))
     for _,match in ipairs(matches) do if match==1 then return 0 end end
   end
@@ -75,7 +76,8 @@ if marker=='' then
 end
 redis.call('HSET',KEYS[2],'publishing',token)
 if marker=='' then
-  for i=9,#ARGV,512 do redis.call('SADD',KEYS[7],unpack(ARGV,i,math.min(i+511,#ARGV))) end
+  release(KEYS[8],n,tonumber(ARGV[9]))
+  for i=10,#ARGV,512 do redis.call('SADD',KEYS[7],unpack(ARGV,i,math.min(i+511,#ARGV))) end
   for bucket,count in pairs(counts) do
     local state=prefix..bucket
     redis.call('HINCRBY',state,'archived',count)
@@ -84,7 +86,7 @@ if marker=='' then
   end
 end
 if publish=='1' then
-  for i=9,#ARGV,512 do redis.call('SADD',KEYS[6],unpack(ARGV,i,math.min(i+511,#ARGV))) end
+  for i=10,#ARGV,512 do redis.call('SADD',KEYS[6],unpack(ARGV,i,math.min(i+511,#ARGV))) end
 end
 redis.call('LTRIM',KEYS[3],n,-1)
 redis.call('HSET',KEYS[2],'receipt',token)
@@ -130,11 +132,13 @@ class Delivery:
             BUCKET_READY_QUEUE,
             ARCHIVED_UUIDS.format(scan=scan),
             committed,
+            BUDGET,
         ]
         self.pull_script = self.client.register_script(_PULL)
         self.ack = self.client.register_script(_ACK)
         self.buffer = deque()
         self.expected = deque()
+        self.sizes = deque()
 
     def pull(self, timeout, *, block=True):
         deadline = time.monotonic() + timeout
@@ -149,7 +153,9 @@ class Delivery:
                 return None
             time.sleep(delay)
             delay = min(0.025, delay * 2)
-        item = decode_payload(self.buffer.popleft(), codec=self.queue._codec)
+        raw = self.buffer.popleft()
+        self.sizes.append(wire_size(raw))
+        item = decode_payload(raw, codec=self.queue._codec)
         uid = str(item.get(ARCHIVE_MARKER_FIELD) or item.get("uuid") or "").strip()
         if not uid or (item.get("observables") or {}).get("uuid", uid) != uid:
             raise RuntimeError("invalid archive identity")
@@ -183,6 +189,7 @@ class Delivery:
             json.dumps(counts),
             marker,
             int(publish),
+            sum(list(self.sizes)[:len(batch)]),
             *ids,
         ]
         try:
@@ -202,3 +209,4 @@ class Delivery:
             raise RuntimeError("archive receipt refused")
         for _ in batch:
             self.expected.popleft()
+            self.sizes.popleft()

@@ -17,6 +17,8 @@ from uuid import UUID
 
 import numpy as np
 
+from jarvishep2.queue.archive_budget import BUDGET as ARCHIVE_BUDGET
+
 # --- Key namespace (DESIGN §7, redis_queue.md §2) ---
 
 TASK_QUEUE = "hep:task_queue"
@@ -474,7 +476,7 @@ class RedisQueue(
             if pipe.exists(BOARD):
                 raise RuntimeError("managed Factory has not drained; refusing queue reset")
             pipe.multi()
-            pipe.delete(*keys)
+            pipe.delete(*keys, ARCHIVE_BUDGET)
             pipe.hset(
                 SAMPLE_STATS,
                 mapping={"completed": completed, "failed": failed, "running": 0},
