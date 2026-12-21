@@ -118,6 +118,24 @@ class _TaskBroker:
             drained += 1
         return drained
 
+    def archive_memory_snapshot(self, scan_name: str, epoch: str = "") -> dict[str, int]:
+        """On-demand Redis diagnostics. Never enumerate UUIDs or scan a queue."""
+        targets = {
+            "queue": (ARCHIVE_QUEUE, "llen"),
+            "public": (ARCHIVED_UUIDS.format(scan=scan_name), "scard"),
+        }
+        if epoch:
+            from jarvishep2.management.delivery import keys
+            pending, committed = keys(epoch)
+            targets.update(pending=(pending, "llen"), committed=(committed, "scard"))
+        pipe = self.r.pipeline(transaction=False)
+        for key, op in targets.values():
+            getattr(pipe, op)(key)
+            pipe.memory_usage(key)
+        values = iter(pipe.execute())
+        return {name + suffix: int(next(values) or 0)
+                for name in targets for suffix in ("_count", "_bytes")}
+
     def add_archived_uuids(self, scan_name: str, uuids: Sequence[str]) -> int:
         """Publish UUIDs only after their HDF5 batch is durable."""
         self._require_client()

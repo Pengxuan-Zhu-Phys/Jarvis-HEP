@@ -14,6 +14,16 @@ _CONFIRM_CHUNK = 10_000
 _PRUNE_MIN = 20_000
 
 
+def needs_archive_receipts(sampler) -> bool:
+    """Only audited concrete samplers advance exclusively on terminal feedback."""
+    from .bridson import Bridson
+    from .csv_sampler import CSVSampler
+    from .grid import Grid
+    from .randoms import RandomS
+
+    return type(sampler) not in (Bridson, CSVSampler, Grid, RandomS)
+
+
 class ArchiveReceipts:
     """Track submitted samples until the Archiver posts their receipts.
 

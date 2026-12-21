@@ -1121,7 +1121,10 @@ class _RuntimeSupervisor:
         if bool(core.config.get("_check_modules_sample_layout")):
             # Belt-and-suspenders: never tar SAMPLE/test during check smoke.
             archiver_config["pack_buckets"] = False
-        if getattr(core, "_plugin_preflight", None) is not None:
+        from jarvishep2.sampling.archive_receipts import needs_archive_receipts
+
+        if (getattr(core, "_plugin_preflight", None) is not None
+                or not needs_archive_receipts(getattr(core, "sampler", None))):
             archiver_config["publish_uuid_receipts"] = False
         # Same CLI console policy as Workers.
         archiver_config.setdefault("log_silence", bool(getattr(core, "_log_silence", False)))
