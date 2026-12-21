@@ -524,7 +524,6 @@ def test_executor_cannot_release_next_owner(rig, tmp_path, shared, fault):
 
     with patch.object(managed.claims, "finish", finish):
         worker._run_calculator_step("X", Sample(uuid="original"))
-        worker._force_release_all_held_packs()
     assert cm.snapshot("X")["001"]["instance"] == b.identity.instance
     assert c.change("claim", 1, mode) == "waiting"
     assert (tmp_path / "001").read_text() == "B"

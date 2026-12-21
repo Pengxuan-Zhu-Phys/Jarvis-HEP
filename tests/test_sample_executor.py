@@ -27,31 +27,19 @@ class SampleExecutorSplitTests(unittest.TestCase):
         )
 
 
-class _FailingRedis:
-    def force_release_calc(self, _name: str, _pack: str) -> bool:
-        raise ConnectionError("redis unavailable")
-
-
-class _SuccessfulRedis:
-    def force_release_calc(self, _name: str, _pack: str) -> bool:
-        return True
-
-
 class WorkerReleaseTests(unittest.TestCase):
-    def test_release_error_keeps_pack_visible_to_watchdog(self) -> None:
-        worker = Worker(0, {"host": "127.0.0.1", "port": 6379, "db": 0}, {})
-        worker._redis = _FailingRedis()
-        worker._held_calc_packs["DemoCalc"] = "001"
-        worker._force_release_pack("DemoCalc", "001")
-        self.assertEqual(worker._held_calc_packs, {"DemoCalc": "001"})
+    def test_missing_registration_refuses_startup(self):
+        with self.assertRaisesRegex(RuntimeError, "TaskFactory registration"):
+            Worker(0, {}, {})._init_redis()
 
-    def test_release_success_removes_pack_after_confirmation(self) -> None:
-        worker = Worker(0, {"host": "127.0.0.1", "port": 6379, "db": 0}, {})
-        worker._redis = _SuccessfulRedis()
-        worker._held_calc_packs["DemoCalc"] = "001"
-        worker._force_release_pack("DemoCalc", "001")
-        self.assertEqual(worker._held_calc_packs, {})
+    def test_missing_manager_never_acquires_a_bare_pack(self):
+        from unittest.mock import Mock
+        from jarvishep2.sample import Sample
 
-
-if __name__ == "__main__":
-    unittest.main()
+        worker = Worker(0, {}, {})
+        worker._redis = Mock()
+        worker._calculators = {"DemoCalc": Mock(config={})}
+        with self.assertRaisesRegex(RuntimeError, "no managed pool"):
+            worker._run_calculator_step("DemoCalc", Sample(uuid="unregistered"))
+        self.assertEqual(worker._redis.mock_calls, [])
+        worker._calculators["DemoCalc"].execute.assert_not_called()

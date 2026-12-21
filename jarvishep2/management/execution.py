@@ -1,4 +1,4 @@
-"""Candidate Calculator call boundary. No bare PackID enters the legacy sweep."""
+"""Calculator call boundary with ownership tied to the Worker and attempt."""
 
 from __future__ import annotations
 

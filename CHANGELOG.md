@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Require a registered Worker generation for queue access, task completion
+  and Calculator calls. Retire the UUID-only acknowledgement and bare PackID
+  cleanup paths. A delayed reply can only confirm its own attempt.
 - Restrict Watchdog to observations. A stale heartbeat cannot trigger a
   process kill, task retry or PackID release. Retry only a revoked attempt
   after the manager has checked for outstanding writers.

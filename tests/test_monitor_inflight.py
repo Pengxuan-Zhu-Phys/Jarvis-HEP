@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
 
 from jarvishep2.redis_queue import (
     CALC_STATUS,
@@ -20,7 +18,6 @@ from jarvishep2.redis_queue import (
     MONITOR_WANT,
     MONITOR_WANT_TTL_SEC,
     SAMPLE_STATS,
-    WORKER_STATUS,
     calc_busy_packs_key,
     calc_free_list_key,
     calc_shared_free_list_key,
@@ -195,78 +192,51 @@ class MonitorAlwaysOnWantOffTests(unittest.TestCase):
         self.assertEqual(int(queue.r.exists(MONITOR_WANT) or 0), 0)
 
 
-class _PassCalc:
-    config = {"name": "DemoCalc"}
-
-    def should_run(self, _info):
-        return True
-
-    def acquire_pack_id(self, _pack):
-        return None
-
-    def prepare_runtime(self, _info):
-        return None
-
-    def execute(self, _info, runtime_prepared=True, *, selection_checked=False):
-        assert selection_checked
-        return {}
-
-
-def _executor_worker(queue, *, worker_id: int = 3) -> SimpleNamespace:
-    lock = threading.Lock()
-    heartbeats: list[str | None] = []
-    worker = SimpleNamespace(
-        worker_id=worker_id,
-        worker_config={"calc_acquire_timeout": 1},
-        _redis=queue,
-        _calculators={"DemoCalc": _PassCalc()},
-        _shared_mode_sets={},
-        _held_calc_packs={},
-        _current_sample_uuid="abc-uuid",
-        _observables_lock=None,
-        _heartbeat_calls=heartbeats,
-        _heartbeat=lambda status=None: heartbeats.append(status),
-        _hb_lock=lambda: lock,
-        _merge_calculator_observables=lambda *_a, **_k: None,
-    )
-    return worker
-
-
 class SampleExecutorInflightTests(unittest.TestCase):
-    def test_want_off_skips_full_heartbeat_but_publishes_held_packs(self) -> None:
-        queue = make_fakeredis_queue()
-        queue.register_calc_pool("DemoCalc", 1)
-        log = _install_write_log(queue)
-        worker = _executor_worker(queue)
-        SampleExecutor(worker)._run_calculator_step(
-            "DemoCalc",
-            Sample(uuid="abc-uuid", u_coords=np.array([0.0])),
-        )
-        self.assertEqual(worker._heartbeat_calls, [])
-        raw = queue.r.hget(WORKER_STATUS.format(id="3"), "held_calc_packs")
-        self.assertIsNotNone(raw)
-        self.assertEqual(queue.fetch_monitor_calc_busy("DemoCalc"), {})
-        self.assertEqual(queue.get_op_count("calculator"), 0)
-        self.assertEqual(queue.r.llen(calc_free_list_key("DemoCalc")), 1)
-        held_updates = [
-            op
-            for op, key in log
-            if op == "hset" and key == WORKER_STATUS.format(id="3")
-        ]
-        self.assertEqual(len(held_updates), 2)
+    def _run(self, monitor):
+        from jarvishep2.runtime.worker import Worker
+        from jarvishep2.management.execution import ManagedCalculator
+        from test_management import callers
+        from scripts.benchmark_manager import private_redis
+        from jarvishep2.management.general import GeneralManager
+        from jarvishep2.queue.redis_queue import RedisQueue
+        from shutil import which
 
-    def test_want_calc_beats_and_writes_sidecar(self) -> None:
-        queue = make_fakeredis_queue()
-        queue.register_calc_pool("DemoCalc", 1)
-        queue.set_monitor_want(ch_calc=True, ch_sample=False, pid=1)
-        worker = _executor_worker(queue)
-        SampleExecutor(worker)._run_calculator_step(
-            "DemoCalc",
-            Sample(uuid="abc-uuid", u_coords=np.array([0.0])),
-        )
-        self.assertEqual(worker._heartbeat_calls, ["busy", "busy"])
-        self.assertEqual(queue.fetch_monitor_calc_busy("DemoCalc"), {})
-        self.assertEqual(queue.get_op_count("calculator"), 2)
+        if not which("redis-server"):
+            self.skipTest("requires redis-server")
+        with private_redis() as (client, root):
+            queue = RedisQueue(client=client)
+            self.assertTrue(queue.claim_control_lock("test"))
+            manager = GeneralManager(client, "test")
+            cm, (owner, _, _) = callers((queue, manager), root)
+            if monitor:
+                queue.set_monitor_want(ch_calc=True, ch_sample=False, pid=1)
+            worker = Worker(0, {}, {})
+            worker._redis = queue
+            worker.management_identity = owner.identity
+            worker._managed_calculators = {"X": ManagedCalculator(worker, owner.pool)}
+            worker._heartbeat = mock.Mock()
+            module = mock.Mock(config={})
+            worker._calculators = {"X": module}
+
+            def execute(info, **options):
+                self.assertTrue(options["selection_checked"])
+                self.assertEqual(queue.fetch_monitor_calc_busy("X"), {"001": "0"})
+                return {}
+
+            module.execute.side_effect = execute
+            SampleExecutor(worker)._run_calculator_step("X", Sample(uuid="abc-uuid"))
+            module.execute.assert_called_once()
+            worker._heartbeat.assert_not_called()
+            self.assertEqual(queue.fetch_monitor_calc_busy("X"), {})
+            self.assertEqual(queue.get_op_count("calculator"), 0)
+            self.assertEqual(cm.summary("X")["free"], 1)
+
+    def test_want_off_uses_only_manager_slots(self):
+        self._run(False)
+
+    def test_want_on_reads_slots_without_sidecar_writes(self):
+        self._run(True)
 
 
 class SampleOverlayTests(unittest.TestCase):

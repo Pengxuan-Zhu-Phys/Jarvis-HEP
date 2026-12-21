@@ -165,7 +165,9 @@ class WorkerMVPTests(unittest.TestCase):
     def test_init_redis_does_not_publish_idle_heartbeat(self) -> None:
         worker = Worker(0, {"host": "127.0.0.1", "port": 1, "db": 0}, {})
         redis = mock.Mock()
-        with mock.patch("jarvishep2.runtime.worker.RedisQueue", return_value=redis):
+        worker.management_identity = object()
+        worker.management_pools = {}
+        with mock.patch("jarvishep2.management.tasks.ManagedQueue", return_value=redis):
             worker._init_redis()
         redis.connect.assert_called_once_with()
         redis.heartbeat.assert_not_called()
@@ -244,7 +246,7 @@ class WorkerMVPTests(unittest.TestCase):
 
         def process_task(payload: dict[str, Any]) -> None:
             order.append(("process", payload.get("uuid")))
-            worker._inflight_submitted = True
+            worker._inflight_submitted = worker._inflight_acked = True
 
         worker._heartbeat = heartbeat  # type: ignore[method-assign]
         worker.process_task = process_task  # type: ignore[method-assign]
@@ -254,7 +256,7 @@ class WorkerMVPTests(unittest.TestCase):
         self.assertEqual(order[0][0], "busy")
         self.assertEqual(order[0][1]["uuid"], "in-flight-1")
         self.assertEqual(order[1], ("process", "in-flight-1"))
-        redis.ack_inflight_task.assert_called_once_with("0", "in-flight-1")
+        redis.ack_inflight_task.assert_not_called()
 
     def test_main_loop_marks_busy_before_blmove_pull(self) -> None:
         worker = Worker(
@@ -278,36 +280,18 @@ class WorkerMVPTests(unittest.TestCase):
         worker._main_loop()
         self.assertEqual(seen, ["busy"])
 
-    def test_none_with_inflight_leftover_does_not_busy_loop(self) -> None:
-        worker = Worker(
-            0,
-            {"host": "127.0.0.1", "port": 1, "db": 0},
-            {"pull_timeout": 1},
-        )
-        leftover = {"uuid": "left-1", "u_coords": [0.2]}
-        redis = mock.Mock()
-        redis.pull_task_to_inflight.return_value = None
-        redis.occupy_inflight_task.side_effect = [leftover, None]
-        redis.get_inflight_task.return_value = None
-        redis.ack_inflight_task.return_value = True
+    def test_paused_inflight_requires_manager_authorization(self) -> None:
+        worker = Worker(0, {}, {})
+        redis = mock.Mock(_dispatch_epoch=None, _dispatch_wait_reason="paused")
+        redis.pull_task_to_inflight.side_effect = [None, {"uuid": "left-1"}]
         worker._redis = redis
-        processed: list[str] = []
-
-        def process_task(payload: dict[str, Any]) -> None:
-            processed.append(str(payload.get("uuid")))
-            worker._inflight_submitted = True
-
-        def heartbeat(_status: str) -> None:
-            if processed and redis.pull_task_to_inflight.call_count >= 2:
-                worker._is_running = False
-
-        worker.process_task = process_task  # type: ignore[method-assign]
-        worker._heartbeat = heartbeat  # type: ignore[method-assign]
+        worker._heartbeat = mock.Mock()
+        worker.process_task = mock.Mock()
         worker._main_loop()
-
-        self.assertEqual(processed, ["left-1"])
-        self.assertLessEqual(redis.pull_task_to_inflight.call_count, 4)
-        redis.ack_inflight_task.assert_called_once_with("0", "left-1")
+        worker.process_task.assert_called_once_with({"uuid": "left-1"})
+        redis.get_inflight_task.assert_not_called()
+        redis.occupy_inflight_task.assert_not_called()
+        redis.ack_inflight_task.assert_not_called()
 
     def test_submit_failure_leaves_inflight_unacked(self) -> None:
         queue = make_fakeredis_queue(codec="json")
@@ -341,30 +325,15 @@ class WorkerMVPTests(unittest.TestCase):
         self.assertFalse(worker._is_running)
         self.assertFalse(worker._inflight_submitted)
 
-    def test_occupied_none_with_llen_exits_instead_of_busy_loop(self) -> None:
-        worker = Worker(
-            0,
-            {"host": "127.0.0.1", "port": 1, "db": 0},
-            {"pull_timeout": 1},
-        )
-        leftover = {"uuid": "occ-1", "u_coords": [0.3]}
-        redis = mock.Mock()
+    def test_revoked_worker_never_reads_unclaimed_leftover(self) -> None:
+        worker = Worker(0, {}, {})
+        redis = mock.Mock(_dispatch_wait_reason="stopped")
         redis.pull_task_to_inflight.return_value = None
-        redis.occupy_inflight_task.return_value = leftover
-        redis.get_inflight_task.return_value = leftover
         worker._redis = redis
-        processed: list[str] = []
-
-        def process_task(payload: dict[str, Any]) -> None:
-            processed.append(str(payload.get("uuid")))
-
-        worker.process_task = process_task  # type: ignore[method-assign]
-        worker._heartbeat = lambda *_a, **_k: None  # type: ignore[method-assign]
+        worker.process_task = mock.Mock()
         worker._main_loop()
-
-        self.assertEqual(processed, ["occ-1"])
-        self.assertEqual(redis.pull_task_to_inflight.call_count, 1)
-        self.assertFalse(worker._is_running)
+        worker.process_task.assert_not_called()
+        redis.get_inflight_task.assert_not_called()
         redis.ack_inflight_task.assert_not_called()
 
     def test_ack_false_after_submit_exits_and_leaves_inflight(self) -> None:
@@ -389,7 +358,7 @@ class WorkerMVPTests(unittest.TestCase):
         worker._main_loop()
 
         self.assertFalse(worker._is_running)
-        redis.ack_inflight_task.assert_called_once_with("0", "ack-miss")
+        redis.ack_inflight_task.assert_not_called()
         self.assertEqual(redis.pull_task_to_inflight.call_count, 1)
 
     def test_core_can_attach_to_explicit_external_redis(self) -> None:

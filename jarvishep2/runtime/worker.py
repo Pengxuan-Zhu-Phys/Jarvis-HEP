@@ -17,7 +17,6 @@ from typing import Any
 
 from jarvishep2.async_subprocess import AsyncSubprocessScheduler, SubprocessRuntimeConfig
 from jarvishep2.command_parser import CommandParser
-from jarvishep2.calculator_modes import shared_mode_groups
 from jarvishep2.env_setup import EnvCapture, resolve_env_setup_sources
 from jarvishep2.expression import ExpressionContext
 from jarvishep2.feedback_return import LIKELIHOOD_FEEDBACK_VERSION
@@ -131,7 +130,6 @@ class Worker(Process):
         self._mapper = None
         self._operas: dict[str, Any] = {}
         self._calculators: dict[str, CalculatorModule] = {}
-        self._shared_mode_sets: dict[str, list[str]] = {}
         self._likelihood: LogLikelihoodEvaluator | None = None
         self._nuisance_profiler = None  # Profile1DProfiler | None
         self._expression_context: ExpressionContext | None = None
@@ -147,7 +145,6 @@ class Worker(Process):
         self._is_running = True
         self._current_sample_uuid: str | None = None
         self._current_task: dict[str, Any] | None = None
-        self._held_calc_packs: dict[str, str] = {}
         # Created child-side in _init_redis: locks/events are not spawn-picklable.
         self._heartbeat_lock: threading.Lock | None = None
         self._heartbeat_publish_lock: threading.Lock | None = None
@@ -164,8 +161,7 @@ class Worker(Process):
 
     def enable_startup_report(self) -> None:
         """Create a parent/child handshake before spawn (no Redis dependency)."""
-        managed = getattr(self, "management_identity", None) is not None
-        self._startup_reader, self._startup_writer = _SPAWN_CTX.Pipe(duplex=managed)
+        self._startup_reader, self._startup_writer = _SPAWN_CTX.Pipe(duplex=True)
 
     def start(self) -> None:
         super().start()
@@ -180,7 +176,7 @@ class Worker(Process):
                 self._startup_status = reader.recv()
             except EOFError:
                 self._startup_status = {"error": "Worker exited before reporting startup"}
-            if not self._startup_status.get("ready") or not getattr(self, "management_identity", None):
+            if not self._startup_status.get("ready"):
                 reader.close()
                 self._startup_reader = None
         return self._startup_status
@@ -208,7 +204,7 @@ class Worker(Process):
                 writer.send({"ready": error is None, "error": (
                     f"{type(error).__name__}: {error}" if error is not None else None
                 )})
-                if error is None and getattr(self, "management_identity", None) is not None:
+                if error is None:
                     # A signal still breaks the wait if management stops before
                     # activation. Redis checks remain authoritative on every claim.
                     while self._is_running:
@@ -217,8 +213,7 @@ class Worker(Process):
                                 self._is_running = False
                             break
             except (EOFError, OSError):
-                if getattr(self, "management_identity", None) is not None:
-                    self._is_running = False
+                self._is_running = False
             finally:
                 writer.close()
                 self._startup_writer = None
@@ -249,21 +244,20 @@ class Worker(Process):
     def _init_redis(self) -> None:
         """Connect to Redis in the child process (spawn-safe). Do not publish idle."""
         self._hb_lock()
+        from jarvishep2.management.tasks import ManagedQueue
+        from jarvishep2.management.execution import ManagedCalculator
+
         identity = getattr(self, "management_identity", None)
         if identity is None:
-            self._redis = RedisQueue(self.redis_config)
-        else:
-            from jarvishep2.management.tasks import ManagedQueue
-            self._redis = ManagedQueue(self.redis_config, identity)
+            raise RuntimeError("Worker requires a TaskFactory registration")
+        self._redis = ManagedQueue(self.redis_config, identity)
         self._redis.connect()
         self._redis._dispatch_epoch = self.worker_config.get("_archive_admission_epoch")
-        if identity is not None:
-            from jarvishep2.management.execution import ManagedCalculator
-            self._managed_calculators = {
-                name: ManagedCalculator(self, pool)
-                for name, pool in self.management_pools.items()
-            }
-            self._redis.managed_pools = self.management_pools
+        self._managed_calculators = {
+            name: ManagedCalculator(self, pool)
+            for name, pool in self.management_pools.items()
+        }
+        self._redis.managed_pools = self.management_pools
 
     def _init_runtime(self) -> None:
         self._observables_lock = threading.Lock()
@@ -336,7 +330,6 @@ class Worker(Process):
         if isinstance(calculator_configs, dict):
             calculator_configs = list(calculator_configs.values())
         self._calculators = CalculatorModule.from_config_list(calculator_configs)
-        self._shared_mode_sets = shared_mode_groups(calculator_configs)
         layer_width = max(
             1,
             int(self.worker_config.get("subprocess_max_concurrency", 0) or 0),
@@ -482,15 +475,12 @@ class Worker(Process):
         if self._redis is None:
             return
         now = time.time()
-        # Snapshot mutable fields under a lock: layer threads mutate
-        # _held_calc_packs concurrently and the periodic heartbeat thread
-        # reads them. Omit status to refresh the locked _last_status without
-        # a TOCTOU overlay of starting/idle/busy.
+        # Publish status and sample together. Only the manager slot record
+        # owns PackIDs, including across a delayed heartbeat.
         with self._hb_lock():
             if status is not None:
                 self._last_status = status
             publish_status = self._last_status
-            held_packs = dict(self._held_calc_packs)
             current_sample = self._current_sample_uuid
         active_pids: list[int] = []
         if self._scheduler is not None:
@@ -504,7 +494,6 @@ class Worker(Process):
             "current_sample": current_sample,
             "last_heartbeat": now,
             "ts": now,
-            "held_calc_packs": json.dumps(held_packs),
             "active_subprocess_pids": json.dumps(active_pids),
             "file_operation_pid": file_operation_pid,
             "file_operation_mode": (
@@ -527,9 +516,7 @@ class Worker(Process):
     def _heartbeat_loop(self, stop: threading.Event, interval_sec: float) -> None:
         """Refresh the heartbeat while long calculator commands run.
 
-        Without this, a Worker only beats at acquire/release/pull, so any
-        ``module.execute()`` longer than ``Watchdog.stale_sec`` is falsely
-        recovered — fatal now that PackID slots alias shadow directories.
+        The manager treats delayed heartbeats as observations only.
         """
         while not stop.wait(interval_sec):
             try:
@@ -605,19 +592,6 @@ class Worker(Process):
         except Exception as exc:
             worker_log.warning("final heartbeat failed -> %s", exc)
         self._children_board_open = False
-        if self._redis is not None:
-            try:
-                if self._inflight_submitted and not self._inflight_acked:
-                    uuid = ""
-                    with self._hb_lock():
-                        if self._current_sample_uuid:
-                            uuid = str(self._current_sample_uuid)
-                        elif isinstance(self._current_task, Mapping):
-                            uuid = str(self._current_task.get("uuid") or "")
-                    if uuid:
-                        self._redis.ack_inflight_task(str(self.worker_id), uuid)
-            except Exception as exc:
-                worker_log.warning("inflight ack on shutdown failed -> %s", exc)
         if self._scheduler is not None:
             try:
                 disable = getattr(self._scheduler, "disable_active_pids_callback", None)
@@ -663,21 +637,6 @@ class Worker(Process):
         selection_checked: bool = False,
     ) -> None:
         return self._get_executor()._run_calculator_step(step_name, sample, selection_checked=selection_checked)
-
-    def _force_release_pack(
-        self,
-        step_name: str,
-        pack_id: str | None = None,
-        *,
-        shared_parent: str | None = None,
-        ready_mode: str | None = None,
-    ) -> bool:
-        """Return a calculator PackID, retaining local ownership on Redis errors."""
-        return self._get_executor()._force_release_pack(step_name, pack_id, shared_parent=shared_parent, ready_mode=ready_mode)
-
-    def _force_release_all_held_packs(self, logger: Any | None = None) -> None:
-        """Safety net for process_task finally — release every slot this worker holds."""
-        return self._get_executor()._force_release_all_held_packs(logger)
 
     def _merge_calculator_observables(
         self,
@@ -847,8 +806,6 @@ class Worker(Process):
                 # Leave inflight and scratch intact until recovery proves writer exit.
                 self._is_running = False
                 raise RuntimeError("managed Calculator recovery required")
-            # Always return calculator PackIDs first — even if handoff/archive fails.
-            self._force_release_all_held_packs(logger=top)
             try:
                 # Write Sample SUMMARY while the file logger is still open, then stage.
                 sample.close()
@@ -890,33 +847,17 @@ class Worker(Process):
                 self._last_status = "busy"
             task = self._redis.pull_task_to_inflight(wid, timeout=pull_timeout)
             if task is None:
-                if getattr(self, "management_identity", None) is not None:
-                    reason = self._redis._dispatch_wait_reason
-                    if reason == "stopped":
-                        break
-                    self._heartbeat("idle")
-                    if self._redis._dispatch_epoch and self._is_running:
-                        self._redis._wait_for_admission()
-                    elif reason == "paused":
-                        time.sleep(0.1)
-                    continue
-                if self.worker_config.get("_archive_admission_epoch"):
-                    if self._redis._dispatch_wait_reason == "stopped":
-                        break
-                    self._heartbeat("idle")
-                    if self._is_running:
-                        self._redis._wait_for_admission()
-                    continue
-                leftover = None
-                occupy = getattr(self._redis, "occupy_inflight_task", None)
-                if callable(occupy):
-                    leftover = occupy(wid)
-                if leftover is None:
-                    leftover = self._redis.get_inflight_task(wid)
-                if leftover is None:
-                    self._heartbeat("idle")
-                    continue
-                task = leftover
+                # Only ManagedQueue can authorize a moved task. A heartbeat
+                # or an inflight list entry never authorizes execution.
+                reason = self._redis._dispatch_wait_reason
+                if reason == "stopped":
+                    break
+                self._heartbeat("idle")
+                if self._redis._dispatch_epoch and self._is_running:
+                    self._redis._wait_for_admission()
+                elif reason == "paused":
+                    time.sleep(0.1)
+                continue
             uuid = str(task.get("uuid") or "")
             self._inflight_submitted = False
             self._inflight_acked = False
@@ -927,13 +868,9 @@ class Worker(Process):
             self._heartbeat("busy")
             self.process_task(task)
             self._claimed_task = None
-            if uuid and self._inflight_submitted:
-                acked = self._inflight_acked or self._redis.ack_inflight_task(wid, uuid)
-                if not acked:
-                    self._is_running = False
-                    self._heartbeat("idle")
-                    break
-            else:
+            # ACK is part of the guarded terminal transaction. An unconfirmed
+            # response must never be followed by a UUID-only acknowledgement.
+            if not (uuid and self._inflight_submitted and self._inflight_acked):
                 self._is_running = False
                 self._heartbeat("idle")
                 break
