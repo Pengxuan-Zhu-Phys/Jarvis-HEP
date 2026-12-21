@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Record rejected Calculator points as failed samples after confirmed execution
+  exit or an invalid result read. Keep unconfirmed writers and incomplete
+  installations isolated, including shared-mode packs.
 - Reuse a bounded Calculator thread pool within each Worker and a Portal
   event loop per execution thread. Drain sibling calls after a failure and
   discard loops with unfinished work before returning a Calculator pack.

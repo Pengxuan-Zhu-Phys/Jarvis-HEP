@@ -911,3 +911,34 @@ def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
             CandidateFactory.reserve_calculators(
                 Mock(redis=q, _reservation=None), dict(config, control_lock_owner="run")
             )
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_rejected_point_releases_only_after_confirmed_exit(rig, tmp_path, shared):
+    from jarvishep2.calculators.calculator import CalculatorModule, CalculatorPointError
+    from jarvishep2.async_subprocess import AsyncSubprocessScheduler, SubprocessRuntimeConfig
+    from jarvishep2.management.execution import ManagedCalculator
+    from jarvishep2.runtime.worker import Worker
+    from jarvishep2.sample import Sample
+
+    cm, (a, b, _) = callers(rig, tmp_path, shared)
+    worker = Worker(0, {}, {})
+    worker._redis = rig[0]
+    worker.management_identity = a.identity
+    worker._managed_calculators = {"X": ManagedCalculator(worker, a.pool)}
+    worker._scheduler = AsyncSubprocessScheduler(SubprocessRuntimeConfig(max_concurrency=1))
+    config = dict(name="X", path=str(tmp_path), execution={"commands": ["exit 42"]})
+    if shared:
+        config.update(_shared_mode_pack=True, _mode_parent="X", _mode_name="a")
+    module = CalculatorModule("X", config)
+    worker._calculators = {"X": module}
+    try:
+        with pytest.raises(CalculatorPointError):
+            worker._run_calculator_step("X", Sample(uuid="bad-point"))
+        assert cm.summary("X")["free"] == 1
+        assert not getattr(worker, "_management_unresolved", False)
+        claim = b.acquire(1, mode="a" if shared else "")
+        assert claim.pack == "001"
+        assert b.finish(claim) == "released"
+    finally:
+        worker._scheduler.shutdown()

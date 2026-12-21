@@ -7,6 +7,7 @@ from threading import Lock
 
 from redis.exceptions import ConnectionError, TimeoutError as RedisTimeout
 
+from jarvishep2.calculators.calculator import CalculatorPointError
 from jarvishep2.management.claims import Claims
 from jarvishep2.management.jobs import Invocation
 
@@ -41,24 +42,31 @@ class ManagedCalculator:
             except Exception:
                 worker._management_unresolved = True
                 raise
-            success = False
+            reusable = False
             try:
                 module.attach_scheduler(jobs)
                 module.acquire_pack_id(claim.pack)
                 module.prepare_runtime(sample.info)
-                updated = module.execute(sample.info, runtime_prepared=True, selection_checked=True)
+                try:
+                    updated = module.execute(
+                        sample.info, runtime_prepared=True, selection_checked=True
+                    )
+                except CalculatorPointError:
+                    # The Worker must still archive this point as Failed.
+                    reusable = True
+                    raise
+                reusable = True
                 with worker._observables_lock or nullcontext():
                     worker._merge_calculator_observables(
                         sample, step, claim.pack, updated
                     )
-                success = True
             finally:
                 stopped = jobs.close()
                 # Failure can also leave a partially installed tree or an
                 # outstanding FileOperation. Never advertise a warm copy then.
                 reason = (
                     ""
-                    if success and stopped
+                    if reusable and stopped
                     else (
                         "directory check required" if stopped else "writer unconfirmed"
                     )

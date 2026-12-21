@@ -27,6 +27,10 @@ from jarvishep2.calculators.runtime_preparer import RuntimePreparer
 from jarvishep2.Sampling.sampling_utils import BoolConversionError, evaluate_selection
 
 
+class CalculatorPointError(RuntimeError):
+    """Point rejected after a completed command or a synchronous result read."""
+
+
 class CalculatorModule:
     """External calculator runner: Spec + RuntimePreparer + sync execute."""
 
@@ -353,7 +357,11 @@ class CalculatorModule:
             timeout=(float(timeout_sec) + 5.0) if timeout_sec is not None else None,
         )
         if not result.ok:
-            raise RuntimeError(
+            # Only an execution result can reject a point. A failed build or
+            # reset can leave the whole directory invalid for its next owner.
+            failure = (CalculatorPointError if stage == "execution"
+                       and not result.timed_out and result.returncode > 0 else RuntimeError)
+            raise failure(
                 self._format_command_failure(
                     stage=stage,
                     command_index=command_index,
@@ -505,9 +513,13 @@ class CalculatorModule:
                 name = str(spec.get("name") or "").strip() or "output"
                 logger.debug(f"Loading the file {name} as '{self._portal_type_label(spec)}' type")
             path = self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
-            portal_obs = read_io_output_sync(
-                spec, context=context, path=path, loops=self._portal_loops
-            )
+            try:
+                portal_obs = read_io_output_sync(
+                    spec, context=context, path=path, loops=self._portal_loops
+                )
+            except (FileNotFoundError, ValueError, KeyError, ArithmeticError) as exc:
+                # No FileOperation copy has been submitted for this output yet.
+                raise CalculatorPointError(str(exc)) from exc
             if isinstance(portal_obs, dict):
                 merged.update(portal_obs)
             # HEP FileOperation: save:true → SAMPLE/; else → SAMPLE/.temp/ (V1)
