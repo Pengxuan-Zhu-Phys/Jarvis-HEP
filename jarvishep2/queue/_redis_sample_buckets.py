@@ -53,12 +53,24 @@ _UPDATE_BUCKET = """
 local meta, ready = KEYS[1], KEYS[2]
 local operation, state_prefix = ARGV[1], ARGV[2]
 """ + _ENQUEUE_BUCKET + """
-if operation == 'allocate' then
+if operation == 'allocate' or operation == 'bind' then
+    -- A retry reuses the original assignment, even after the bucket is sealed.
+    local field
+    if operation == 'bind' then
+        if not redis.call('LPOS', KEYS[3], ARGV[4]) then
+            return redis.error_reply('bucket attempt revoked')
+        end
+        field = 'pending/' .. ARGV[3]
+    end
     local v = redis.call('HMGET', meta, 'enabled', 'sample_root', 'limit',
                          'width', 'current', 'count')
     if v[1] == '0' or not v[2] or v[2] == '' then return {} end
     local limit = tonumber(v[3]) or 200
     local width = tonumber(v[4]) or 6
+    if field then
+        local prior = redis.call('HGET', meta, field)
+        if prior then return {prior, 0, width, '', v[2]} end
+    end
     local bucket = v[5] or '1'
     local count = tonumber(v[6]) or 0
     local sealed = ''
@@ -75,6 +87,7 @@ if operation == 'allocate' then
     local state = state_prefix .. bucket
     redis.call('HINCRBY', state, 'active', 1)
     redis.call('HINCRBY', state, 'assigned', 1)
+    if field then redis.call('HSET', meta, field, bucket) end
     return {bucket, count, width, sealed, v[2]}
 end
 

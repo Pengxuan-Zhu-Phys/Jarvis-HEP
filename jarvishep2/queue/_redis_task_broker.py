@@ -7,8 +7,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from jarvishep2.queue import archive_budget as budget
+from jarvishep2.queue._redis_sample_buckets import _ENQUEUE_BUCKET
 from jarvishep2.queue.redis_queue import (
     ARCHIVE_MARKER_FIELD,
+    BUCKET_META,
+    BUCKET_READY_QUEUE,
+    BUCKET_STATE,
     ARCHIVE_QUEUE,
     ARCHIVED_UUIDS,
     CHAIN_FEEDBACK_QUEUE_PATTERN,
@@ -32,10 +36,20 @@ from jarvishep2.queue.redis_queue import (
 # Compare the raw task, including its retry number, for both wire codecs.
 # A lost reply after execution leaves no task for Watchdog to resubmit.
 _COMMIT_INFLIGHT = budget.RESERVE + """
+local meta, ready = KEYS[8], KEYS[9]
+""" + _ENQUEUE_BUCKET + """
 if not redis.call('LPOS', KEYS[1], ARGV[1]) then return 0 end
 -- Redis scripts do not roll back earlier writes on a wrong-type error.
 redis.call('LLEN', KEYS[2])
 if ARGV[5] ~= '' then redis.call('LLEN', KEYS[6]) end
+local field = 'pending/' .. ARGV[2]
+local bucket = redis.call('HGET', meta, field)
+local state
+if bucket then
+    state = ARGV[7] .. bucket
+    if bucket ~= ARGV[6] or tonumber(redis.call('HGET', state, 'active') or '0') <= 0
+        then return redis.error_reply('invalid bucket assignment') end
+end
 local counted = redis.call('SISMEMBER', KEYS[4], ARGV[2])
 local admission = reserve(KEYS[7], ARGV[4])
 if admission ~= 1 then return admission end
@@ -47,6 +61,12 @@ end
 redis.call('INCR', KEYS[5])
 redis.call('RPUSH', KEYS[2], ARGV[4])
 if ARGV[5] ~= '' then redis.call('RPUSH', KEYS[6], ARGV[5]) end
+if bucket then
+    redis.call('HINCRBY', state, 'active', -1)
+    redis.call('HINCRBY', state, 'completed', 1)
+    redis.call('HDEL', meta, field)
+    enqueue(bucket, state)
+end
 redis.call('LREM', KEYS[1], 1, ARGV[1])
 return 1
 """
@@ -332,8 +352,10 @@ class _TaskBroker:
         op_count = OP_COUNT.format(kind="sample")
         try:
             return budget.publish(lambda: self._eval_ctrl(
-                _COMMIT_INFLIGHT, 7, inflight, ARCHIVE_QUEUE, SAMPLE_STATS,
-                INFLIGHT_UUIDS, op_count, destination, budget.BUDGET, raw, uuid, counter, result, reply,
+                _COMMIT_INFLIGHT, 9, inflight, ARCHIVE_QUEUE, SAMPLE_STATS,
+                INFLIGHT_UUIDS, op_count, destination, budget.BUDGET, BUCKET_META, BUCKET_READY_QUEUE,
+                raw, uuid, counter, result, reply, str(info.get("bucket_id") or ""),
+                BUCKET_STATE.format(id=""),
             ))
         except Exception as exc:
             if not _lua_unavailable(exc):

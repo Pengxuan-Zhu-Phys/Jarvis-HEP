@@ -947,3 +947,36 @@ def test_rejected_point_releases_only_after_confirmed_exit(rig, tmp_path, shared
         assert b.finish(claim) == "released"
     finally:
         worker._scheduler.shutdown()
+
+
+@pytest.mark.parametrize("crash", ["before_ack", "after_ack", "exhausted"])
+def test_bucket_survives_worker_exit(rig, tmp_path, crash):
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.queue.redis_queue import BUCKET_META, BUCKET_STATE
+
+    q, m = rig
+    w = activate(q, m, gate=True)
+    q.init_sample_buckets(sample_root=str(tmp_path), limit=1)
+    q.push_task(dict(uuid="point", u_coords=[0.25]))
+    task = w.pull_task_to_inflight("0")
+    first = w.allocate_sample_bucket()
+    bid = first["bucket_id"]
+    out = dict(uuid="point", bucket_id=bid, status="Completed", observables={})
+    if crash == "after_ack":
+        assert w.commit_inflight_result("0", task, out, None)
+    q.r.hset(BOARD, "worker/0", "revoked/session")
+    with pytest.raises(RuntimeError):
+        w.allocate_sample_bucket()
+    tm = TaskManager(q, {}, int(crash != "exhausted"))
+    assert tm.recover(w.identity, writers_stopped=True)
+    if crash == "before_ack":
+        q.r.hset(BOARD, "worker/0", "session")
+        task = w.pull_task_to_inflight("0")
+        assert w.allocate_sample_bucket()["bucket_id"] == bid
+        assert w.commit_inflight_result("0", task, out, None)
+        assert not w.commit_inflight_result("0", task, out, None)
+    assert q.pull_result(timeout=1)["bucket_id"] == bid
+    assert not q.r.hexists(BUCKET_META, "pending/point")
+    q.note_sample_archived(bid)
+    fields = ("assigned", "active", "completed", "archived")
+    assert q.r.hmget(BUCKET_STATE.format(id=bid), fields) == ["1", "0", "1", "1"]

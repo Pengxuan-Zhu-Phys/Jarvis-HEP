@@ -15,8 +15,12 @@ from jarvishep2.queue._redis_dispatch import (
     DISPATCH_KEYS,
 )
 from jarvishep2.queue._redis_proc_board import _ATOMIC_OCCUPANCY_LUA
+from jarvishep2.queue._redis_sample_buckets import _UPDATE_BUCKET
 from jarvishep2.queue._redis_task_broker import _COMMIT_INFLIGHT
 from jarvishep2.queue.redis_queue import (
+    BUCKET_META,
+    BUCKET_READY_QUEUE,
+    BUCKET_STATE,
     CONTROL_LOCK,
     RedisQueue,
     _redis_text,
@@ -119,6 +123,22 @@ class ManagedQueue(RedisQueue):
         if task is not None and self._dispatch_wait_reason == "claimed":
             self._attempt = (task, task["uuid"], task.get("_retry_count"), moved)
         return task
+
+    def _update_bucket(self, operation, *args):
+        if operation != "allocate":
+            return super()._update_bucket(operation, *args)
+        if self.recovery or self._attempt is None:
+            raise RuntimeError("bucket assignment requires a live attempt")
+        _, uuid, _, raw = self._attempt
+        result = self._guarded(
+            _UPDATE_BUCKET, 3,
+            (BUCKET_META, BUCKET_READY_QUEUE, self._key,
+             "bind", BUCKET_STATE.format(id=""), uuid, raw),
+            claim=False,
+        )
+        if result == 0:
+            raise RuntimeError("bucket owner revoked")
+        return result
 
     def _commit_task_wire(self, task):
         # Worker executes a copy. Compare the original *bytes* inside Redis,
@@ -277,6 +297,9 @@ class TaskManager:
                 if "sample_index" in task:
                     failed["sample_index"] = task["sample_index"]
                 if isinstance(recovery, ManagedQueue):
+                    bucket = recovery._ctrl().hget(BUCKET_META, "pending/" + task["uuid"])
+                    if bucket:
+                        failed["bucket_id"] = int(bucket)
                     recovery._attempt = (task, task["uuid"], task.get("_retry_count"), raw)
                 submit_terminal_result(
                     recovery, self.config, failed, task=task, worker_id=wid

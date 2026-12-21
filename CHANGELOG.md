@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Bind a SAMPLE bucket once per pending UUID across Worker retries. Complete
+  its counters with the guarded result and ACK, including retry exhaustion.
 - Give ArchiveManager sole authority to replace a writer after checking
   persisted batches. Track the writer during Worker startup, quiesce the pool
   even if startup fails, and publish manager state changes to the monitor.

@@ -811,18 +811,11 @@ class Worker(Process):
                 sample.close()
                 self._handoff_sample_to_staging(sample)
                 self._stage_and_submit(sample)
-                # Last Redis lifecycle touch for this sample's bucket (active→completed).
-                # When sealed + idle, Redis enqueues the bucket for Archiver tar packing.
-                bucket_id = None
-                if isinstance(sample.info, dict):
+                # Managed attempts complete their bucket in the ACK script.
+                if getattr(self, "_claimed_task", None) is None and self._redis is not None:
                     bucket_id = sample.info.get("bucket_id")
-                if bucket_id is None and isinstance(self._current_task, dict):
-                    bucket_id = self._current_task.get("bucket_id")
-                if self._redis is not None and bucket_id is not None:
-                    try:
+                    if bucket_id is not None:
                         self._redis.finish_sample_bucket(bucket_id)
-                    except Exception as bucket_exc:
-                        top.error("bucket finish failed for %s -> %s", bucket_id, bucket_exc, exc_info=True)
                 self._cleanup_transient_paths(sample)
             except Exception as cleanup_exc:
                 top.error("sample cleanup failed after release -> %s", cleanup_exc, exc_info=True)
