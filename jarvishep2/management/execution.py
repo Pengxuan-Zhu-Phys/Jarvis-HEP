@@ -46,7 +46,7 @@ class ManagedCalculator:
                 module.attach_scheduler(jobs)
                 module.acquire_pack_id(claim.pack)
                 module.prepare_runtime(sample.info)
-                updated = module.execute(sample.info, runtime_prepared=True)
+                updated = module.execute(sample.info, runtime_prepared=True, selection_checked=True)
                 with worker._observables_lock or nullcontext():
                     worker._merge_calculator_observables(
                         sample, step, claim.pack, updated

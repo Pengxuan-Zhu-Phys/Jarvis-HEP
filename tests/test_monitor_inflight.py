@@ -207,7 +207,8 @@ class _PassCalc:
     def prepare_runtime(self, _info):
         return None
 
-    def execute(self, _info, runtime_prepared=True):
+    def execute(self, _info, runtime_prepared=True, *, selection_checked=False):
+        assert selection_checked
         return {}
 
 

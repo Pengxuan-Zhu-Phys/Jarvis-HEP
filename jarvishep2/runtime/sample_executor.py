@@ -203,7 +203,7 @@ class SampleExecutor:
             # A successful preparation wrote a matching mode stamp (or reused
             # one).  Execution failure afterwards still leaves a valid pack.
             runtime_ready = True
-            updated = module.execute(sample.info, runtime_prepared=True)
+            updated = module.execute(sample.info, runtime_prepared=True, selection_checked=True)
             lock = worker._observables_lock
             if lock is not None:
                 with lock:

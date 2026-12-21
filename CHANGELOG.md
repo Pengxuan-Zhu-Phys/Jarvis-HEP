@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Check Calculator selection once before claiming a pack and skip file-service
+  requests for unsaved inputs. Preserve temporary output copies and terminal
+  events while grouping file-only subprocess lines from the same pipe read.
 - Detach Calculator sample logs after failed installation or initialization.
   Reuse an already installed ordinary PackID without reopening its installation
   log or reading its stamp. Shared modes still check the on-disk stamp.

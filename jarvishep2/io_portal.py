@@ -196,7 +196,10 @@ def apply_hep_io_save(
     file_ops: Any | None = None,
 ) -> str | None:
     """Run SAMPLE save/.temp policy via HEP FileOperation (not Portal)."""
-    info = dict(sample_info or {})
+    # Unsaved outputs still need a private .temp copy before pack reuse.
+    if direction == "input" and not spec.get("save", False):
+        return None
+    info = sample_info or {}
     sample_save_dir = info.get("save_dir")
     if file_ops is not None and hasattr(file_ops, "save_io"):
         save_io = file_ops.save_io

@@ -31,6 +31,15 @@ def _level_number(level: Any) -> int:
     return _LEVEL_NUMBERS.get(str(level).strip().upper(), logging.INFO)
 
 
+def _console_eligible(extra: Mapping[str, Any], level: str) -> bool:
+    if not extra.get("sample_log_to_console", extra.get("to_console", False)):
+        return False
+    if extra.get("sample_log_silence", extra.get("log_silence", False)):
+        return False
+    threshold = extra.get("sample_console_level", extra.get("console_level", "ERROR"))
+    return _level_number(level) >= _level_number(threshold)
+
+
 def _forward_sample_event(
     *,
     extra: Mapping[str, Any] | dict[str, Any],
@@ -45,8 +54,7 @@ def _forward_sample_event(
     path is opt-in and independently thresholded so ordinary runs show only
     sample errors while ``check`` can expose debug output.
     """
-    to_console = extra.get("sample_log_to_console", extra.get("to_console", False))
-    if not bool(to_console) or bool(extra.get("sample_log_silence", extra.get("log_silence", False))):
+    if not _console_eligible(extra, level):
         return
 
     try:
@@ -60,10 +68,7 @@ def _forward_sample_event(
     except Exception:
         return
 
-    threshold = _level_number(extra.get("sample_console_level", extra.get("console_level", "ERROR")))
     level_no = _level_number(level)
-    if level_no < threshold:
-        return
 
     worker_id = extra.get("_sample_worker_id", extra.get("worker_id"))
     try:
@@ -107,10 +112,7 @@ class _SampleLogBackend:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._handle = open(self.path, "a", encoding="utf-8")
 
-    def _timestamp(self) -> str:
-        from jarvishep2.logging.style import sample_style
-
-        style = sample_style()
+    def _timestamp(self, style: Mapping[str, Any]) -> str:
         fmt = str(style.get("date_format") or "%m-%d %H:%M:%S.%f")
         stamp = self._time_provider().strftime(fmt)
         frac = int(style.get("frac_digits") or 0)
@@ -132,11 +134,11 @@ class _SampleLogBackend:
         if self._closed:
             return
 
-        from jarvishep2.logging.style import sample_style
-
-        style = sample_style()
         text = str(message)
         if not raw:
+            from jarvishep2.logging.style import sample_style
+
+            style = sample_style()
             prefix = "\n"
             if (
                 bool(style.get("double_newline_gap", True))
@@ -144,7 +146,7 @@ class _SampleLogBackend:
                 and not self._last_ended_newline
             ):
                 prefix = "\n\n"
-            ts = timestamp if timestamp is not None else self._timestamp()
+            ts = timestamp if timestamp is not None else self._timestamp(style)
             bullet = str(style.get("bullet") or "·•·")
             head_tmpl = str(
                 style.get("head")
@@ -237,6 +239,10 @@ class SampleLogger:
         merged = dict(self._extra)
         merged.update(extra)
         return type(self)(self._backend, extra=merged)
+
+    def can_batch_raw_info(self) -> bool:
+        """Keep individual stdout events when the terminal can display them."""
+        return not _console_eligible(self._extra, "INFO")
 
     def close(self) -> None:
         self._backend.close()

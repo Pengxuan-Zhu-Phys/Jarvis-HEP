@@ -22,6 +22,7 @@ from jarvishep2.log_kv import (
     format_command_summary,
     format_two_column_log,
 )
+from jarvishep2.sample_logger import SampleLogger
 
 
 def _utc_now_iso() -> str:
@@ -583,6 +584,13 @@ class AsyncSubprocessScheduler:
         # Keep a short rolling tail so failure exceptions can quote the stream
         # even when stdout/stderr only went to Sample_running.log.
         stream_tail_limit = 800
+        # Flush complete lines once per pipe read for file-only sample output.
+        # Other sinks and terminal forwarding retain their per-line events.
+        batch_lines = (
+            command_logger is stream_logger
+            and isinstance(command_logger, SampleLogger)
+            and command_logger.can_batch_raw_info()
+        )
 
         async def _drain_stream(stream, sink_fh, stream_name: str) -> tuple[int, str]:
             total = 0
@@ -604,11 +612,13 @@ class AsyncSubprocessScheduler:
                 if sink_fh is not None:
                     sink_fh.write(chunk)
                 if mode == "logger" and command_logger is not None:
-                    text_buffer += decoded
-                    while "\n" in text_buffer:
-                        line, text_buffer = text_buffer.split("\n", 1)
-                        line = line.rstrip("\r")
-                        if line:
+                    lines = (text_buffer + decoded).split("\n")
+                    text_buffer = lines.pop()
+                    complete = [line for raw in lines if (line := raw.rstrip("\r"))]
+                    if batch_lines and complete:
+                        _emit_text("\n".join(complete))
+                    else:
+                        for line in complete:
                             _emit_text(line)
                 if mode == "tee-limited" and command_logger is not None and emitted < 3:
                     text = decoded

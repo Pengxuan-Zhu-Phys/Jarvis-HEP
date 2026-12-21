@@ -563,11 +563,16 @@ class CalculatorModule:
         """Return whether this sample passes the module selection gate."""
         return self._should_run(sample_info)
 
-    def execute(self, sample_info: Mapping[str, Any], *, runtime_prepared: bool = False) -> dict[str, Any]:
+    def execute(
+        self, sample_info: Mapping[str, Any], *,
+        runtime_prepared: bool = False, selection_checked: bool = False,
+    ) -> dict[str, Any]:
         """load_input → run commands → read_output (scheduler required when selected)."""
         self.sample_info = dict(sample_info)
         try:
-            if not self.should_run(sample_info):
+            # Workers decide eligibility before claiming a pack. Direct callers
+            # still need the gate even if they prepared the directory manually.
+            if not selection_checked and not self.should_run(sample_info):
                 return {}
             if self.logger is None:
                 self.update_sample_logger(sample_info)
