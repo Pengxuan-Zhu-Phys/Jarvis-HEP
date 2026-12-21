@@ -1138,6 +1138,9 @@ class _RuntimeSupervisor:
         archive = getattr(factory, "archive_manager", None) if isinstance(factory, TaskFactory) else None
         if archive is not None:
             archive.configure(archiver_config, resolved_db_path)
+        elif archiver_config.get("_archive_budget"):
+            from jarvishep2.io.bucket_journal import configure
+            configure(core.redis, archiver_config, resolved_db_path)
         delete_method = get_delete_method(core.config)
         redis_config = get_redis_config(core.config)
         if core.redis is not None:

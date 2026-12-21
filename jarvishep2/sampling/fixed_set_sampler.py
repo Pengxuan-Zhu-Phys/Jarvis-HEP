@@ -134,7 +134,8 @@ class FixedSetSampler(CheckpointedSampler):
 
     def set_persisted_pending_indices(self, indices: set[int] | frozenset[int]) -> None:
         """Install DATABASE-proven terminal rows beyond the contiguous prefix."""
-        self._persisted_pending_indices = set(indices)
+        from jarvishep2.io.resume_index import DiskSet
+        self._persisted_pending_indices = indices if isinstance(indices, DiskSet) else set(indices)
 
     def record_submitted_batch(self, uuids: list[str]) -> None:
         """Indexed cursors need no per-sample UUID history."""

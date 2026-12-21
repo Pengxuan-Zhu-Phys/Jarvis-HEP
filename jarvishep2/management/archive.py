@@ -52,6 +52,8 @@ class ArchiveManager:
         self.token = bind(q, manager, self.token)
         config["_archive_index"] = self.index
         config["_managed_archive"] = (manager.owner, manager.epoch, self.token)
+        from jarvishep2.io.bucket_journal import configure
+        self.journal = configure(q, config, path)
 
     def seal(self):
         from jarvishep2.management.seal import verify

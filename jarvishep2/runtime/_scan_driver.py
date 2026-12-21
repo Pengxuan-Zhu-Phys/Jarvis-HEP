@@ -426,11 +426,8 @@ class _ScanDriver:
         """Give this check batch identities that will append, not replace."""
         core = self._core
 
-        occupied = {
-            str(item).strip()
-            for item in getattr(core, "_persisted_uuids", set()) or set()
-            if str(item).strip()
-        }
+        persisted = getattr(core, "_persisted_uuids", None) or set()
+        occupied = set()
         next_index = max(0, int(start_from or 0))
         mint = getattr(core.sampler, "_uuid_for_accepted_index", None)
         out: list[Sample] = []
@@ -442,7 +439,7 @@ class _ScanDriver:
             except (TypeError, ValueError):
                 index = None
             collide = (
-                (uuid and uuid in occupied)
+                (uuid and (uuid in occupied or uuid in persisted))
                 or index is None
                 or index < next_index
             )

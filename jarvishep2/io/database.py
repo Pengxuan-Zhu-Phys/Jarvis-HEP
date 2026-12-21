@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableSet, Sequence
 from typing import Any
 
 import h5py
@@ -134,37 +134,45 @@ def convert_hdf5_to_csv(
         result["md5"] = source_md5
         return result
 
-    writer = SimpleHDF5Writer(source)
-    records = writer.read_records()
-    if not records:
-        result["status"] = "empty"
-        return result
+    with _open_hdf5_readonly(source) as db:
+        records = db.get("records", ())
+        size = len(records)
+        if not size:
+            result["status"] = "empty"
+            return result
 
-    fieldnames = _fieldnames_for_records(records, preferred=preferred_columns)
-    if not fieldnames:
-        result["status"] = "empty"
-        return result
+        def stream():
+            for start in range(0, size, 256):
+                for raw in records[start:min(start + 256, size)]:
+                    yield json.loads(raw)
 
-    parent = os.path.dirname(target)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = target + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8", newline="") as handle:
-            csv_writer = csv.DictWriter(handle, fieldnames=fieldnames)
-            csv_writer.writeheader()
-            for row in records:
-                csv_writer.writerow({key: _csv_cell(row.get(key)) for key in fieldnames})
-        os.replace(tmp, target)
-    except BaseException:
+        # All rows in pass two use the same open file and frozen extent.
+        columns = {}
+        for row in stream():
+            columns.update(dict.fromkeys(row))
+        fieldnames = _fieldnames_for_records([columns], preferred=preferred_columns)
+        if not fieldnames:
+            result["status"] = "empty"
+            return result
+
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        tmp = target + ".tmp"
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+            with open(tmp, "w", encoding="utf-8", newline="") as handle:
+                csv_writer = csv.DictWriter(handle, fieldnames=fieldnames)
+                csv_writer.writeheader()
+                for row in stream():
+                    csv_writer.writerow({key: _csv_cell(row.get(key)) for key in fieldnames})
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     result["status"] = "converted"
-    result["rows"] = len(records)
+    result["rows"] = size
     if _file_md5(source) == source_md5:
         _write_export_md5(md5_path, source_md5)
         result["md5"] = source_md5
@@ -332,7 +340,7 @@ def read_persisted_outcome_counts(database_dir: str) -> tuple[int, int]:
 
 def read_persisted_sample_index_state(
     database_dir: str,
-) -> tuple[int, set[int], set[str]]:
+) -> tuple[int, MutableSet[int], MutableSet[str]]:
     """Return ``(prefix, out_of_order, legacy_uuids)`` from DATABASE.
 
     ``prefix`` is the largest durable contiguous logical index range
@@ -340,8 +348,11 @@ def read_persisted_sample_index_state(
     runtime in-flight window; UUIDs are retained only for records written by
     pre-index checkpoint formats. DATABASE is still the sole authority.
     """
-    indices: set[int] = set()
-    legacy_uuids: set[str] = set()
+    from .resume_index import insert
+
+    prefix = 0
+    indices: MutableSet[int] = set()
+    legacy_uuids: MutableSet[str] = set()
     for path in discover_samples_hdf5_shards(database_dir):
         with _open_hdf5_readonly(path) as handle:
             if "records" not in handle:
@@ -361,15 +372,17 @@ def read_persisted_sample_index_state(
                 except (TypeError, ValueError):
                     index = -1
                 if index >= 0:
-                    indices.add(index)
+                    if index == prefix:
+                        prefix += 1
+                        while prefix in indices:
+                            indices.discard(prefix)
+                            prefix += 1
+                    elif index > prefix:
+                        indices = insert(indices, index)
                     continue
                 uuid = str(record.get("uuid") or "").strip()
                 if uuid:
-                    legacy_uuids.add(uuid)
-    prefix = 0
-    while prefix in indices:
-        indices.remove(prefix)
-        prefix += 1
+                    legacy_uuids = insert(legacy_uuids, uuid)
     return prefix, indices, legacy_uuids
 
 

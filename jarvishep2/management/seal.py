@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 import json
 from pathlib import Path
 
@@ -24,7 +23,7 @@ def persisted(database):
     return seen
 
 
-def verify_buckets(q, first, counts):
+def verify_buckets(q, first, counts, journal=None):
     meta = q.sample_pack_pressure()
     if not first:
         if counts:
@@ -35,6 +34,9 @@ def verify_buckets(q, first, counts):
         for k in ("failed_buckets", "active_buckets", "ready_buckets")
     ) or q.r.llen(BUCKET_READY_QUEUE):
         raise RuntimeError("unfinished SAMPLE packing")
+    if journal:
+        from jarvishep2.io.bucket_journal import verify_journal
+        return verify_journal(q, meta, first, journal)
     root = Path(meta["sample_root"]).resolve()
     packing = meta["pack"] == "1"
     files = {}
@@ -98,12 +100,9 @@ def verify(archive):
     stats = q.fetch_sample_stats()
     total = int(stats.get("completed", 0)) + int(stats.get("failed", 0))
     count = reconcile(archive, committed, total)
-    counts = Counter(
-        {
-            int(_redis_text(k)[7:]): int(v)
-            for k, v in q.r.hgetall(BOARD).items()
-            if _redis_text(k).startswith("bucket/")
-        }
-    )
-    verify_buckets(q, archive.first_bucket, counts)
+    if archive.first_bucket and not archive.journal:
+        raise RuntimeError("missing SAMPLE journal")
+    if not archive.journal and next(q.r.hscan_iter(BOARD, match="bucket/*", count=256), None):
+        raise RuntimeError("unexpected SAMPLE receipts")
+    verify_buckets(q, archive.first_bucket, None, archive.journal)
     return count

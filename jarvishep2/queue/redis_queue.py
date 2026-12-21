@@ -466,22 +466,37 @@ class RedisQueue(
             raise
 
     @staticmethod
-    def _reset_transport(ctrl, keys, completed=0, failed=0):
+    def _reset_transport(ctrl, keys, completed=0, failed=0, *, clear_buckets=False):
         from jarvishep2.management.general import BOARD
 
-        # A candidate run may start during SCAN. Check at the destructive
-        # boundary and abort the entire transaction on a concurrent change.
-        with ctrl.pipeline() as pipe:
-            pipe.watch(BOARD)
-            if pipe.exists(BOARD):
-                raise RuntimeError("managed Factory has not drained; refusing queue reset")
-            pipe.multi()
-            pipe.delete(*keys, ARCHIVE_BUDGET)
-            pipe.hset(
-                SAMPLE_STATS,
-                mapping={"completed": completed, "failed": failed, "running": 0},
-            )
-            return int(pipe.execute()[0] or 0)
+        # Hold the same owner across bounded cleanup transactions. A later
+        # scan must never receive the previous controller's delete batch.
+        owner = ctrl.get(CONTROL_LOCK)
+
+        def flush(batch, *, final=False):
+            with ctrl.pipeline() as pipe:
+                pipe.watch(BOARD, CONTROL_LOCK)
+                if pipe.exists(BOARD) or pipe.get(CONTROL_LOCK) != owner:
+                    raise RuntimeError("managed Factory has not drained; refusing queue reset")
+                pipe.multi()
+                pipe.delete(*batch)
+                if final:
+                    pipe.hset(SAMPLE_STATS, mapping={
+                        "completed": completed, "failed": failed, "running": 0,
+                    })
+                return int(pipe.execute()[0] or 0)
+
+        deleted = 0
+        if clear_buckets:
+            batch = []
+            for key in ctrl.scan_iter(match=BUCKET_STATE.format(id="*"), count=256):
+                batch.append(key)
+                if len(batch) == 256:
+                    deleted += flush(batch)
+                    batch.clear()
+            if batch:
+                deleted += flush(batch)
+        return deleted + flush([*keys, ARCHIVE_BUDGET, BUCKET_META + ":retire"], final=True)
 
     def reset_run_ephemeral_keys(
         self,
@@ -533,22 +548,7 @@ class RedisQueue(
             keys.append(PROC_WORKER.format(id=wid))
             keys.append(PROC_CHILDREN.format(id=wid))
             keys.append(INFLIGHT.format(worker=wid))
-        # Drop known SAMPLE bucket state hashes (current + a generous lookback window).
-        try:
-            meta = ctrl.hgetall(BUCKET_META) or {}
-            current = int(meta.get("current") or 0)
-        except (TypeError, ValueError):
-            current = 0
-        for bucket_id in range(1, max(current, 0) + 64):
-            keys.append(BUCKET_STATE.format(id=bucket_id))
-        # Deduplicate while preserving order.
-        seen: set[str] = set()
-        unique_keys = []
-        for key in keys:
-            if key not in seen:
-                seen.add(key)
-                unique_keys.append(key)
-        deleted = self._reset_transport(ctrl, unique_keys)
+        deleted = self._reset_transport(ctrl, list(dict.fromkeys(keys)), clear_buckets=True)
         return {"deleted_keys": deleted, "sample_stats_reset": 1}
 
     def reconcile_resume_ephemeral(

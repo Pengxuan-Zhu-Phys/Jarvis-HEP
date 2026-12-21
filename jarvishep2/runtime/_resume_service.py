@@ -432,9 +432,8 @@ class _ResumeService:
         else:
             submitted = frozenset(getattr(core.sampler, "submitted_uuids", frozenset()))
             at_barrier = bool(getattr(core.sampler, "at_safe_barrier", lambda: False)())
-            safe = at_barrier and submitted <= frozenset(
-                getattr(core.sampler, "_persisted_uuids", set())
-            )
+            persisted = getattr(core.sampler, "_persisted_uuids", set())
+            safe = at_barrier and all(uid in persisted for uid in submitted)
         if hasattr(core.sampler, "checkpoint_runtime_state"):
             # Feedback engines need their live state on interrupt.
             # Indexed samplers must retain the newest batch snapshot proven

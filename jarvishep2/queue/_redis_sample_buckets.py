@@ -21,7 +21,16 @@ BUCKET_PACK_ACTIVE = "hep:sample:bucket:pack_active"
 
 _ENQUEUE_BUCKET = """
 local function enqueue(bucket, state)
-    if redis.call('HGET', meta, 'pack') == '0' then return 0 end
+    if redis.call('HGET', meta, 'pack') == '0' then
+        if redis.call('HEXISTS',meta,'journal')==1 then
+            local s=redis.call('HMGET',state,'sealed','active','assigned','completed','archived')
+            if s[1]=='1' and s[2]=='0' and s[3] and s[3]==s[4] and s[4]==s[5]
+               and redis.call('HSETNX',state,'retiring',1)==1 then
+                redis.call('RPUSH',meta..':retire',bucket)
+            end
+        end
+        return 0
+    end
     local v = redis.call('HMGET', state, 'sealed', 'active', 'packing',
                          'packed', 'assigned', 'archived')
     local assigned = tonumber(v[5]) or 0
@@ -75,6 +84,7 @@ if operation == 'seal' then
     if not bucket then return 0 end
 end
 local state = state_prefix .. bucket
+if redis.call('HEXISTS',meta,'journal')==1 and redis.call('EXISTS',state)==0 then return 0 end
 if operation == 'finish' then
     if redis.call('HINCRBY', state, 'active', -1) < 0 then
         redis.call('HSET', state, 'active', 0)
@@ -170,7 +180,7 @@ class _SampleBuckets:
             "enabled": 1 if enabled else 0,
             "observe": int(observe),
         }
-        self.r.delete(BUCKET_META, BUCKET_READY_QUEUE, BUCKET_PACK_ACTIVE)
+        self.r.delete(BUCKET_META, BUCKET_READY_QUEUE, BUCKET_PACK_ACTIVE, BUCKET_META + ":retire")
         self.r.hset(BUCKET_META, mapping=mapping)
         return dict(mapping)
 
@@ -246,8 +256,6 @@ class _SampleBuckets:
         in the bucket. Worker-side ``active==0`` alone is insufficient: packing
         early prunes SAMPLE/<bucket>/ and drops remaining archive payloads.
         """
-        if _redis_text(self.r.hget(BUCKET_META, "pack")) == "0":
-            return False
         state_key = BUCKET_STATE.format(id=int(bucket_id))
         state = {
             _redis_text(key): value
@@ -270,6 +278,12 @@ class _SampleBuckets:
             or assigned <= 0
             or archived < assigned
         ):
+            return False
+        if _redis_text(self.r.hget(BUCKET_META, "pack")) == "0":
+            if (self.r.hget(BUCKET_META, "journal")
+                    and assigned == int(state.get("completed") or 0)
+                    and self.r.hsetnx(state_key, "retiring", 1)):
+                self.r.rpush(BUCKET_META + ":retire", str(bucket_id))
             return False
         self.r.hset(state_key, mapping={"packing": 1})
         self.r.rpush(BUCKET_READY_QUEUE, str(int(bucket_id)))
@@ -371,6 +385,8 @@ class _SampleBuckets:
             raise RuntimeError("timed out acquiring SAMPLE bucket lock")
         try:
             state_key = BUCKET_STATE.format(id=bid)
+            if not self.r.exists(state_key) and self.r.hget(BUCKET_META, "journal"):
+                return False
             active = int(self.r.hincrby(state_key, "active", -1))
             if active < 0:
                 self.r.hset(state_key, mapping={"active": 0})
@@ -393,6 +409,8 @@ class _SampleBuckets:
             raise RuntimeError("timed out acquiring SAMPLE bucket lock")
         try:
             state_key = BUCKET_STATE.format(id=bid)
+            if not self.r.exists(state_key) and self.r.hget(BUCKET_META, "journal"):
+                return False
             self.r.hincrby(state_key, "archived", count)
             return self._maybe_enqueue_bucket_pack_locked(bid)
         finally:

@@ -114,7 +114,8 @@ class CheckpointedSampler(SamplingVirtial, ABC):
 
     def set_persisted_uuids(self, uuids: set[str] | frozenset[str]) -> None:
         """Install DATABASE-derived completion truth for resume and dedup."""
-        self._persisted_uuids = {str(item) for item in uuids if str(item)}
+        from jarvishep2.io.resume_index import DiskSet
+        self._persisted_uuids = uuids if isinstance(uuids, DiskSet) else {str(item) for item in uuids if str(item)}
 
     def note_archive_submissions(self, samples) -> None:
         """Track indexed samples until their archive receipts arrive."""

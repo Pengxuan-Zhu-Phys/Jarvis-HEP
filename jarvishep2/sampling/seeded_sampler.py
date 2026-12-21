@@ -133,7 +133,8 @@ class SeededOperaSampler(SamplingVirtial):
         return frozenset(self._submitted_uuids)
 
     def set_persisted_uuids(self, uuids: set[str] | frozenset[str]) -> None:
-        self._persisted_uuids = {str(item) for item in uuids if str(item)}
+        from jarvishep2.io.resume_index import DiskSet
+        self._persisted_uuids = uuids if isinstance(uuids, DiskSet) else {str(item) for item in uuids if str(item)}
 
     def should_submit_uuid(self, uuid: str) -> bool:
         return str(uuid) not in self._persisted_uuids

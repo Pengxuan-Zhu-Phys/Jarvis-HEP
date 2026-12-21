@@ -14,7 +14,18 @@ the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 - Use a dedicated Redis instance and exclusive Calculator directories for
   [Manager Team trials](.github/reviews/2026-12-20/five/README.md#用真实任务试跑五方).
   A failed managed scan does not restart under the default runtime. Checkpoint
-  behavior is unchanged. Archive UUIDs can accumulate in memory during long scans.
+  behavior is unchanged.
+- Limit unflushed scan results to 8,192 rows and 64 MiB of encoded payloads.
+  Workers wait for capacity before publishing results. Oversized results and
+  waits exceeding 60 seconds report an error. These limits do not cap process RSS.
+- Manager Team checks UUIDs and batch delivery against a per-run SQLite index
+  in the database directory. A replacement writer can confirm a fully written
+  batch or retry a proven unwritten batch after the old process exits. Partial
+  writes and active SAMPLE bucket layouts require manual reconciliation.
+- Skip unused per-point archive receipts for built-in completion samplers,
+  retire sealed SAMPLE bucket state to a disk journal, stream HDF5-to-CSV
+  exports and spill large resume index gaps to temporary storage. Allow space
+  for these files when planning long scans.
 
 ## 2.1.5 — 2026-12-13
 - Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card

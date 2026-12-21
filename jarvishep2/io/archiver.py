@@ -415,6 +415,10 @@ class SimpleArchiver:
                 publish=bool(cfg.get("publish_uuid_receipts", True)),
             )
             self._pull = self._delivery.pull
+        self._journal = None
+        if cfg.get("_bucket_journal"):
+            from jarvishep2.io.bucket_journal import BucketJournal
+            self._journal = BucketJournal(self.redis, cfg)
         self._publish_uuid_receipts = bool(cfg.get("publish_uuid_receipts", True))
         self.pack_buckets = bool(cfg.get("pack_buckets", True)) and bool(cfg.get("store_samples", True))
         self._pack_owner = uuid4().hex if cfg.get("archive_backpressure") and self.pack_buckets else None
@@ -558,6 +562,8 @@ class SimpleArchiver:
         # The consumer that waits on a UUID removes its receipt.
         if self._delivery is not None:
             self._delivery.commit(flushed, publish=self._publish_uuid_receipts)
+            if self._journal:
+                self._journal.drain()
             return
         if self._publish_uuid_receipts:
             self.redis.add_archived_uuids(
@@ -583,6 +589,9 @@ class SimpleArchiver:
                     )
                 except Exception:
                     pass
+
+        if self._journal:
+            self._journal.drain()
 
     def _maybe_log_progress(self, *, force: bool = False) -> None:
         written = int(self.records_written)
@@ -660,6 +669,7 @@ class SimpleArchiver:
             sample_root = str(ready.get("sample_root") or self.sample_root)
             if not bucket_dir:
                 continue
+            archive = None
             observed_success = False
             next_progress = time.monotonic() + 1
 
@@ -731,6 +741,13 @@ class SimpleArchiver:
                         )
                     except Exception as exc:
                         self._logger.warning("SAMPLE bucket pressure update failed -> %s", exc)
+
+                if self._journal and archive is not None:
+                    try:
+                        self._journal.retire(bucket_id, archive)
+                    except Exception as exc:
+                        self._journal.error = exc
+                        return
 
     def _finish_bucket_packing(self, *, drain: bool) -> None:
         if not self._pack_threads:
@@ -838,6 +855,8 @@ class SimpleArchiver:
             raise
         finally:
             self._finish_bucket_packing(drain=drain)
+            if drain and self._journal:
+                self._journal.drain()
         _log_archiver_kv(
             self._logger,
             "stopped",
