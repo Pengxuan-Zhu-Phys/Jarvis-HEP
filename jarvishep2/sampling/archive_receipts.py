@@ -22,7 +22,22 @@ def needs_archive_receipts(sampler) -> bool:
     from .grid import Grid
     from .randoms import RandomS
 
-    return type(sampler) not in (Bridson, CSVSampler, Grid, RandomS)
+    kind = type(sampler)
+    if kind in (Bridson, CSVSampler, Grid, RandomS):
+        return False
+    # External subclasses can implement their own barriers. Do not inherit
+    # this optimization merely by subclassing a built-in feedback sampler.
+    if not kind.__module__.startswith(__package__ + "."):
+        return True
+    from .adaptive_bridson import AdaptiveBridsonSampler
+    from .mcmc_sampler import MCMCBaseSampler
+
+    if kind is AdaptiveBridsonSampler:
+        return False
+    return not (
+        issubclass(kind, MCMCBaseSampler)
+        and kind.run_adaptive is MCMCBaseSampler.run_adaptive
+    )
 
 
 class ArchiveReceipts:
@@ -66,7 +81,10 @@ class ArchiveReceipts:
         deadline = time.monotonic() + 60
         while True:
             with self._lock:
-                if len(self._pending) + len(batch) <= _MAX_PENDING and self._bytes + size <= _MAX_BYTES:
+                if (
+                    len(self._pending) + len(batch) <= _MAX_PENDING
+                    and self._bytes + size <= _MAX_BYTES
+                ):
                     if any(i in self._pending for i in batch):
                         raise ValueError("receipt index still pending")
                     self._pending.update(batch)
@@ -87,10 +105,15 @@ class ArchiveReceipts:
         with self._lock:
             remaining = len(self._pending)
             while remaining:
-                chunk = list(islice(self._pending.items(), min(_CONFIRM_CHUNK, remaining)))
+                chunk = list(
+                    islice(self._pending.items(), min(_CONFIRM_CHUNK, remaining))
+                )
                 remaining -= len(chunk)
-                missing = set(self._redis.missing_archived_uuids(
-                    self._scan, [uuid for _, uuid in chunk]))
+                missing = set(
+                    self._redis.missing_archived_uuids(
+                        self._scan, [uuid for _, uuid in chunk]
+                    )
+                )
                 confirmed = [uuid for _, uuid in chunk if uuid not in missing]
                 if confirmed:
                     self._redis.remove_archived_uuids(self._scan, confirmed)

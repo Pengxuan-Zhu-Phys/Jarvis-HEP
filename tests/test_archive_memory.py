@@ -148,7 +148,7 @@ def test_receipt_window_hole_and_oversized_batch(monkeypatch):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("stage", ["before", "fsync", "durable", "changed"])
+@pytest.mark.parametrize("stage", ["before", "fsync", "durable", "changed", "partial"])
 def test_joined_repair_requires_exact_tail(rig, tmp_path, monkeypatch, stage):
     from test_archive_delivery import setup_writer
     from jarvishep2.management import archive_index
@@ -164,13 +164,23 @@ def test_joined_repair_requires_exact_tail(rig, tmp_path, monkeypatch, stage):
     with monkeypatch.context() as patch:
         if stage == "before":
             patch.setattr(w.processor.writer._writer, "commit_batch", die)
-        elif stage == "fsync":
+        elif stage in ("fsync", "partial"):
             patch.setattr(archive_index, "durable", die)
         else:
             patch.setattr(w._delivery, "ack", die)
         with pytest.raises(OSError, match="interrupt"):
             w.stop(producers_stopped=True)
     pending, committed = keys(a.epoch)
+    if stage == "partial":
+        import h5py
+
+        with h5py.File(a.database, "r+") as handle:
+            handle["records"].resize((1,))
+        with pytest.raises(RuntimeError, match="incomplete"):
+            recover_joined(a)
+        assert q.r.llen(pending) == 3 and q.r.llen(ARCHIVE_QUEUE) == 0
+        assert q.missing_archived_uuids("scan", ["a", "b"]) == ["a", "b"]
+        return
     if stage == "changed":
         q.r.lset(pending, 0, "changed")
         with pytest.raises(RuntimeError, match="ambiguous"):
@@ -303,3 +313,31 @@ def test_fresh_reset_scans_actual_bucket_keys_and_fences_owner(rig, monkeypatch)
     assert q.r.exists(key)
     q.reset_run_ephemeral_keys()
     assert not q.r.exists(key)
+
+
+def test_registered_feedback_samplers_use_only_their_own_barriers():
+    from jarvishep2.distributor import Distributor
+    from jarvishep2.sampling.mcmc import MCMCSampler
+
+    class ThirdParty(MCMCSampler):
+        pass
+
+    assert needs_archive_receipts(ThirdParty())
+    for name in (
+        "Grid",
+        "CSV",
+        "Bridson",
+        "Random",
+        "AdaptiveBridson",
+        "MCMC",
+        "ToyMCMC",
+        "AMMCMC",
+        "DRAM",
+        "EnsembleMCMC",
+        "DEMCMC",
+        "PTMCMC",
+        "PTEnsemble",
+    ):
+        assert not needs_archive_receipts(Distributor.set_method(name)), name
+    for name in ("Dynesty", "MultiNest"):
+        assert needs_archive_receipts(Distributor.set_method(name)), name
