@@ -45,17 +45,34 @@ class ManagerTeam:
             if not q.claim_control_lock(owner):
                 raise RuntimeError("Redis is already controlled by another run")
             self._own_lease = config["control_lock_owner"] = owner
-        if (
-            self._reservation
-            or q.get_control_lock_owner() != owner
-            or q._ctrl().exists(BOARD)
-        ):
-            raise RuntimeError("Calculator reservation unavailable")
-        manager = GeneralManager(q._ctrl(), owner, deferred=True)
-        cm = CalculatorManager(q, manager, config)
-        guard = DirectoryGuard(cm)
-        guard.acquire()
-        self._reservation = manager, cm, guard
+        try:
+            if self._reservation or q.get_control_lock_owner() != owner or q._ctrl().exists(BOARD):
+                raise RuntimeError("Calculator reservation unavailable")
+            manager = GeneralManager(q._ctrl(), owner, deferred=True)
+            cm = CalculatorManager(q, manager, config)
+            guard = DirectoryGuard(cm)
+            guard.acquire()
+            self._reservation = manager, cm, guard
+        except BaseException:
+            if self._own_lease == owner and not self._reservation:
+                self._release_reservation_lease()
+                config.pop("control_lock_owner", None)
+            raise
+
+    def _release_reservation_lease(self):
+        if self._own_lease:
+            self.redis.release_control_lock(self._own_lease)
+            self._own_lease = None
+
+    def cancel_reservation(self):
+        if self.manager is not None or not self._reservation:
+            return
+        manager, _, guard = self._reservation
+        if self.workers or self.redis.get_control_lock_owner() != manager.owner:
+            raise RuntimeError("Calculator reservation ownership uncertain")
+        guard.cancel_reservation()
+        self._reservation = None
+        self._release_reservation_lease()
 
     def start_workers(self, n, **config):
         if n <= 0:
@@ -68,11 +85,17 @@ class ManagerTeam:
         if not self._reservation:
             self.reserve_calculators(config)
         manager, cm, guard = self._reservation
-        prepared = CalculatorManager(q, manager, config)
-        if prepared.pools != cm.pools or manager.owner != config["control_lock_owner"]:
-            raise RuntimeError("Calculator reservation changed during installation")
-        guard.verify()
-        manager.initialize()
+        try:
+            prepared = CalculatorManager(q, manager, config)
+            if prepared.pools != cm.pools or manager.owner != config["control_lock_owner"]:
+                raise RuntimeError("Calculator reservation changed during installation")
+            guard.verify()
+            manager.initialize()
+        except BaseException:
+            # An uncertain initialization may already have published BOARD.
+            # The guard refuses rollback in that case.
+            self.cancel_reservation()
+            raise
         self.manager, self.calculators, self.guard = self._reservation
         cm.modules = prepared.modules
         self.calculators.register()
@@ -191,6 +214,7 @@ class ManagerTeam:
         self._scan_mode = "stopping"
         m = self.manager
         if m is None:
+            self.cancel_reservation()
             self.stop_all_workers(graceful=wait)
             return not self.workers
         self.ready = False

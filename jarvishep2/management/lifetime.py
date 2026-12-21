@@ -92,6 +92,15 @@ class DirectoryGuard:
             _sync(path.parent)
             del self._owned[path]
 
+    def cancel_reservation(self):
+        """Release only our unpublished reservation, before any Worker exists."""
+        cm = self.calculators
+        if cm.client.exists(BOARD):
+            raise RuntimeError("cannot cancel a published Calculator reservation")
+        self.verify()
+        self._clear()
+        self._sealed = False
+
     def finish(self):
         cm = self.calculators
         manager = cm.manager

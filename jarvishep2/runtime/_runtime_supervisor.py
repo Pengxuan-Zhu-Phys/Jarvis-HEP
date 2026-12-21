@@ -1049,28 +1049,36 @@ class _RuntimeSupervisor:
         reserve = getattr(type(core.factory), "reserve_calculators", None)
         if reserve is not None:
             reserve(core.factory, merged_config)
-        # Calculator install control is single-writer: bump epochs and write
-        # jarvis_install.json in this control process before Workers spawn.
-        merged_config["calculator_modules"] = prepare_install_controls(
-            merged_config.get("calculator_modules") or [],
-            logger=core._logger,
-        )
-        core._install_control_modules = merged_config.get("calculator_modules") or []
-        if core._resume_policy == "resume":
-            prepare_resume(
-                core.redis,
-                worker_config={},
-                persisted_count=core._persisted_records_count,
-                persisted_failed=core._persisted_failed_count,
+        try:
+            # Calculator install control is single-writer: bump epochs and write
+            # jarvis_install.json in this control process before Workers spawn.
+            merged_config["calculator_modules"] = prepare_install_controls(
+                merged_config.get("calculator_modules") or [],
+                logger=core._logger,
             )
-        if core._control_lock_owner and isinstance(core.redis, RedisQueue):
-            core.redis.init_archive_budget(core._control_lock_owner)
-        policy = get_archive_backpressure_config(core.config)
-        if policy["enabled"]:
-            merged_config["_archive_admission_epoch"] = core.factory.prepare_archive_admission(
-                workers, policy
-            )
-        core.factory.start_workers(workers, **merged_config)
+            core._install_control_modules = merged_config.get("calculator_modules") or []
+            if core._resume_policy == "resume":
+                prepare_resume(
+                    core.redis,
+                    worker_config={},
+                    persisted_count=core._persisted_records_count,
+                    persisted_failed=core._persisted_failed_count,
+                )
+            if core._control_lock_owner and isinstance(core.redis, RedisQueue):
+                core.redis.init_archive_budget(core._control_lock_owner)
+            policy = get_archive_backpressure_config(core.config)
+            if policy["enabled"]:
+                merged_config["_archive_admission_epoch"] = core.factory.prepare_archive_admission(
+                    workers, policy
+                )
+            core.factory.start_workers(workers, **merged_config)
+        except BaseException:
+            # Preflight only writes synchronous install metadata. External
+            # commands cannot run until the manager publishes its board.
+            cancel = getattr(type(core.factory), "cancel_reservation", None)
+            if cancel is not None:
+                cancel(core.factory)
+            raise
         core.factory.start_monitor()
         watchdog = get_watchdog_config(core.config)
         core.factory.start_watchdog(**watchdog)

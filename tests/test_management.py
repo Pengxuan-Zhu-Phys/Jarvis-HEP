@@ -912,10 +912,13 @@ def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
         assert marker.read_text() == "previous"
         assert not (root / ".jarvis_install.json.jarvis-owner").exists()
     if failure == "interrupted":
-        with pytest.raises(FileExistsError):
-            TaskFactory.reserve_calculators(
-                Mock(redis=q, _reservation=None), dict(config, control_lock_owner="run")
-            )
+        assert not marker.exists()
+        assert not (root / ".jarvis_install.json.jarvis-owner").exists()
+        assert q.get_control_lock_owner() == "run"
+        factory.reserve_calculators(dict(config, control_lock_owner="run"))
+        assert marker.exists()
+        factory.cancel_reservation()
+        assert not marker.exists()
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -1027,3 +1030,36 @@ def test_unknown_spawn_never_clears_quarantine():
     worker = SimpleNamespace(is_alive=lambda: False, _writer_pids=[0, -1])
     with pytest.raises(RuntimeError, match="writer unknown"):
         Recovery.writers_stopped(worker)
+
+
+def test_shutdown_before_start_drops_only_own_reservation(server, tmp_path):
+    server.flushdb()
+    factory = TaskFactory({})
+    factory.redis = RedisQueue(client=server)
+    config = dict(calculator_modules=[dict(name="X", path=str(tmp_path / "001"))])
+    factory.reserve_calculators(config)
+    marker = tmp_path / ".001.jarvis-owner"
+    assert marker.exists()
+    factory.shutdown()
+    assert not marker.exists()
+    assert not server.exists(CONTROL_LOCK)
+
+
+@pytest.mark.parametrize("change", ["owner", "marker", "board"])
+def test_unpublished_reservation_requires_intact_ownership(server, tmp_path, change):
+    server.flushdb()
+    factory = TaskFactory({})
+    factory.redis = RedisQueue(client=server)
+    config = dict(calculator_modules=[dict(name="X", path=str(tmp_path / "001"))])
+    factory.reserve_calculators(config)
+    marker = tmp_path / ".001.jarvis-owner"
+    if change == "owner":
+        server.set(CONTROL_LOCK, "other")
+    elif change == "marker":
+        marker.write_text("other")
+    else:
+        server.hset(BOARD, "epoch", "other")
+    expected = marker.read_bytes()
+    with pytest.raises(RuntimeError):
+        factory.cancel_reservation()
+    assert marker.read_bytes() == expected
