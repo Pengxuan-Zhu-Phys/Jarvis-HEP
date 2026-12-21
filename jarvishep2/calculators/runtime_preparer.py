@@ -412,6 +412,15 @@ class RuntimePreparer:
             )
         )
 
+    def invalidate_shadow(self) -> None:
+        """Called under an exclusive claim after all previous writers exited."""
+        if self.spec.clone_shadow:
+            self._installed_shadows.discard(str(self.pack_id))
+            try:
+                os.unlink(install_stamp_path(self.shadow_runtime_path()))
+            except FileNotFoundError:
+                pass
+
     def ensure_shadow_installed(
         self,
         *,

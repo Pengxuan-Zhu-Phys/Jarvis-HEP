@@ -75,7 +75,7 @@ if req.state=='held' then
   local slot=read(req.pack)
   if not slot or slot.state~='held' or slot.instance~=instance or slot.seq~=seq
     or slot.mode~=mode then return {'damaged'} end
-  if op=='claim' or op=='cancel' then return {'held',req.pack,slot.previous} end
+  if op=='claim' or op=='cancel' then return {'held',req.pack,slot.previous,slot.rebuild and 1 or 0} end
   if pack~=req.pack then return {'stale'} end
   if op=='isolate' then
     req.state='quarantined'
@@ -135,11 +135,11 @@ if not slot or slot.state~='free' or slot.mode~=prior then return {'repair'} end
 leave_wait()
 req.pack=id
 req.state='held'
-commit(id,{state='held',instance=instance,wid=wid,seq=seq,mode=mode,previous=slot.mode})
+commit(id,{state='held',instance=instance,wid=wid,seq=seq,mode=mode,previous=slot.mode,rebuild=slot.rebuild})
 redis.call('LPOP',list)
 if mode~='' then redis.call('HINCRBY',key..':busy',mode,1) end
 redis.call('HSET',key,'dirty',0)
-return {'held',id,slot.mode}
+return {'held',id,slot.mode,slot.rebuild and 1 or 0}
 """
 
 
@@ -151,6 +151,7 @@ class Claim:
     pack: str
     mode: str
     previous: str
+    rebuild: bool = False
 
 
 class Claims:
@@ -192,7 +193,7 @@ class Claims:
             pack = _redis_text(result[1])
             if pack not in self.pool.paths:
                 raise RuntimeError("unknown PackID")
-            return Claim(ident, self.pool.name, seq, pack, mode, _redis_text(result[2]))
+            return Claim(ident, self.pool.name, seq, pack, mode, _redis_text(result[2]), bool(int(result[3])))
         return state
 
     def finish(self, claim: Claim, *, ready="", reason=""):

@@ -1019,3 +1019,11 @@ def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path):
     assert cm.summary("X")["free"] == 1
     time.sleep(.08)
     assert wait.remaining(["pending"]) < 0
+
+
+def test_unknown_spawn_never_clears_quarantine():
+    from jarvishep2.management.recovery import Recovery
+
+    worker = SimpleNamespace(is_alive=lambda: False, _writer_pids=[0, -1])
+    with pytest.raises(RuntimeError, match="writer unknown"):
+        Recovery.writers_stopped(worker)

@@ -32,6 +32,7 @@ class ManagerTeam:
     def _init_management(self):
         self.archive_manager = ArchiveManager(self)
         self._inspections = {}
+        self._parked = {}
         self._published_mode = None
 
     def reserve_calculators(self, config):
@@ -124,6 +125,7 @@ class ManagerTeam:
         if self._scan_mode == "stopping":
             # Quiescence now owns retirement. Keep permits for active calls.
             return
+        self._recover_parked()
         if self.observe:
             self._watchdog.inspect_workers(report=m.report, healthy=self.staff.healthy)
         by_id = {w.management_instance: w for w in self.workers}
@@ -208,7 +210,10 @@ class ManagerTeam:
             if worker.is_alive() or self.redis.inflight_tasks(str(worker.worker_id)):
                 continue
             self.recovery.complete(worker)
-        if self.workers or (not interrupted and self.redis.get_queue_lengths()["task_queue_length"]):
+        self._recover_parked()
+        if self._parked or self.workers or (
+            not interrupted and self.redis.get_queue_lengths()["task_queue_length"]
+        ):
             raise RuntimeError("managed run has unresolved workers or tasks")
         self.drained = True
         return True
@@ -263,7 +268,20 @@ class ManagerTeam:
             return None
         del self._inspections[ident]
         held = result.result()
-        return held == set() and self.recovery.finish_empty(worker)
+        parked = self.staff.park(worker)
+        self._parked[ident] = (worker, parked, held)
+        self._logger.warning(
+            "Worker %s exited (instance=%s), isolated Calculator packs %s",
+            ident.worker_id, ident.instance, sorted((s.pool, s.pack) for s in held),
+        )
+        return True
+
+    def _recover_parked(self):
+        for ident, (worker, parked, held) in list(self._parked.items()):
+            if self.recovery.finish_parked(worker, parked, held):
+                del self._parked[ident]
+                self._logger.info("Retired Worker %s instance %s after writer exit",
+                                  ident.worker_id, ident.instance)
 
     def _join_inspections(self, wait):
         deadline = time.monotonic() + (5 if wait else 0)

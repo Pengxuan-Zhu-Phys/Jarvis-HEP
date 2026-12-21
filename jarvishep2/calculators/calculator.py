@@ -183,6 +183,9 @@ class CalculatorModule:
             except Exception:
                 pass
 
+    def invalidate_shadow(self) -> None:
+        self._preparer.invalidate_shadow()
+
     def ensure_shadow_installed(self) -> None:
         try:
             self._preparer.ensure_shadow_installed(

@@ -115,3 +115,15 @@ def test_raw_output_preserves_lines_and_terminal_boundaries(tmp_path, level, mon
     finally:
         scheduler.shutdown()
         logger.close()
+
+
+def test_recovered_pack_invalidates_even_a_warm_worker_cache(tmp_path):
+    module = shadow(tmp_path)
+    stages = []
+    module._run_stage_commands = lambda commands, stage: stages.append(stage)
+    for rebuild in (False, True, False):
+        if rebuild:
+            module.invalidate_shadow()
+        module.prepare_runtime({})
+        module.execute({}, runtime_prepared=True)
+    assert stages == ["install", "initialize", "install", "initialize", "initialize"]

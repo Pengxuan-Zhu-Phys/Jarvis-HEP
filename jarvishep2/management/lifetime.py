@@ -101,9 +101,21 @@ class DirectoryGuard:
         from jarvishep2.management.delivery import keys as archive_keys
 
         keys = [CONTROL_LOCK, BOARD, PERMIT, *archive_keys(manager.epoch)]
+        from jarvishep2.calculators.runtime_preparer import install_stamp_path
+        from jarvishep2.calculator_modes import mode_info
+
+        shadows = {(mode_info(mod) or (mod["name"],))[0]
+                   for mod in cm.modules if mod.get("clone_shadow")}
         for pool in cm.pools.values():
-            if cm.summary(pool.name)["free"] != len(pool.paths):
+            slots = cm.snapshot(pool.name)
+            if any(slot["state"] != "free" for slot in slots.values()):
                 raise RuntimeError("Calculator slots not drained")
+            # A recovered pack may never be claimed again before this run ends.
+            # Invalidate its stamp before dropping the Redis rebuild flag.
+            if pool.name in shadows:
+                for pack, slot in slots.items():
+                    if slot.get("rebuild"):
+                        Path(install_stamp_path(pool.paths[pack])).unlink(missing_ok=True)
             keys.extend(
                 [
                     pool.key,

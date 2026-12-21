@@ -59,6 +59,10 @@ class ManagedCalculator:
             try:
                 module.attach_scheduler(jobs)
                 module.acquire_pack_id(claim.pack)
+                if claim.rebuild:
+                    # Rebuild lazily under this claim, using the actual Mode and
+                    # normal installation pipeline. Never delete a source tree.
+                    module.invalidate_shadow()
                 module.prepare_runtime(sample.info)
                 try:
                     updated = module.execute(

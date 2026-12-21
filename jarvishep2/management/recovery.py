@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
 from jarvishep2.management.general import BOARD
 from jarvishep2.management.claims import _WAIT
@@ -15,7 +16,7 @@ _RECOVER = _WAIT + """
 local board,key=KEYS[2],KEYS[3]
 local owner,epoch,wid,instance,pack,seq,action=unpack(ARGV)
 if redis.call('GET',KEYS[1])~=owner or redis.call('HGET',board,'epoch')~=epoch
-   or redis.call('HGET',board,'worker/'..wid)~='revoked/'..instance then return 0 end
+   or redis.call('HGET',board,'worker/'..ARGV[8])~='revoked/'..instance then return 0 end
 local field='request/'..instance
 local request=redis.call('HGET',key,field)
 if action=='forget' then
@@ -52,7 +53,7 @@ if action~='restore' or slot.state~='quarantined' then return 0 end
 local dirty=redis.call('HGET',key,'dirty')
 redis.call('LLEN',key..':free:')
 req.state='done'
-redis.call('HSET',key,'slot/'..pack,cjson.encode({state='free',mode=''}),
+redis.call('HSET',key,'slot/'..pack,cjson.encode({state='free',mode='',rebuild=true}),
            field,cjson.encode(req),'dirty',1)
 redis.call('RPUSH',key..':free:',pack)
 if dirty=='0' then redis.call('HSET',key,'dirty',0) end
@@ -75,7 +76,7 @@ class Recovery:
         self.calculators = calculators
         self.script = calculators.client.register_script(_RECOVER)
 
-    def _change(self, identity, name, action, pack="", seq=0):
+    def _change(self, identity, name, action, pack="", seq=0, *, parked=None):
         cm = self.calculators
         return bool(
             self.script(
@@ -88,6 +89,7 @@ class Recovery:
                     pack,
                     seq,
                     action,
+                    (parked or identity).worker_id,
                 ],
             )
         )
@@ -112,10 +114,43 @@ class Recovery:
                 held.add(Occupant(identity, name, pack, row["seq"]))
         return held
 
+    @staticmethod
+    def writers_stopped(worker):
+        """Observe only after exit. Never signal a PID or release on a timeout."""
+        if worker.is_alive() or worker._writer_pids is None:
+            return False
+        for index, pid in enumerate(worker._writer_pids):
+            if not pid:
+                continue
+            if pid < 0:
+                raise RuntimeError("Worker exited during Calculator spawn, writer unknown")
+            try:
+                # FileOperation is a dedicated process. Calculator jobs own
+                # sessions whose descendants may outlive the session leader.
+                (os.killpg if index else os.kill)(pid, 0)
+            except ProcessLookupError:
+                continue
+            return False
+        return True
+
+    def finish_parked(self, worker, parked, held):
+        if not self.writers_stopped(worker):
+            return False
+        ident = worker.management_identity
+        for slot in held:
+            if not self._change(ident, slot.pool, "restore", slot.pack, slot.seq, parked=parked):
+                raise RuntimeError("Calculator recovery ownership changed")
+        for pool in self.calculators.pools:
+            if not self._change(ident, pool, "forget", parked=parked):
+                raise RuntimeError("Calculator recovery incomplete")
+        if not self.tasks.recover(parked, writers_stopped=True) or not self.workers.forget_parked(parked):
+            raise RuntimeError("revoked task recovery failed")
+        return True
+
     def complete(self, worker, *, verified=frozenset()):
         """verified contains only claims with independent writer and directory clearance.
 
-        The automatic path supplies no clearance. A dead parent alone does not
+        The shutdown path supplies no clearance. A dead parent alone does not
         establish that descendants, FileOperation or remote writers are done.
         """
         held = self.isolate(worker)

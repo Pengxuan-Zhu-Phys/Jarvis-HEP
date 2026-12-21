@@ -25,7 +25,7 @@ from jarvishep2.redis_queue import (
     make_fakeredis_queue,
 )
 
-from test_layer_concurrency import _slow_calc_module, SLOW_A_SCRIPT
+from test_layer_concurrency import _slow_calc_module
 from test_worker_calculator import _start_tcp_fakeredis, _worker_config
 from test_worker_mvp import (
     BENCHMARK_OPERA_MODULE,
@@ -156,11 +156,27 @@ class WorkerFailureTests(unittest.TestCase):
 
     def test_sigkill_worker_quarantines_unconfirmed_calc_slot(self) -> None:
         server, redis_config = _start_tcp_fakeredis()
-        slow_module = _slow_calc_module("SlowA", SLOW_A_SCRIPT, "a")
+        from pathlib import Path
+
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
-                slow_module["path"] = slow_module["execution"]["path"] = os.path.join(tmpdir, "work")
-                os.makedirs(slow_module["path"])
+                root = Path(tmpdir)
+                script = root / "wait.py"
+                script.write_text(
+                    "from pathlib import Path\nimport sys, time\n"
+                    "root = Path(__file__).parent\n"
+                    "(root / 'started').touch()\n"
+                    "for i in range(400):\n"
+                    "    if (root / 'release').exists(): break\n"
+                    "    time.sleep(.05)\n"
+                    """Path(sys.argv[1]).write_text('{"a": 1}')\n"""
+                )
+                slow_module = _slow_calc_module("SlowA", str(script), "a")
+                slow_module["path"] = slow_module["execution"]["path"] = str(root / "work")
+                slow_module["clone_shadow"] = True
+                slow_module["installation"] = [
+                    {"cmd": f"echo installed >> {root / 'installs'}", "cwd": tmpdir}
+                ]
                 worker_cfg = _worker_config(tmpdir)
                 worker_cfg["calculator_modules"] = [slow_module]
                 worker_cfg["calculator_pools"] = {"SlowA": 1}
@@ -188,7 +204,7 @@ class WorkerFailureTests(unittest.TestCase):
                 )
 
                 _wait_until(
-                    lambda: _worker_holds_calc_slot(factory, "SlowA"),
+                    lambda: (root / "started").exists() and _worker_holds_calc_slot(factory, "SlowA"),
                     timeout=15.0,
                 )
                 busy_worker = next(
@@ -196,6 +212,7 @@ class WorkerFailureTests(unittest.TestCase):
                     for worker in factory.workers
                     if worker.is_alive() and worker.pid is not None
                 )
+                factory._respawn_cooldown_sec_base = .1
                 os.kill(busy_worker.pid, signal.SIGKILL)
                 busy_worker.join(timeout=5.0)
 
@@ -215,11 +232,19 @@ class WorkerFailureTests(unittest.TestCase):
                 self.assertEqual(int(status.get(calc_status_busy_field("SlowA"), 0) or 0), 0)
                 self.assertEqual(status["SlowA:free"], 0)
                 self.assertEqual(status["SlowA:quarantined"], 1)
-                self.assertEqual(factory._respawn_count, 0)
-                factory.manager.stop()
-                with self.assertRaisesRegex(RuntimeError, "unresolved"):
-                    factory.shutdown()
-                factory.redis.close()
+                _wait_until(lambda: factory.manager.error or factory._respawn_count == 1, timeout=10)
+                factory.manager.check_progress()
+                self.assertNotEqual(factory.workers[0].management_instance, busy_worker.management_instance)
+                self.assertEqual((root / "installs").read_text().splitlines(), ["installed"])
+                self.assertEqual(factory.redis.fetch_calculator_status()["SlowA:quarantined"], 1)
+                (root / "release").touch()
+                result = factory.redis.pull_result(timeout=15)
+                self.assertIsNotNone(result, str(factory.manager.error))
+                self.assertEqual(result["status"], "Completed")
+                self.assertEqual(result["uuid"], "slow-sample-1")
+                self.assertEqual((root / "installs").read_text().splitlines(), ["installed"] * 2)
+                self.assertEqual(factory.redis.fetch_calculator_status()["SlowA:free"], 1)
+                factory.shutdown()
         finally:
             server.shutdown()
             server.server_close()

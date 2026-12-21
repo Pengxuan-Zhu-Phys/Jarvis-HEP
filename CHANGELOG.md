@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Replace exited Workers while their old attempts and packs remain isolated.
+  Requeue after local Calculator groups and FileOperation exit. Reinstall
+  affected shadow copies on the next exclusive claim, including warm caches.
 - Wait for busy Calculator slots until release or shutdown. Report contention
   on Worker heartbeats and credit overlapping waits once per pending task.
 - Bind a SAMPLE bucket once per pending UUID across Worker retries. Complete

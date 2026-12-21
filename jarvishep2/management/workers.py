@@ -35,8 +35,25 @@ return 1
 @dataclass(frozen=True)
 class Identity:
     epoch: str
-    worker_id: int
+    worker_id: int | str
     instance: str
+
+
+# Move a revoked attempt out of the numeric slot so a replacement can start
+# while the previous instance's process groups are still exiting.
+_PARK = """
+local owner,epoch,wid,instance,parked=unpack(ARGV)
+local old='worker/'..wid
+local new='worker/'..parked
+if redis.call('GET',KEYS[1])~=owner or redis.call('HGET',KEYS[2],'epoch')~=epoch
+   or redis.call('HGET',KEYS[2],old)~='revoked/'..instance
+   or redis.call('HEXISTS',KEYS[2],new)==1 or redis.call('EXISTS',KEYS[4])==1
+   then return 0 end
+if redis.call('EXISTS',KEYS[3])==1 then redis.call('RENAME',KEYS[3],KEYS[4]) end
+redis.call('HSET',KEYS[2],new,'revoked/'..instance)
+redis.call('HDEL',KEYS[2],old)
+return 1
+"""
 
 
 class WorkerManager:
@@ -123,9 +140,29 @@ class WorkerManager:
             return False
         if not self._transition(identity, "revoked/" + identity.instance, ""):
             return False
+        return self._retired(worker)
+
+    def park(self, worker):
+        ident = worker.management_identity
+        parked = Identity(ident.epoch, "retired-" + ident.instance, ident.instance)
+        if worker.is_alive() or worker not in self.factory.workers:
+            raise RuntimeError("cannot park a live or unknown Worker")
+        if not self.factory.redis._ctrl().eval(
+            _PARK, 4, CONTROL_LOCK, BOARD, INFLIGHT.format(worker=ident.worker_id),
+            INFLIGHT.format(worker=parked.worker_id), self.manager.owner, ident.epoch,
+            ident.worker_id, ident.instance, parked.worker_id,
+        ):
+            raise RuntimeError("could not isolate revoked Worker attempt")
+        self._retired(worker)
+        return parked
+
+    def forget_parked(self, parked):
+        return self._transition(parked, "revoked/" + parked.instance, "")
+
+    def _retired(self, worker):
         worker.close_startup_report()
         self.factory.workers.remove(worker)
-        wid = identity.worker_id
+        wid = worker.worker_id
         if self.manager.state.phase in {"stopping", "stopped"}:
             return True
         self.factory._death_times.append(time.monotonic())

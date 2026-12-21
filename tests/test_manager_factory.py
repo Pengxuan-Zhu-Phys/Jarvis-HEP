@@ -146,17 +146,21 @@ def test_dead_worker_with_pending_subprocess_preserves_evidence(tmp_path):
         q.push_task(physical_task("uncertain"))
         marker = tmp_path / "pack" / "busy"
         _wait_until(marker.exists)
-        f.workers[0].kill()
-        _wait_until(lambda: f.manager.error)
-        assert f.manager.state.mode == "paused"
+        old = f.workers[0]
+        old.kill()
+        _wait_until(lambda: f._respawn_count == 1 or f.manager.error)
+        f.manager.check_progress()
+        assert marker.exists()
         assert f.calculators.summary("Physical")["quarantined"] == 1
-        assert q.inflight_tasks("0")[0]["uuid"] == "uncertain"
-        assert f._respawn_count == 0
-        with pytest.raises(RuntimeError, match="unresolved"):
-            f.finish_management(clean=True)
+        assert q.inflight_tasks("retired-" + old.management_instance)[0]["uuid"] == "uncertain"
         assert (tmp_path / ".pack.jarvis-owner").exists()
-        _wait_until(lambda: not marker.exists())
-        assert f.calculators.summary("Physical")["free"] == 0
+        result = q.pull_result(timeout=12)
+        assert result and result["status"] == "Completed"
+        assert result["uuid"] == "uncertain"
+        assert f.calculators.summary("Physical")["free"] == 1
+        assert not f._parked and not marker.exists()
+        assert f.quiesce_workers()
+        f.finish_management(clean=True)
 
 
 def test_team_long_job_survives_one_second_watchdog(tmp_path):

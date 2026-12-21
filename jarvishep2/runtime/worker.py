@@ -156,12 +156,18 @@ class Worker(Process):
         self._inflight_submitted = False
         self._claimed_task: dict[str, Any] | None = None
         self._inflight_acked = False
+        self._writer_pids = None
         self._startup_reader = None
         self._startup_writer = None
         self._startup_status = None
 
     def enable_startup_report(self) -> None:
         """Create a parent/child handshake before spawn (no Redis dependency)."""
+        # Single writer (the scheduler event loop), read by the controller only
+        # after this Worker exits. No lock can be stranded by SIGKILL.
+        slots = max(1, len(self.worker_config.get("calculator_modules") or ()),
+                    int(self.worker_config.get("subprocess_max_concurrency") or 0))
+        self._writer_pids = _SPAWN_CTX.RawArray("i", slots + 1)
         self._startup_reader, self._startup_writer = _SPAWN_CTX.Pipe(duplex=True)
 
     def start(self) -> None:
@@ -283,6 +289,9 @@ class Worker(Process):
             delete_method=self._delete_method,
             scan_name=scan_name or None,
         )
+        if self._writer_pids is not None:
+            # No file operation can be submitted before this publication.
+            self._writer_pids[0] = self._file_ops.pid or 0
         self._publish_children_board(reason="spawn")
         if "handoff_to_staging" in self.worker_config:
             self._handoff_to_staging = bool(self.worker_config.get("handoff_to_staging"))
@@ -349,6 +358,7 @@ class Worker(Process):
                 worker_id=self.worker_id,
             ),
             on_active_pids_changed=self._on_active_calc_pids_changed,
+            writer_pids=self._writer_pids,
         )
         self._scheduler.start()
         self._command_parser = CommandParser.from_picklable(self.worker_config.get("command_parser"))

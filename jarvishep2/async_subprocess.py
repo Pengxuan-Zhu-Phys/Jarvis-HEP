@@ -183,11 +183,13 @@ class AsyncSubprocessScheduler:
         logger=None,
         status_path: str | None = None,
         on_active_pids_changed: Callable[[list[int]], None] | None = None,
+        writer_pids=None,
     ) -> None:
         self.config = config or SubprocessRuntimeConfig()
         self.logger = logger
         self.status_path = status_path
         self._on_active_pids_changed = on_active_pids_changed
+        self._writer_pids = writer_pids
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -210,9 +212,8 @@ class AsyncSubprocessScheduler:
         self._timed_out = 0
 
         # PIDs of in-flight children. They run in their own sessions
-        # (start_new_session=True), so if this Worker process is SIGKILLed
-        # they become orphans; the watchdog reads these PIDs from the Worker
-        # heartbeat and reaps the process groups before reusing PackID slots.
+        # (start_new_session=True). Heartbeats are diagnostic only. Recovery
+        # uses the per-instance shared slots even before the first heartbeat.
         self._active_pids: set[int] = set()
         self._active_pids_lock = threading.Lock()
         self._pid_notify_lock = threading.Lock()
@@ -541,6 +542,15 @@ class AsyncSubprocessScheduler:
             env = dict(os.environ)
             env.update({str(k): str(v) for k, v in job.env.items()})
 
+        slot = None
+        if self._writer_pids is not None and job.invocation is not None:
+            slot = next((i for i in range(1, len(self._writer_pids))
+                         if self._writer_pids[i] == 0), None)
+            if slot is None:
+                raise SubprocessExecutionError("no free Calculator writer slot")
+            # Death during spawn leaves unknown ownership. Never infer exit
+            # from the absence of a PID in a debounced heartbeat.
+            self._writer_pids[slot] = -1
         try:
             if job.shell:
                 process = await asyncio.create_subprocess_shell(
@@ -561,6 +571,8 @@ class AsyncSubprocessScheduler:
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
                 )
+            if slot is not None:
+                self._writer_pids[slot] = process.pid
         except OSError as exc:
             fd_hint = (
                 "Likely file-descriptor pressure. Check 'ulimit -n' and lower max_concurrency."
@@ -731,6 +743,8 @@ class AsyncSubprocessScheduler:
 
         if job.invocation is not None:
             job.invocation.ended(job.task_id, process.pid)
+            if slot is not None:
+                self._writer_pids[slot] = 0
         return result
 
     async def _terminate_with_fallback(self, process: asyncio.subprocess.Process) -> None:
