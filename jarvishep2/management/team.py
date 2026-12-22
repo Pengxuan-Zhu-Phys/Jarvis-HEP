@@ -34,6 +34,7 @@ class ManagerTeam:
         self._inspections = {}
         self._parked = {}
         self._unknown_writers = set()
+        self._unverifiable_packs = {}
         self._published_mode = None
 
     def reserve_calculators(self, config):
@@ -325,6 +326,19 @@ class ManagerTeam:
                 self._unknown_writers.add(ident)
                 self._logger.error("Worker %s writer unknown, keeping packs %s quarantined "
                                    "until verified restart", ident.instance, held)
+                # Only permanently unknown writers count. Busy packs and known
+                # live groups remain waitable for as long as their jobs take.
+                for claim in held:
+                    self._unverifiable_packs.setdefault(claim.pool, set()).add(claim.pack)
+                for name, blocked in self._unverifiable_packs.items():
+                    if blocked.issuperset(self.calculators.pools[name].paths):
+                        # GeneralManager.fail revokes admission. Keep quarantined
+                        # claims, files, and the last committed snapshot intact.
+                        raise RuntimeError(
+                            f"Calculator {name} has no recoverable PackID: unknown writers "
+                            f"on {sorted(blocked)}. Preserve writer evidence and resume "
+                            "after verified restart."
+                        ) from None
                 continue
             if finished:
                 if self.guard.fence:

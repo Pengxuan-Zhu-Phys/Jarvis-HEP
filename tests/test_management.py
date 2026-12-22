@@ -1116,3 +1116,32 @@ def test_unknown_writer_does_not_block_unrelated_retirement():
     factory._recover_parked()
     assert list(factory._parked) == [a]
     assert factory.recovery.finish_parked.call_count == 2
+
+
+def test_only_permanent_loss_of_whole_pool_stops_manager():
+    from unittest.mock import Mock
+    from jarvishep2.management.recovery import UnknownWriter
+
+    factory = TaskFactory({})
+    factory.calculators = SimpleNamespace(pools={
+        "X": SimpleNamespace(paths={"001": "p1", "002": "p2"}),
+        "Y": SimpleNamespace(paths={"001": "p3"})})
+    factory.recovery = Mock()
+    factory.guard = SimpleNamespace(fence=None)
+    a, b, c = Mock(), Mock(), Mock()
+    factory._parked = {
+        a: (Mock(), Mock(), {Mock(pool="X", pack="001")}),
+        b: (Mock(), Mock(), {Mock(pool="X", pack="002")}),
+        c: (Mock(), Mock(), {Mock(pool="Y", pack="001")}),
+    }
+    factory.recovery.finish_parked.side_effect = [UnknownWriter(), False, True, False, UnknownWriter()]
+    factory._recover_parked()
+    assert set(factory._parked) == {a, b}
+    factory._recover_parked()
+    assert factory._unknown_writers == {a}
+    with pytest.raises(RuntimeError, match="X has no recoverable PackID"):
+        factory._recover_parked()
+    assert factory._unknown_writers == {a, b}
+    assert set(factory._parked) == {a, b}
+    for worker, _, _ in factory._parked.values():
+        worker._writer_pids.retire.assert_not_called()
