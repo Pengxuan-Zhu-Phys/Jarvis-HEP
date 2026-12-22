@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 from typing import Any
 
@@ -35,6 +36,13 @@ class MonitorSnapshotTests(unittest.TestCase):
     def test_collaborators_are_composed(self) -> None:
         self.assertIsInstance(self.factory._monitor, _MonitorLoop)
         self.assertIsInstance(self.factory._watchdog, _Watchdog)
+
+    def test_default_monitor_rate_can_be_overridden(self) -> None:
+        with patch.object(self.factory._monitor, "start") as start:
+            self.factory.start_monitor()
+            start.assert_called_once_with(update_hz=2.0)
+            self.factory.start_monitor(update_hz=17.0)
+            start.assert_called_with(update_hz=17.0)
 
     def test_get_monitor_snapshot_does_not_touch_redis(self) -> None:
         factory = self.factory

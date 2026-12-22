@@ -484,6 +484,23 @@ def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
     assert list(busy.values()) == [str(b.identity.worker_id)]
     assert q.fetch_calc_busy_pack_ids(["X"]) == {"X": (int(next(iter(busy))),)}
 
+    from unittest.mock import patch
+    from jarvishep2.management import calculators
+    from jarvishep2.monitor.collector import Collector
+
+    collector = Collector(q, pool_names=["X"], host_snapshotter=lambda: {"available": True})
+    for page in ("overview", "workers", "factory", "sampler", "samples", "calculators"):
+        with patch.object(calculators, "read_slots", wraps=calculators.read_slots) as read:
+            frame = collector.tick(page)
+            assert not frame.stale, frame.error
+            read.assert_called_once()
+        assert frame.occupancy["X"] == dict(busy=1, free=1, slots=3, quarantined=1)
+        if page == "calculators":
+            assert frame.calc_busy == busy
+        else:
+            assert frame.calculator_block.pools[0].busy_packs == (int(next(iter(busy))),)
+    collector.close()
+
 
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("fault", ["reply", "heartbeat"])

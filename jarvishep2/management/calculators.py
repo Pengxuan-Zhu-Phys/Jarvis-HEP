@@ -188,18 +188,10 @@ class CalculatorManager:
             for pool in self.pools.values():
                 pipe.hgetall(pool.key)
             results = pipe.execute()
-        status = {}
-        for pool, data in zip(self.pools.values(), results):
-            slots = self._slots(pool, data)
-            for state, label in (
-                ("free", "free"),
-                ("held", "busy"),
-                ("quarantined", "quarantined"),
-            ):
-                status[f"{pool.name}:{label}"] = sum(
-                    s["state"] == state for s in slots.values()
-                )
-        return status
+        return flat_status({
+            pool.name: occupancy(self._slots(pool, data))
+            for pool, data in zip(self.pools.values(), results)
+        })
 
     @staticmethod
     def _slots(pool, data):
@@ -302,3 +294,8 @@ def occupancy(slots):
         "quarantined": sum(s["state"] == "quarantined" for s in slots.values()),
         "slots": len(slots),
     }
+
+
+def flat_status(counts):
+    return {f"{name}:{key}": value for name, row in counts.items()
+            for key, value in row.items() if key != "slots"}

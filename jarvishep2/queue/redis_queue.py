@@ -622,14 +622,11 @@ class RedisQueue(
     def fetch_calculator_status(self) -> dict[str, int | float | str]:
         """Read the calculator status hash (monitor subsystem fetch)."""
         self._require_client()
-        from jarvishep2.management.calculators import occupancy, read_slots
+        from jarvishep2.management.calculators import flat_status, occupancy, read_slots
 
         managed = read_slots(self._ctrl())
         if managed is not None:
-            return {
-                f"{name}:{key}": value for name, rows in managed.items()
-                for key, value in occupancy(rows).items() if key != "slots"
-            }
+            return flat_status({name: occupancy(rows) for name, rows in managed.items()})
         calc_status = self._ctrl().hgetall(CALC_STATUS) or {}
         return {key: _coerce_numeric(value) for key, value in calc_status.items()}
 
@@ -677,8 +674,7 @@ class RedisQueue(
         """Read-only monitor snapshot. Worker boards only when owner_ids is given.
 
         owner_ids must come from OS inventory. This method never SCANs
-        hep:worker:* / hep:proc:*. Occupancy is LLEN/HLEN of known pool keys,
-        not the stale ``hep:calculator:status`` cache.
+        hep:worker:* / hep:proc:*. Read managed counts and busy IDs together.
         """
         self._require_client()
         ctrl = self._ctrl()
@@ -689,11 +685,19 @@ class RedisQueue(
             if str(name).strip()
         }
         calc_status: dict[str, Any] = {}
-        if not names:
-            calc_status = self.fetch_calculator_status()
-            names = _pool_names_from_calc_status(calc_status)
-            for name, total in _registered_slots_from_calc_status(calc_status).items():
-                slots.setdefault(name, total)
+        managed = self.managed_calc_snapshot(names)
+        if managed is not None:
+            occupancy, owners = managed
+            if not names:
+                from jarvishep2.management.calculators import flat_status
+                calc_status = flat_status(occupancy)
+        else:
+            if not names:
+                calc_status = self.fetch_calculator_status()
+                names = _pool_names_from_calc_status(calc_status)
+                for name, total in _registered_slots_from_calc_status(calc_status).items():
+                    slots.setdefault(name, total)
+            occupancy = self.fetch_calc_occupancy(names, slots=slots)
         chain_ids: list[int] = []
         for raw_chain_id in feedback_chain_ids or ():
             try:
@@ -702,7 +706,6 @@ class RedisQueue(
                 continue
             if chain_id >= 0 and chain_id not in chain_ids:
                 chain_ids.append(chain_id)
-        occupancy = self.fetch_calc_occupancy(names, slots=slots)
         sample_stats = ctrl.hgetall(SAMPLE_STATS) or {}
         queue_pipe = ctrl.pipeline(transaction=False)
         queue_pipe.llen(TASK_QUEUE)
@@ -724,12 +727,16 @@ class RedisQueue(
             "calculator_occupancy": occupancy,
             "calculator_status": {k: _coerce_numeric(v) for k, v in calc_status.items()},
             "sample_stats": {k: _coerce_numeric(v) for k, v in sample_stats.items()},
-            "op_counts": {kind: self.get_op_count(kind) for kind in sorted(_VALID_OP_KINDS)},
+            "op_counts": self.get_all_op_counts(),
             "proc_core": dict(ctrl.hgetall(PROC_CORE) or {}),
             "proc_archiver": dict(ctrl.hgetall(PROC_ARCHIVER) or {}),
             "proc_checkpoint": dict(ctrl.hgetall(PROC_CHECKPOINT) or {}),
             "proc_redis": dict(ctrl.hgetall(PROC_REDIS) or {}),
         }
+        if managed is not None:
+            snapshot["calculator_busy_ids"] = {
+                name: tuple(sorted(map(int, packs))) for name, packs in owners.items()
+            }
         if owner_ids is not None:
             snapshot["proc_workers"] = self.read_proc_boards(
                 "worker", owner_ids=[str(owner_id) for owner_id in owner_ids]

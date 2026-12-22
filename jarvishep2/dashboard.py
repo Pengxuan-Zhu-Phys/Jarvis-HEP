@@ -28,6 +28,7 @@ class MonitorView:
     proc_checkpoint: dict[str, Any] = field(default_factory=dict)
     proc_redis: dict[str, Any] = field(default_factory=dict)
     timestamp: float | None = None
+    calculator_busy_ids: dict[str, tuple[int, ...]] | None = None
 
     def has_active_scan(self) -> bool:
         if self.workers:
@@ -60,6 +61,7 @@ class MonitorView:
             workers=_project_workers(snapshot, now=age_now),
             calculators=occupancy if occupancy else dict(snapshot.get("calculator_status") or {}),
             occupancy=occupancy,
+            calculator_busy_ids=snapshot.get("calculator_busy_ids"),
             samples=sample_stats,
             resources={},
             queues={
@@ -190,11 +192,9 @@ def _occupancy_from_snapshot(snapshot: Mapping[str, Any]) -> dict[str, dict[str,
         for name, row in raw.items():
             if not isinstance(row, Mapping):
                 continue
-            out[str(name)] = {
-                "free": int(row.get("free", 0) or 0),
-                "busy": int(row.get("busy", 0) or 0),
-                "slots": int(row.get("slots", 0) or 0),
-            }
+            out[str(name)] = {k: int(row.get(k, 0) or 0)
+                              for k in ("free", "busy", "slots", "quarantined")
+                              if k != "quarantined" or k in row}
         return out
     return {}
 

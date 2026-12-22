@@ -184,7 +184,7 @@ class _MonitorLoop:
         self._last_op_counts = dict(op_counts)
         return snap
 
-    def start(self, *, update_hz: float = 120.0) -> None:
+    def start(self, *, update_hz: float) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         self._running = True
@@ -649,7 +649,7 @@ class TaskFactory(ManagerTeam):
     def _start_snapshot_updater(self, *, update_hz: float = 120.0) -> None:
         self._monitor.start(update_hz=update_hz)
 
-    def start_monitor(self, *, update_hz: float = 120.0) -> None:
+    def start_monitor(self, *, update_hz: float = 2.0) -> None:
         """Launch the background snapshot updater thread."""
         self._monitor.start(update_hz=update_hz)
 

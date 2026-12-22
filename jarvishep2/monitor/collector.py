@@ -266,13 +266,16 @@ class Collector:
                     feedback_mode=self._feedback_mode,
                 )
                 worker_block = self._observe_worker_block(workers, proc_core)
-                calculator_block = self._calculator_block(occupancy)
-            if slug not in {"overview", "host"} and self._pool_names:
-                occupancy = self._redis.fetch_calc_occupancy(
-                    self._pool_names, slots=self._slots
-                )
-            if slug == "calculators" and self._selected_calc:
-                calc_busy = self._redis.fetch_monitor_calc_busy(self._selected_calc)
+                calculator_block = self._calculator_block(occupancy, view.calculator_busy_ids)
+            elif slug == "calculators" and self._pool_names:
+                managed = self._redis.managed_calc_snapshot(self._pool_names)
+                if managed is not None:
+                    occupancy, owners = managed
+                    calc_busy = owners.get(self._selected_calc, {})
+                else:
+                    occupancy = self._redis.fetch_calc_occupancy(self._pool_names, slots=self._slots)
+                    if self._selected_calc:
+                        calc_busy = self._redis.fetch_monitor_calc_busy(self._selected_calc)
             if slug == "samples":
                 sample_running = self._redis.fetch_monitor_sample_running()
             frame = CollectorFrame(
@@ -473,10 +476,12 @@ class Collector:
     def _calculator_block(
         self,
         occupancy: Mapping[str, Mapping[str, Any]],
+        busy_by_pool: dict[str, tuple[int, ...]] | None,
     ) -> CalculatorsBlockData:
         """Project real Redis PackID occupancy into the Overview constellation."""
         names = [str(name) for name in occupancy]
-        busy_by_pool = self._redis.fetch_calc_busy_pack_ids(names)
+        if busy_by_pool is None:
+            busy_by_pool = self._redis.fetch_calc_busy_pack_ids(names)
         pools: list[CalculatorPoolData] = []
         for name in names:
             row = occupancy.get(name) or {}

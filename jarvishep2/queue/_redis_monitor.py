@@ -104,6 +104,20 @@ class _MonitorTelemetry:
             return 0
         return int(ctrl.delete(*keys) or 0)
 
+    def managed_calc_snapshot(self, names):
+        """Derive counts and PackID owners from one read of each managed pool."""
+        from jarvishep2.management.calculators import occupancy, read_slots
+
+        pools = read_slots(self._ctrl(), names or None)
+        if pools is None:
+            return None
+        counts = {name: occupancy(rows) for name, rows in pools.items()}
+        owners = {
+            name: {pack: str(row["wid"]) for pack, row in rows.items() if row["state"] == "held"}
+            for name, rows in pools.items()
+        }
+        return counts, owners
+
     def fetch_calc_occupancy(
         self,
         names: list[str],
