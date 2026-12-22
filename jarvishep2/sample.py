@@ -534,6 +534,18 @@ class Sample:
         save_dir = os.path.join(str(bucket_parent), self.uuid)
         run_log = os.path.join(save_dir, "Sample_running.log")
 
+        if self.info.get("_worker_retry"):
+            # Recovery requeues only after writer exit. Keep the old attempt
+            # outside the numbered bucket so it cannot be packed as a result.
+            if self.uuid in ("", ".", "..") or os.path.basename(self.uuid) != self.uuid:
+                raise ValueError("invalid retry directory")
+            root = bucket_parent
+            if self.info.get("bucket_dir"):
+                root = os.path.dirname(os.path.normpath(bucket_parent))
+            try:
+                os.rename(save_dir, os.path.join(root, f".retry-{uuid4().hex}"))
+            except FileNotFoundError:
+                pass  # The Worker may have died before creating @Sdir.
         os.makedirs(save_dir, exist_ok=True)
         self.info["save_dir"] = save_dir
         self.info["run_log"] = run_log

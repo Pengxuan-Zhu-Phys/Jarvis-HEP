@@ -179,18 +179,22 @@ def test_orphan_timeout_reinstalls_only_after_exit_and_retries_once(tmp_path):
         "from pathlib import Path\n"
         f"marker = Path({str(marker)!r})\n"
         "if not marker.exists():\n"
+        "    Path(sys.argv[1]).write_text(json.dumps({'a':98765}))\n"
         "    marker.write_text(str(os.getpid()))\n"
         "    time.sleep(15)\n"
         "    raise AssertionError('orphan survived')\n"
         "try: os.kill(int(marker.read_text()), 0)\n"
         "except ProcessLookupError: pass\n"
         "else: raise AssertionError('concurrent pack writers')\n"
+        "assert not Path(sys.argv[1]).exists(), 'stale @Sdir output'\n"
         "Path(sys.argv[1]).write_text(json.dumps({'a':1}))\n"
     )
     with running(config) as (f, q):
         # Only compress the waiting time. Use the actual shell, group, Redis,
         # Worker replacement, install stamp and retry path.
         wait = f.calculators.recovery_timeout = Mock(return_value=.2)
+        root = tmp_path / "SAMPLE"
+        q.init_sample_buckets(sample_root=str(root), pack=False)
         q.push_task(physical_task("stranded"))
         _wait_until(marker.exists, timeout=8)
         old = f.workers[0]
@@ -198,6 +202,10 @@ def test_orphan_timeout_reinstalls_only_after_exit_and_retries_once(tmp_path):
         result = q.pull_result(timeout=12)
         f.manager.check_progress()
         assert result and result["status"] == "Completed" and result["uuid"] == "stranded"
+        assert result["observables"]["a"] == 1 and result["bucket_id"] == 1
+        stale, = root.glob(".retry-*/output_a.json")
+        assert "98765" in stale.read_text()
+        assert q.get_bucket_state(1)["assigned"] == 1
         assert f._respawn_count == 1 and not f._parked
         assert f.calculators.summary("Physical")["free"] == 1
         assert installs.read_text().splitlines() == ["installed", "installed"]

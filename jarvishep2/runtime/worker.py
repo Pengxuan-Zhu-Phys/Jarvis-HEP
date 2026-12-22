@@ -813,6 +813,8 @@ class Worker(Process):
             sample_config["bucket_id"] = payload["bucket_id"]
         if payload.get("bucket_name"):
             sample_config["bucket_name"] = payload["bucket_name"]
+        if task.get("_retry_count") and self._claimed_task is task:
+            sample_config["_worker_retry"] = True
         # Sample detail is terminal-visible at ERROR for normal runs and at
         # DEBUG for ``check`` (which propagates console_level=DEBUG).
         sample_config.setdefault("_sample_worker_id", self.worker_id)
