@@ -201,6 +201,11 @@ class _ScanDriver:
                 progress_base=start_records,
             )
         core._finalize_sample_buckets()
+        # Preserve the last finite-scan batch on a clean exit. Do this only
+        # after workers finish, and never start a writer for a short task.
+        if total_work and policy is not None and policy.writer is not None and policy.wait():
+            policy.writer.request_snapshot()
+            core.sampler.save_checkpoint()
         return requeued + pushed
 
     def run_adaptive_scan(

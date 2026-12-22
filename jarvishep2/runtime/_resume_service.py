@@ -159,6 +159,14 @@ class _ResumeService:
         core._resume_policy = "fresh"
         core._resume_checkpoint_payload = None
         core._resume_checkpoint_source = None
+        from jarvishep2.sampling.runtime_checkpoint import stable_json_hash
+        # Hash the loaded card before runtime installation adds per-run paths.
+        core._checkpoint_task_id = stable_json_hash({
+            "scan": core.info.get("scan_name") or core.config.get("scan_name"),
+            "operas": core.config.get("Operas"),
+            "calculators": core.config.get("Calculators"),
+            "workflow": core.config.get("Workflow"),
+        })
         sqlite_resume = core.checkpoint_file().endswith("checkpoint.sqlite")
         if fresh:  # Jarvis check uses a separate output layout.
             return
@@ -193,6 +201,8 @@ class _ResumeService:
                     raise ValueError(reason)
         else:
             payload = load_runtime(path, core.config)
+            if sqlite_resume and payload.get("task_id") != core._checkpoint_task_id:
+                raise ValueError("checkpoint scan or evaluation workflow differs")
         if uses_mcmc_checkpoint(core.config):
             ok, reason = check_operas_constants_fingerprint(payload)
             if not ok:

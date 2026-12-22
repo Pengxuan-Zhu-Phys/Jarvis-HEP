@@ -230,7 +230,8 @@ class CompletionSampler(SamplingVirtual, ABC):
             pushed += self.flush_batch(batch)
             if not batch and self._unfinished:
                 time.sleep(0.01)
-        self.save_checkpoint(force=True)
+        if getattr(self, "_checkpoint_policy", None) is None:
+            self.save_checkpoint(force=True)
         return pushed
 
     def checkpoint_state(self) -> dict[str, Any]:

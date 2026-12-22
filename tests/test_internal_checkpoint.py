@@ -78,3 +78,23 @@ def test_chain_history_prefix(tmp_path):
     history.write_bytes(b"wrong-second-")
     with pytest.raises(ValueError):
         verify_prefix(tmp_path, boundary)
+
+
+def test_checkpoint_products_survive_packing_and_reject_missing_files(tmp_path):
+    import json
+    from jarvishep2.io.sample_bucket import pack_bucket_dir
+    from jarvishep2.runtime.checkpoint_store import check_products
+    bucket = tmp_path / "000001"
+    folder = bucket / "abc"
+    folder.mkdir(parents=True)
+    source = folder / "out"
+    handle = {"records": [json.dumps(dict(uuid="abc", bucket_dir=str(bucket), product_list=["out"]))]}
+    with pytest.raises(FileNotFoundError):
+        check_products(handle, tmp_path)
+    source.write_text("complete")
+    check_products(handle, tmp_path, sync=True)
+    pack_bucket_dir(str(bucket))
+    check_products(handle, tmp_path)
+    handle["records"].append(json.dumps(dict(uuid="xyz", bucket_dir=str(bucket), product_list=["out"])))
+    with pytest.raises(ValueError, match="missing packed"):
+        check_products(handle, tmp_path)

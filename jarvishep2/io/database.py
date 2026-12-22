@@ -1196,8 +1196,6 @@ class RollingHDF5Writer:
 
     def seal_checkpoint(self) -> int:
         """Close the live prefix before publishing a checkpoint marker."""
-        from jarvishep2.runtime.checkpoint_store import sync_dir
-
         with self._lock:
             next_path = self._next_shard_path()
             number = int(os.path.basename(next_path).split(".")[1])
@@ -1207,9 +1205,8 @@ class RollingHDF5Writer:
                 if handle is not None and ("records" not in handle or not len(handle["records"])):
                     return number - 1
             self._roll_locked(next_path, export=False)
-            with open(next_path, "rb") as stream:
-                os.fsync(stream.fileno())
-            sync_dir(os.path.dirname(next_path))
+            # The checkpoint writer syncs the closed file and directory before
+            # publication. The archive queue can already drain the next shard.
             return number
 
     def _rollover_if_needed_locked(self) -> None:

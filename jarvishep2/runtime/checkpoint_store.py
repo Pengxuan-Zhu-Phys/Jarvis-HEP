@@ -37,6 +37,7 @@ def capture(core, payload, requested):
     from jarvishep2.management.general import BOARD
     from jarvishep2.feedback_return import normalize_feedback_record
 
+    payload["task_id"] = getattr(core, "_checkpoint_task_id", None)
     queue = core.redis
     manager = core.factory.manager
     archive = core.factory.archive_manager
@@ -115,7 +116,10 @@ def publish(path, payload, boundary, *, validate=None):
 
 
 def load(path):
-    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    # SQLite may need to roll back a hot journal after an interrupted commit.
+    # Never open a missing database in create mode.
+    mode = "rw" if Path(str(path) + "-journal").is_file() else "ro"
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode, uri=True)) as db:
         db.execute("BEGIN")
         row = db.execute("SELECT version,boundary,state,digest FROM snapshots ORDER BY version DESC LIMIT 1").fetchone()
         if row is None:
@@ -172,7 +176,18 @@ def check_window(payload, cut, db):
 def check_products(handle, root, *, sync=False):
     """A pack may atomically replace an open directory while we inspect it."""
     records = handle.get("records", ())
-    previous = None
+    from functools import lru_cache
+    import tarfile
+
+    @lru_cache(maxsize=1)
+    def packed(bucket):
+        archive = root / (bucket + ".tar.gz")
+        with archive.open("rb") as stream:
+            if sync:
+                os.fsync(stream.fileno())
+            with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+                return {item.name for item in tar if item.name.count("/") == 2}
+
     for offset in range(0, len(records), 512):
         for raw in records[offset:offset + 512]:
             record = json.loads(raw)
@@ -181,10 +196,12 @@ def check_products(handle, root, *, sync=False):
             bucket = Path(record.get("bucket_dir") or "").name
             parent = root / bucket if bucket else root
             folder = parent / record["uuid"]
-            if bucket and previous == bucket:
-                continue
+            names = record["product_list"]
+            if any(not name or name in (".", "..") or Path(name).name != name
+                   for name in (record["uuid"], *names)) or (bucket and not bucket.isdigit()):
+                raise ValueError("unsafe checkpoint product path")
             try:
-                if not folder.is_dir():
+                if not folder.is_dir() or any(not (folder / name).exists() for name in names):
                     raise FileNotFoundError(folder)
                 if sync:
                     for path in folder.rglob("*"):
@@ -194,13 +211,11 @@ def check_products(handle, root, *, sync=False):
                     sync_dir(folder)
                     sync_dir(parent)
             except FileNotFoundError:
-                archive = root / (bucket + ".tar.gz")
-                if not bucket or not archive.is_file() or not archive.stat().st_size:
+                if not bucket:
                     raise
-                if sync:
-                    with archive.open("rb") as f:
-                        os.fsync(f.fileno())
-                previous = bucket
+                members = packed(bucket)
+                if any(f"{bucket}/{record['uuid']}/{name}" not in members for name in names):
+                    raise ValueError("missing packed checkpoint product")
     if sync and root.is_dir():
         sync_dir(root)
 
@@ -262,11 +277,14 @@ def commit_cut(path, payload, queue, owner, parent_pid):
         raise ValueError("archive checkpoint regressed")
     for n in range(len(shards) + 1, high + 1):
         file = _shard(directory, n)
+        with file.open("rb") as stream:
+            os.fsync(stream.fileno())
         with _open_hdf5_readonly(str(file)) as handle:
             count = len(handle["records"]) if "records" in handle else 0
             if cut["samples"]:
                 check_products(handle, directory.parent / "SAMPLE", sync=True)
         shards.append(dict(count=count, samples=cut["samples"], **file_fingerprint(str(file))))
+    sync_dir(directory)
     if sum(s["count"] for s in shards) != cut["rows"]:
         raise ValueError("archive marker row count mismatch")
     boundary = dict(rows=cut["rows"], failed=cut["failed"], shards=shards, marker=marker,
@@ -295,8 +313,10 @@ def commit_cut(path, payload, queue, owner, parent_pid):
         payload.pop("_points", None)
         state["points_digest"] = digest
         boundary.update(dataset_id=identity, points_digest=digest)
-    publish(path, payload, boundary, validate=validate)
-    queue.r.delete(marker)
+    boundary["committed"] = time.time()
+    version = publish(path, payload, boundary, validate=validate)
+    # Receipt keys expire. A cleanup error after commit cannot undo publication.
+    return version, boundary
 
 
 def verify_prefix(directory, boundary):

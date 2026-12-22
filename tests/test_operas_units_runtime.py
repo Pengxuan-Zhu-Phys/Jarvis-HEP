@@ -102,25 +102,8 @@ def _records(directory):
             for row in SimpleHDF5Writer(str(path)).read_records()]
 
 
-def _cursor(tmp_path, scan, method):
-    from jarvishep2.runtime.checkpoint_store import load
-    db = tmp_path / "checkpoints" / scan / method / "checkpoint.sqlite"
-    if db.exists():
-        state = load(db)["sampler_state"]
-        return min(state["unfinished"], default=state["next_sample_index"])
-    path = tmp_path / "checkpoints" / scan / method / "runtime.pickle"
-    if not path.exists():
-        return 0
-    state = read_pickle(str(path))["sampler_state"]
-    return min(state["unfinished"], default=state["next_sample_index"])
-
-
-def _assert_append_only(rows, expected, cursor):
-    # DATABASE is append-only: resume evaluates every index from the
-    # checkpoint cursor again, so only those rows may appear twice.
-    counts = Counter(int(r["sample_index"]) for r in rows)
-    assert len(counts) == expected
-    assert all(n <= 2 and (n == 1 or index >= cursor) for index, n in counts.items())
+def _assert_unique_indices(rows, expected):
+    assert Counter(int(r["sample_index"]) for r in rows) == Counter(range(expected))
 
 
 def _setup(tmp_path, *, store=False, mode="call"):
@@ -215,7 +198,7 @@ def test_real_units_yaml_spawn_archive_and_resume(tmp_path, store, mode):
     process, result = _run(tmp_path, path, env, "run")
     assert process.returncode == 0, result
     directory = tmp_path / "outputs" / scan / "DATABASE"
-    rows = SimpleHDF5Writer(str(directory / "samples.hdf5")).read_records()
+    rows = _records(directory)
     assert len(rows) == 4
     for row in rows:
         assert row["rate_fb"] == pytest.approx(38.332)
@@ -228,16 +211,16 @@ def test_real_units_yaml_spawn_archive_and_resume(tmp_path, store, mode):
         r[DATABASE_KEY]["execution_identity"] == manifest["execution_identity"]
         for r in rows
     )
-    exported = list(csv.DictReader((directory / "samples.csv").open()))
+    exported = [row for file in sorted(directory.glob("samples*.csv")) for row in csv.DictReader(file.open())]
     assert json.loads(exported[0][DATABASE_KEY]) == rows[0][DATABASE_KEY]
     if not store:
         assert not (directory.parent / "SAMPLE").exists()
-    cursor = _cursor(tmp_path, scan, "Random")
+    from jarvishep2.runtime.checkpoint_store import load
+    final = load(tmp_path / "checkpoints" / scan / "Random/checkpoint.sqlite")
+    assert final["_archive_boundary"]["rows"] == 4
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
-    _assert_append_only(
-        SimpleHDF5Writer(str(directory / "samples.hdf5")).read_records(), 4, cursor
-    )
+    _assert_unique_indices(_records(directory), 4)
     before = (directory / "samples.hdf5").read_bytes()
     cfg["Operas"]["Modules"][0]["output"][0]["unit"] = "pb"
     path.write_text(yaml.safe_dump(cfg))
@@ -282,7 +265,6 @@ def test_real_unit_interrupt_resume(tmp_path, method):
     path.write_text(yaml.safe_dump(cfg))
     process, result = _run(tmp_path, path, env, "interrupt")
     assert process.returncode == 130, result
-    cursor = _cursor(tmp_path, scan, method)
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
     rows = _records(tmp_path / "outputs" / scan / "DATABASE")
@@ -290,7 +272,7 @@ def test_real_unit_interrupt_resume(tmp_path, method):
     if method == "Bridson":
         expected = len(read_pickle(str(next((tmp_path / "checkpoints" / scan / "Bridson").glob("points-*.pickle"))))["coordinates"])
     assert len(rows) == expected
-    _assert_append_only(rows, expected, cursor)
+    _assert_unique_indices(rows, expected)
     assert all(r["rate_fb"] == pytest.approx(38.332) for r in rows)
 
 

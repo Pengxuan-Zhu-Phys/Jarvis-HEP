@@ -369,6 +369,7 @@ raise SystemExit(outcome.exit_code)
             state = load(str(checkpoint))["sampler_state"]
             assert len(state["unfinished"]) == 1
             queued = next(iter(state["unfinished"].values()))["uuid"]
-    rows = SimpleHDF5Writer(str(tmp_path / f"outputs/{name}/DATABASE/samples.hdf5")).read_records()
+    rows = [row for file in (tmp_path / f"outputs/{name}/DATABASE").glob("samples*.hdf5")
+            for row in SimpleHDF5Writer(str(file)).read_records()]
     assert len(rows) == 16
     assert sum(row["uuid"] == queued for row in rows) == 1

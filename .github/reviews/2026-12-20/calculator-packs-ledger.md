@@ -2,14 +2,14 @@
 
 2026-12-20 · Jarvis-HEP · 基线 `f8d76979` · [修订设计](calculator-packs.md) · [五方试跑](five/README.md#用真实任务试跑五方)
 
-**扫描架构已统一。** 在项目目录执行 `Jarvis run task.yaml`。旧卡和自动生成的环境卡均可沿用。已移除实验开关及其路径快捷方式。[M06 内置采样器按需断点](checkpoint-internal.md)分项实施，进展见专项台账。C08 长稳验收仍开放。
+**扫描架构已统一。** 在项目目录执行 `Jarvis run task.yaml`。旧卡和自动生成的环境卡均可沿用。已移除实验开关及其路径快捷方式。[M06 内置采样器按需断点](checkpoint-internal.md)已按 CP1–CP6 完成内置方法接入，验证范围见专项台账。C08 长稳验收仍开放。
 
 ## 统一运行路径
 
 | 内容 | 当前行为 | 证据 |
 | --- | --- | --- |
 | 单点失败 | 已确认命令退出且没有未完成写入时，记录失败点并交还槽位。安装中断或写入者不明时隔离 | `60234488` |
-| 入口和恢复 | CLI、Python 和模块检查共用 TaskFactory。主动中断等待在途工作收尾，再核验归档。沿用已有 checkpoint 格式，允许重放历史 UUID，同一次运行内重复写入仍报错 | `90cf9935` |
+| 入口和恢复 | CLI、Python 和模块检查共用 TaskFactory。主动中断等待在途工作收尾，再核验归档。内置方法按需发布 SQLite 断点。恢复隔离断点后的 HDF5 分片，保留旧格式读取入口 | `90cf9935` |
 | 外部监控 | 读取本代槽位状态，分别统计可用、占用和隔离。监控不参与归还 | `3d46346f` |
 | Worker 故障 | Watchdog 仅观测。管理器确认退出、撤销实例并核实写入者后，由 TaskManager 按原始任务凭证决定重试或终止 | `a3b94f53` |
 | Calculator 和任务提交 | 领用与归还绑定运行代际、Worker 实例和请求序号。结果提交与在途确认由同一事务完成 | `a13e1740` |
@@ -19,10 +19,10 @@ Watchdog 参数由 [runtime_config.py](../../../jarvishep2/runtime_config.py) �
 
 ### 统一后回归记录
 
-- [CLI 入口](../../../tests/test_manager_team_cli.py)检查正常运行、旧开关拒绝、帮助信息、其他参数和五方真实扫描。[模块检查与恢复](../../../tests/test_operas_units_runtime.py)核验真实子进程、历史 checkpoint 和追加写入。
+- [CLI 入口](../../../tests/test_manager_team_cli.py)检查正常运行、旧开关拒绝、帮助信息、其他参数和五方真实扫描。[模块检查与恢复](../../../tests/test_operas_units_runtime.py)核验真实子进程、新断点、历史格式与有效结果唯一性。
 - [PackID 故障](../../../tests/test_manager_packs.py)覆盖普通池与共享池的丢回包、迟到心跳、取号后失联。原 6 项预期失败现均按正常断言通过，另有 2 项无故障对照。
 - 默认回归首轮 1,646 项通过、2 项失败、340 项未选。关闭顺序已修复，归档启动未完成时也先收拢 Worker。Dynesty 的并发计时用例首次测得 1.265 秒，单独复测保留 1 秒阈值通过，未修改采样器或测试阈值。最后针对性复测 34 项和 5 个子测试通过，包含上述两项、归档接替、真实 CLI 扫描及 Bridson 中断恢复。未再次全量运行。
-- 不包含新版快照协议、持续负载下的资源曲线或最终长稳验收。
+- 上述历史联测早于新版快照。CP1–CP6 的验证见[专项记录](checkpoint-internal.md#实施记录)。持续负载下的资源曲线和最终长稳验收仍待完成。
 
 ## 五方开发进度
 
@@ -57,7 +57,7 @@ Watchdog 参数由 [runtime_config.py](../../../jarvishep2/runtime_config.py) �
 
 M 表示管理职责迁移，C 表示 Calculator 专项，G 和 T 分别记录团队协作与互斥验收。每项交付记录实现提交、回归证据及遗留风险。
 
-**实施顺序**　C00 → M00 → M01 → M02 → M03 → C01–C07 → M04 → C08 首轮评审 → M05 → 五方联测。C08 与 M05 的现场验收仍待完成。每次运行只启用一套恢复机制。M06 按 CP1–CP6 实施。
+**实施顺序**　C00 → M00 → M01 → M02 → M03 → C01–C07 → M04 → C08 首轮评审 → M05 → 五方联测。C08 与 M05 的现场验收仍待完成。每次运行只启用一套恢复机制。M06 已按 CP1–CP6 实施。
 
 ### 管理团队迁移
 
@@ -69,7 +69,7 @@ M 表示管理职责迁移，C 表示 Calculator 专项，G 和 T 分别记录�
 | M03 | TaskManager，M02 | 将尝试身份、暂停和重试接入[领取与确认](../../../jarvishep2/queue/_redis_proc_board.py#L520)及[背压路径](../../../jarvishep2/queue/_redis_dispatch.py#L238)，统一两类 Sampler 的暂停、排空与反馈行为 | G02–G06、G08，提交前后故障不产生重复有效结果 | 已实现并联测 | `a9985978`、`5cc87bf3` |
 | M04 | GeneralManager 与三个领域负责人，M03、C07 | 联通恢复步骤、故障去重、局部隔离、全局排空、受控退出。归档与快照沿用现有实现。仅在测试环境按完整版本切换 | G01–G08、T01–T14。恢复中断和回退演练有记录 | 四个角色已隔离联通 | `110db67d`、`9524af3a`、`62471320` |
 | M05 | ArchiveManager，M04 | 接管[归档压力策略](../../../jarvishep2/runtime/archive_backpressure.py#L97)、Archiver 监督、持久化回执和分片封存。明确外层监督移交点 | G03、G06–G09。故障时无双重重启、未确认归档不报告成功 | 五方已联测，生产验收开放 | [监督与交付](five/README.md#运行中怎样处理故障) · [移交清单](manager-team-next.md#archivemanager-的交接顺序) |
-| M06 | GeneralManager、ArchiveManager、内置 Sampler 与现有 CheckpointProcess | 有效扫描超过 10 分钟且未过半时按需启用。按方法族设计安全点与最小恢复状态 | G09、G10。小任务不产生断点开销，发布失败保留上一完整版本 | 开发中 | [CP1–CP6](checkpoint-internal.md#5-建议开发台账) |
+| M06 | GeneralManager、ArchiveManager、内置 Sampler 与现有 CheckpointProcess | 有效扫描超过 10 分钟且未过半时按需启用。按方法族设计安全点与最小恢复状态 | G09、G10。小任务不产生断点开销，发布失败保留上一完整版本 | 内置方法已完成 | [CP1–CP6](checkpoint-internal.md#5-建议开发台账) |
 
 ### CalculatorManager 专项
 
@@ -135,7 +135,7 @@ C01–C08 由 CalculatorManager 牵头。C04–C05 联合 WorkerManager，C06–
 - **归档可靠性**　核对真实慢盘、持续积压和写入中断时的暂停与恢复。未确认批次、分片或附件时不得报告成功。
 - **长稳与监控**　完成真实计算场景、监控状态一致性和 24 小时故障注入验收。检查内存增长、目录互斥、最终行数和空闲槽集合。
 
-[M06 设计草案](checkpoint-internal.md)仅覆盖内置采样器。外部采样器另行讨论。迁移期间按方法族切换保存机制。
+[M06 设计和实施记录](checkpoint-internal.md)覆盖 15 个内置采样器。外部采样器另行讨论。
 
 ### 归档内存复核
 

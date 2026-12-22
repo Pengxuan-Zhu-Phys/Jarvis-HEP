@@ -142,7 +142,11 @@ def _run_checkpoint(
             try:
                 if "_cut" in payload:
                     from jarvishep2.runtime.checkpoint_store import commit_cut
-                    commit_cut(path, payload, redis, control_owner, parent_pid)
+                    started = time.monotonic()
+                    version, boundary = commit_cut(path, payload, redis, control_owner, parent_pid)
+                    logger.info("Checkpoint v%d rows=%d request=%s capture=%.3f write=%.3fs lag=%.3fs",
+                                version, boundary["rows"], boundary["requested"], boundary["captured"],
+                                time.monotonic() - started, time.time() - boundary["captured"])
                 else:
                     _write_payload_sidecars(path, payload, logger)
                     atomic_pickle(path, payload)
