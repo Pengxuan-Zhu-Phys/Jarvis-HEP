@@ -1122,8 +1122,8 @@ class Sampler:
             # Stopping criterion 1: current number of iterations
             # exceeds `maxiter`.
             # Stopping criterion 2: current number of `loglikelihood`
-            # calls exceeds `maxcall`.
-            if it > maxiter or ncall > maxcall:
+            # calls reaches `maxcall`.
+            if it > maxiter or ncall >= maxcall:
                 stop_iterations = True
                 if dlogz is not None and delta_logz > 10 * dlogz:
                     warnings.warn('The sampling was stopped short due to'

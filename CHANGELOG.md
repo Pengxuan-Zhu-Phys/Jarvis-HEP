@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Use Dynesty’s cumulative likelihood calls for batch admission, including live-point setup. Finish already admitted work across restarts without charging returned live points twice.
 - Require versioned SQLite checkpoints for built-in samplers. Retire legacy file readers, migration, duplicate engine writes and unindexed writer takeover. Existing files are preserved. Plugin storage is unchanged.
 - Stop admission when unknown writers permanently quarantine an entire Calculator pool. Keep waiting for busy Packs and known groups.
 - Distinguish pre-spawn pipe exhaustion from uncertain post-spawn transport errors without extra per-job I/O.

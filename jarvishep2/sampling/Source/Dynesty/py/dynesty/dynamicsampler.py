@@ -956,7 +956,8 @@ class DynamicSampler:
                        logl_max=np.inf,
                        dlogz=0.01,
                        live_points=None,
-                       resume=False):
+                       resume=False,
+                       maxcall_total=sys.maxsize):
         """
         Generate a series of initial samples from a nested sampling
         run using a fixed number of live points using an internal
@@ -991,6 +992,9 @@ class DynamicSampler:
             Maximum number of likelihood evaluations. Iteration may stop
             earlier if termination condition is reached. Default is
             `sys.maxsize` (no limit).
+
+        maxcall_total : int, optional
+            Global evaluation budget including live-point initialization.
 
         dlogz : float, optional
             Iteration will stop when the estimated contribution of the
@@ -1106,6 +1110,7 @@ class DynamicSampler:
             ]
             self.live_init = [np.array(_) for _ in live_points]
             self.ncall += init_ncalls
+            self._initial_calls = init_ncalls
             self.live_bound = np.zeros(self.nlive_init, dtype=int)
             self.live_it = np.zeros(self.nlive_init, dtype=int)
 
@@ -1139,6 +1144,9 @@ class DynamicSampler:
             self.bound_list = self.sampler.bound_list
             self.internal_state = DynamicSamplerStatesEnum.LIVEPOINTSINIT
             # Run the sampler internally as a generator.
+        # The global limit includes live-point initialization, even when it
+        # needed retries. The inner sampler subtracts work since phase start.
+        maxcall = min(maxcall, maxcall_total - self._initial_calls)
         for it, results in enumerate(
                 self.sampler.sample(maxiter=maxiter,
                                     maxcall=maxcall,
@@ -1852,15 +1860,10 @@ class DynamicSampler:
         nlive_init = nlive_init or self.nlive0
         nlive_batch = nlive_batch or self.nlive0
 
-        # Run the main dynamic nested sampling loop.
-        ncall = self.ncall
-
+        # Only self.ncall charges actual setup and proposal work once.
+        # Added live points yield records but perform no new evaluations.
         niter = self.it - 1
-        if resume and self.internal_state == DynamicSamplerStatesEnum.INBASE:
-            # run_nested counts yielded calls, excluding live-point setup.
-            ncall = self.sampler.ncall - self.sampler.nlive
         logl_bounds = (-np.inf, np.inf)
-        maxcall_init = min(maxcall_init, maxcall)  # set max calls
         maxiter_init = min(maxiter_init, maxiter)  # set max iterations
 
         # run_nested can only be run in 3 cases
@@ -1905,13 +1908,13 @@ class DynamicSampler:
                 for results in self.sample_initial(nlive=nlive_init,
                                                    dlogz=dlogz_init,
                                                    maxcall=maxcall_init,
+                                                   maxcall_total=maxcall,
                                                    maxiter=maxiter_init,
                                                    logl_max=logl_max_init,
                                                    live_points=live_points,
                                                    resume=resume):
                     if resume:
                         resume = False
-                    ncall += results.nc
                     niter += 1
                     if (checkpoint_file is not None and self.internal_state
                             != DynamicSamplerStatesEnum.INBASEADDLIVE
@@ -1925,7 +1928,7 @@ class DynamicSampler:
                             getattr(self, "logger", None) or get_dynesty_logger(),
                             results,
                             niter,
-                            ncall,
+                            self.ncall,
                             nbatch=0,
                             dlogz=dlogz_init,
                             logl_max=logl_max_init,
@@ -1933,7 +1936,7 @@ class DynamicSampler:
             for n in range(self.batch, maxbatch):
                 # Update stopping criteria.
                 res = self.results
-                mcall = min(maxcall - ncall, maxcall_batch)
+                mcall = min(maxcall - self.ncall, maxcall_batch)
                 miter = min(maxiter - niter, maxiter_batch)
                 if resume and self.batch_sampler is not None:
                     # Admission and the stopping function already ran. Resume
@@ -1976,7 +1979,7 @@ class DynamicSampler:
                         # The assumption here is after the first resume
                         # iteration we will proceed as normal
                         resume = False
-                    ncall, niter, logl_bounds, results = passback
+                    _, niter, logl_bounds, results = passback
                 elif logl_bounds[1] != np.inf:
                     # We ran at least one batch and now we're done!
                     if print_progress:
@@ -1985,7 +1988,7 @@ class DynamicSampler:
                             getattr(self, "logger", None) or get_dynesty_logger(),
                             results,
                             niter,
-                            ncall,
+                            self.ncall,
                             nbatch=n,
                             stop_val=stop_val,
                             logl_min=logl_bounds[0],
@@ -2125,10 +2128,7 @@ class DynamicSampler:
 
         # If we have either likelihood calls or iterations remaining,
         # add our new batch of live points.
-        ncall, niter, n = self.ncall, self.it - 1, self.batch
-        if resume and self.batch_sampler is not None:
-            # Match the uninterrupted loop, which starts before batch setup.
-            ncall -= self.batch_sampler._batch_budget[3]
+        niter, n = self.it - 1, self.batch
         if checkpoint_file is not None:
             # if checkpoint_every is provided we are assuming we are
             # running externally otherwise we are being run from run_nested
@@ -2157,7 +2157,6 @@ class DynamicSampler:
                         # resume is not used anywhere after
                         resume = False
                     if cur_results.worst >= 0:
-                        ncall += cur_results.nc
                         niter += 1
 
                     # Reorganize results.
@@ -2184,7 +2183,7 @@ class DynamicSampler:
                     if print_progress:
                         print_func(results,
                                    niter,
-                                   ncall,
+                                   self.ncall,
                                    nbatch=n + 1,
                                    dlogz=dlogz,
                                    stop_val=stop_val,
@@ -2209,7 +2208,7 @@ class DynamicSampler:
             self.combine_runs()
             # Pass back info.
             self.internal_state = DynamicSamplerStatesEnum.BATCH_DONE
-            return ncall, niter, logl_bounds, results
+            return self.ncall, niter, logl_bounds, results
         else:
             raise RuntimeError(
                 'add_batch called with no leftover function calls'

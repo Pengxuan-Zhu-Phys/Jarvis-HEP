@@ -1553,6 +1553,7 @@ def _budget_prior(x):
     ("base", "maxiter"), ("base", "maxcall"),
     ("batch", "maxiter_batch"), ("batch", "maxcall_batch"),
     ("batch", "maxiter"), ("batch", "maxcall"), ("batch", "exhausted"),
+    ("batch", "setup_exceeds_total"),
 ])
 @pytest.mark.filterwarnings("ignore:The sampling was stopped short")
 def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatch):
@@ -1572,10 +1573,12 @@ def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatc
         kw.update(maxiter_init=24, maxbatch=2, use_stop=False, nlive_batch=12)
         if limit == "exhausted":
             kw.update(maxcall_batch=50)
+        elif limit == "setup_exceeds_total":
+            kw.update(maxcall=120)
         else:
             kw[limit] = dict(maxiter_batch=18, maxcall_batch=130, maxiter=63, maxcall=220)[limit]
     else:
-        kw[limit] = 16
+        kw[limit] = 36 if phase == "base" and limit == "maxcall" else 16
     expected = build()
     expected.run_nested(**kw)
     actual = build()
@@ -1586,7 +1589,8 @@ def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatc
     def save(engine, *args):
         if phase == "batch":
             if (engine.batch_sampler is None
-                    or (attempt and limit != "exhausted" and engine.batch_sampler.it < 3)):
+                    or (attempt and limit not in ("exhausted", "setup_exceeds_total")
+                        and engine.batch_sampler.it < 3)):
                 return
         elif engine.it < 8:
             return
@@ -1603,3 +1607,38 @@ def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatc
     assert (actual.it, actual.ncall) == (expected.it, expected.ncall)
     np.testing.assert_array_equal(actual.results.samples, expected.results.samples)
     np.testing.assert_array_equal(actual.results.logz, expected.results.logz)
+
+
+@pytest.mark.parametrize("limit", [20, 36, 120])
+@pytest.mark.filterwarnings("ignore:The sampling was stopped short")
+def test_dynamic_global_limit_counts_live_setup_once(limit):
+    from jarvishep2.sampling.Source.Dynesty.py.dynesty import DynamicNestedSampler
+
+    calls = []
+
+    def counted(x):
+        calls.append(1)
+        return _budget_logl(x)
+
+    engine = DynamicNestedSampler(counted, _budget_prior, 2, nlive=20,
+                                  rstate=np.random.default_rng(11))
+    starts = []
+    add_batch = engine.add_batch
+
+    def checked_batch(**kwargs):
+        assert len(calls) == engine.ncall < limit
+        assert kwargs["maxcall"] == limit - len(calls)
+        starts.append(engine.ncall)
+        result = add_batch(**kwargs)
+        assert result[0] == engine.ncall == len(calls)
+        return result
+
+    engine.add_batch = checked_batch
+    engine.run_nested(maxcall=limit, maxiter_init=24, maxbatch=2, use_stop=False,
+                      nlive_batch=12, dlogz_init=1e-10, print_progress=False)
+    assert engine.ncall == len(calls)
+    if limit == 120:
+        assert len(starts) == 1
+    else:
+        assert not starts
+        assert limit <= engine.ncall < limit + 5
