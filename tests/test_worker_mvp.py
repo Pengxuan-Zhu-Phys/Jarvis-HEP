@@ -258,6 +258,23 @@ class WorkerMVPTests(unittest.TestCase):
         self.assertEqual(order[1], ("process", "in-flight-1"))
         redis.ack_inflight_task.assert_not_called()
 
+    def test_one_busy_heartbeat_per_sample(self) -> None:
+        worker = Worker(0, {}, {"sample_config": {"store_samples": False}})
+        task = {"uuid": "point", "u_coords": [0.1]}
+        queue = worker._redis = mock.Mock(spec=RedisQueue)
+        queue.pull_task_to_inflight.side_effect = [task, None]
+        queue._dispatch_wait_reason = "stopped"
+        worker._main_loop()
+        queue.commit_inflight_result.assert_called_once()
+        self.assertEqual(
+            [(c.kwargs["status"], c.kwargs["current_sample"]) for c in queue.heartbeat.call_args_list],
+            [("busy", "point"), ("idle", None)],
+        )
+        queue.heartbeat.reset_mock()
+        worker.process_task(task)
+        queue.heartbeat.assert_called_once()
+        self.assertEqual(queue.heartbeat.call_args.kwargs["status"], "busy")
+
     def test_main_loop_marks_busy_before_blmove_pull(self) -> None:
         worker = Worker(
             0,

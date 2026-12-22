@@ -799,7 +799,8 @@ class Worker(Process):
         with self._hb_lock():
             self._current_task = payload
             self._current_sample_uuid = sample.uuid
-        self._heartbeat("busy")
+        if self._claimed_task is None:  # The managed loop already published the claim.
+            self._heartbeat("busy")
         self._publish_sample_overlay("start")
         top = get_jarvis_logger(
             "worker",
