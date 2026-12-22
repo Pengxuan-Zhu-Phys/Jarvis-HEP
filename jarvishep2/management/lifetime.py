@@ -113,7 +113,7 @@ class DirectoryGuard:
                 pending[marker] = previous, json.dumps(dict(epoch=manager.epoch, **identity))
 
             if self.fence:
-                self.fence.check_previous()
+                self.fence.check_previous(required=bool(epochs))
             invalidate = []
             if self.resume and self.calculators.client.exists(BOARD):
                 from jarvishep2.runtime.checkpoint_store import retire_epoch

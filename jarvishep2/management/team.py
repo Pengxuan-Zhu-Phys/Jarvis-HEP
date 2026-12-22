@@ -330,7 +330,7 @@ class ManagerTeam:
                 if self.guard.fence:
                     # finish_parked already proved all writers stopped. Avoid
                     # retaining dead PID records through a long scan and PID reuse.
-                    worker._writer_pids.path.unlink(missing_ok=True)
+                    worker._writer_pids.retire()
                 del self._parked[ident]
                 self._logger.info("Retired Worker %s instance %s after writer exit",
                                   ident.worker_id, ident.instance)

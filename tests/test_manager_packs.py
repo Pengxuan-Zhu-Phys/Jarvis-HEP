@@ -218,3 +218,34 @@ def test_reboot_retires_unknown_spawn_only_after_worker_unlock(tmp_path, monkeyp
         assert not slots.path.exists()
     finally:
         fence.close()
+
+
+def test_missing_or_replaced_writer_blocks_takeover_even_after_redis_loss(tmp_path):
+    import pickle
+    from jarvishep2.management.writer_fence import WriterFence, WriterSlots
+
+    fence = WriterFence(tmp_path)
+    fence.acquire()
+    fence.check_previous()
+    slots = WriterSlots(tmp_path, "worker", 2)
+    child = pickle.loads(pickle.dumps(slots))
+    fence.close()
+    moved = slots.path.rename(tmp_path / "moved")
+    guard = WriterFence(tmp_path)
+    try:
+        guard.acquire()
+        with pytest.raises(RuntimeError, match="missing Calculator writer"):
+            guard.check_previous(required=True)
+        slots.path.write_bytes(moved.read_bytes())
+        with pytest.raises(RuntimeError, match="file changed"):
+            guard.check_previous(required=True)
+        moved.replace(slots.path)
+        with pytest.raises(RuntimeError, match="still active"):
+            guard.check_previous(required=True)
+        child.stream.close()
+        del child
+        slots.retire()
+        guard.check_previous(required=True)
+        assert not slots.path.exists()
+    finally:
+        guard.close()

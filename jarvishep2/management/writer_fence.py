@@ -37,6 +37,30 @@ def _lock(stream):
         raise RuntimeError("Calculator writer file changed")
 
 
+def _roster(root, *, required=True):
+    path = root / "boot"
+    if not required and not path.exists():
+        return "", {}
+    raw = path.read_text()
+    if raw.startswith("{"):
+        record = json.loads(raw)
+        return record["boot"], record["slots"]
+    # Prior versions wrote just the boot UUID. Inspect all surviving files
+    # before switching to the indexed format.
+    return str(UUID(raw)), {}
+
+
+def _publish(root, boot, slots):
+    from jarvishep2.sampling.sample_checkpoint import atomic_write_bytes
+
+    atomic_write_bytes(str(root / "boot"), json.dumps(dict(boot=boot, slots=slots)).encode())
+
+
+def _identity(stream):
+    stat = os.fstat(stream.fileno())
+    return [stat.st_dev, stat.st_ino, stat.st_size]
+
+
 class WriterSlots:
     """Same PID layout as RawArray. Only the spawned Worker holds the lock."""
 
@@ -45,6 +69,22 @@ class WriterSlots:
         with self.path.open("x+b") as stream:
             stream.truncate(size * struct.calcsize("i"))
             self.values = memoryview(mmap.mmap(stream.fileno(), 0)).cast("i")
+            # Only the controller changes the roster, serialized by its lease.
+            # Publish before spawning. A crash earlier leaves an unlocked file.
+            boot, slots = _roster(self.path.parent)
+            slots[self.path.name] = _identity(stream)
+            _publish(self.path.parent, boot, slots)
+
+    def retire(self):
+        """Called by the controller after proving the whole writer group stopped."""
+        root = self.path.parent
+        boot, slots = _roster(root)
+        with self.path.open("rb") as stream:
+            _lock(stream)
+            if slots.pop(self.path.name) != _identity(stream):
+                raise RuntimeError("Calculator writer file changed")
+            _publish(root, boot, slots)
+            self.path.unlink()
 
     def __getstate__(self):
         return self.path
@@ -53,6 +93,8 @@ class WriterSlots:
         self.path = path
         self.stream = path.open("r+b")
         _lock(self.stream)
+        if _roster(path.parent)[1].get(path.name) != _identity(self.stream):
+            raise RuntimeError("unregistered Calculator writer")
         self.values = memoryview(mmap.mmap(self.stream.fileno(), 0)).cast("i")
 
     def __len__(self):
@@ -89,28 +131,34 @@ class WriterFence:
             os.fsync(self.stream.fileno())
         return dict(identity, root=str(self.root))
 
-    def check_previous(self):
-        from jarvishep2.sampling.sample_checkpoint import atomic_write_bytes
-
-        path = self.root / "boot"
-        previous = path.read_text() if path.exists() else ""
+    def check_previous(self, *, required=False):
+        previous, slots = _roster(self.root, required=required)
         boot = _boot()
         rebooted = bool(previous and boot and UUID(previous) != UUID(boot))
-        self.retire_slots(rebooted=rebooted)
-        if boot != previous:
-            atomic_write_bytes(str(path), boot.encode())
+        self._retire(previous, slots, rebooted)
+        _publish(self.root, boot, {})
 
-    def retire_slots(self, *, rebooted=False):
-        # Do not treat an unreadable directory as having no writers.
-        for path in self.root.iterdir():
-            if path.suffix != ".slots":
-                continue
+    def retire_slots(self):
+        self._retire(*_roster(self.root), False)
+
+    def _retire(self, boot, slots, rebooted):
+        paths = {p.name: p for p in self.root.iterdir() if p.suffix == ".slots"}
+        if not rebooted and slots.keys() - paths.keys():
+            raise RuntimeError("missing Calculator writer evidence")
+        # Retire a file only after the lock and process checks. Unregister
+        # before unlink so an interrupted cleanup remains restartable.
+        for name, path in paths.items():
             with path.open("rb") as stream:
                 _lock(stream)
                 if not rebooted:
+                    if name in slots and slots[name] != _identity(stream):
+                        raise RuntimeError("Calculator writer file changed")
                     pids = memoryview(stream.read()).cast("i")
                     if len(pids) < 2 or not writer_pids_stopped(pids):
                         raise RuntimeError(f"Calculator writer still active: {path}")
+                if name in slots:
+                    del slots[name]
+                    _publish(self.root, boot, slots)
                 path.unlink()
 
     def close(self):
