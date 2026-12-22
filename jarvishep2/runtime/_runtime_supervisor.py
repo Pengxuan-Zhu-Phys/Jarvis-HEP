@@ -1505,6 +1505,10 @@ class _RuntimeSupervisor:
                     finish_management(
                         core.factory,
                         clean=archiver_clean and producers_stopped and drain and not errors,
+                        check_archiver_stopped=bool(
+                            core.config.get("_check_modules_sample_layout")
+                            and archiver_stopped and producers_stopped
+                        ),
                     )
                 except Exception as exc:
                     failed("managed shutdown", exc)

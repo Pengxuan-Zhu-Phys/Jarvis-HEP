@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Retire verified Calculator directories after failed checks while isolating failed archive queues and retaining the error and journal.
 - Make repeated Jarvis check runs append safely across sparse sample indices and reused UUIDs without opening formal checkpoints.
 - Remove the retired distributed checkpoint builder and its missing-fingerprint fallback. Test Mapper drift through the SQLite reader and atomic dataset writes through the live codec.
 - Clear only the failed Calculator job’s invocation if command preparation, opening logs or writer slot allocation fails before spawning.

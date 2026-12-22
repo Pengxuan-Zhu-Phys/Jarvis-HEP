@@ -619,6 +619,53 @@ def test_unclean_restart_preserves_markers_and_tasks(rig, tmp_path):
         guard.finish()
 
 
+@pytest.mark.parametrize("fault", ["none", "formal", "writer", "owner", "worker", "permit", "supervisor"])
+def test_failed_check_preserves_evidence_and_requires_verified_retirement(rig, tmp_path, fault):
+    from jarvishep2.management.delivery import keys
+    from jarvishep2.management.lifetime import DirectoryGuard
+    from jarvishep2.management.writer_fence import WriterSlots
+    from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE
+
+    q, m = rig
+    factory = TaskFactory({})
+    factory.redis, factory.manager = q, m
+    q._general_manager = m
+    factory.guard = guard = DirectoryGuard(pools(rig, tmp_path), tmp_path / "writers")
+    guard.acquire()
+    marker = next(iter(guard._owned))
+    factory.drained = True
+    factory.archive_manager.token = "writer"
+    factory.archive_manager.stopped = fault != "supervisor"
+    factory.archive_manager.error = RuntimeError("archive failure")
+    m.command(0, "stopping")
+    m.command(1, "stopped")
+    q.r.rpush(ARCHIVE_QUEUE, "queued")
+    pending, _ = keys(m.epoch)
+    q.r.rpush(pending, "pending")
+    if fault == "writer":
+        WriterSlots(guard.fence.root, "worker", 2)[1] = -1
+    if fault == "owner":
+        q.r.set(CONTROL_LOCK, "successor")
+    if fault == "worker":
+        q.r.hset(BOARD, "worker/0", "active")
+    if fault == "permit":
+        q.r.set(PERMIT, "successor")
+    try:
+        with pytest.raises(RuntimeError):
+            factory.finish_management(clean=False, check_archiver_stopped=fault != "formal")
+        assert q.r.llen(pending) == 1
+        if fault == "none":
+            saved = f"{BOARD}:{m.epoch}:failed-check"
+            assert factory.closed and not marker.exists() and not q.r.exists(BOARD)
+            assert q.r.exists(saved) and q.r.llen(saved + ":queue") == 1
+            assert not q.r.exists(ARCHIVE_QUEUE)
+        else:
+            assert not factory.closed and marker.exists() and q.r.exists(BOARD)
+            assert q.r.llen(ARCHIVE_QUEUE) == 1
+    finally:
+        guard.fence.close()
+
+
 def test_clean_stop_allows_reinitialization(rig, tmp_path):
     from jarvishep2.management.lifetime import DirectoryGuard
 

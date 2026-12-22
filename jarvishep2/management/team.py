@@ -257,7 +257,7 @@ class ManagerTeam:
         self.drained = True
         return True
 
-    def finish_management(self, *, clean):
+    def finish_management(self, *, clean, check_archiver_stopped=False):
         if self.closed or self.manager is None:
             return
         archive = self.archive_manager
@@ -267,14 +267,18 @@ class ManagerTeam:
             if clean and not archive.sealed:
                 raise RuntimeError("missing archive seal")
         self.quiesce_workers()
-        if archive.error or not clean or self.redis.get_queue_lengths()["archive_queue_length"]:
+        failed = bool(archive.error or not clean or self.redis.get_queue_lengths()["archive_queue_length"])
+        if failed and not (check_archiver_stopped and archive.stopped and self.drained
+                           and self.guard.fence and not self.guard.resume):
             raise RuntimeError("managed run requires archive reconciliation")
         m = self.manager
         if m.state.phase != "stopped":
             m.command(m.state.version, "stopped")
-        self.guard.finish()
+        self.guard.finish(failed_check=failed)
         del self.redis._general_manager
         self.closed = True
+        if failed:
+            raise RuntimeError("managed run requires archive reconciliation (check evidence retained)")
         if archive.sealed and hasattr(archive, "index"):
             from pathlib import Path
             Path(archive.index).unlink(missing_ok=True)

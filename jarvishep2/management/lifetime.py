@@ -173,7 +173,7 @@ class DirectoryGuard:
             self.fence.close()
         self._sealed = False
 
-    def finish(self):
+    def finish(self, *, failed_check=False):
         cm = self.calculators
         manager = cm.manager
         if not self._sealed or manager.state.phase != "stopped":
@@ -181,7 +181,15 @@ class DirectoryGuard:
         self.verify()
         from jarvishep2.management.delivery import keys as archive_keys
 
-        keys = [CONTROL_LOCK, BOARD, PERMIT, *archive_keys(manager.epoch)]
+        keys = [CONTROL_LOCK, BOARD, PERMIT]
+        if failed_check:
+            # Keep failed smoke evidence outside the next run's queue. Pending
+            # and committed receipts already have epoch-specific keys.
+            from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE
+            prefix = f"{BOARD}:{manager.epoch}:failed-check"
+            keys.extend([ARCHIVE_QUEUE, prefix, prefix + ":queue"])
+        else:
+            keys.extend(archive_keys(manager.epoch))
         from jarvishep2.calculators.runtime_preparer import install_stamp_path
         from jarvishep2.calculator_modes import mode_info
 
@@ -205,17 +213,27 @@ class DirectoryGuard:
         if not cm.client.eval(
             """
 if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('HGET',KEYS[2],'epoch')~=ARGV[2]
-   or redis.call('HGET',KEYS[2],'mode')~='stopped' then return 0 end
+   or redis.call('HGET',KEYS[2],'owner')~=ARGV[1]
+   or redis.call('HGET',KEYS[2],'mode')~='stopped' or redis.call('EXISTS',KEYS[3])==1
+   then return 0 end
 for _,field in ipairs(redis.call('HKEYS',KEYS[2])) do
   if string.sub(field,1,7)=='worker/' then return 0 end
 end
-redis.call('DEL',unpack(KEYS,2))
+if ARGV[3]=='failed-check' then
+  if redis.call('EXISTS',KEYS[5],KEYS[6])~=0 then return 0 end
+  redis.call('RENAME',KEYS[2],KEYS[5])
+  if redis.call('EXISTS',KEYS[4])==1 then redis.call('RENAME',KEYS[4],KEYS[6]) end
+  if #KEYS>6 then redis.call('DEL',unpack(KEYS,7)) end
+else
+  redis.call('DEL',unpack(KEYS,2))
+end
 return 1
 """,
             len(keys),
             *keys,
             manager.owner,
             manager.epoch,
+            "failed-check" if failed_check else "clean",
         ):
             raise RuntimeError("managed run still active or ownership uncertain")
         self._clear()
