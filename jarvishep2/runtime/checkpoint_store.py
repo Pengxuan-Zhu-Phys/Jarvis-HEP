@@ -480,28 +480,41 @@ def logical_scan_id(boundary):
 
 def retire_orphan_board(queue, owner, boundary):
     """Retire a dead local Opera-only epoch. Never infer Calculator quiescence."""
+    retire_epoch(queue._ctrl(), owner, logical_scan_id(boundary))
+
+
+def retire_epoch(client, owner, scan_id, *, guarded_epoch=None, guarded_pools=None):
+    """Only the directory guard may supply a proven quiescent Calculator epoch."""
+    from dataclasses import replace
     from jarvishep2.management.delivery import keys
     from jarvishep2.management.general import BOARD, PERMIT
     from jarvishep2.queue.redis_queue import CONTROL_LOCK, _redis_text
 
-    client = queue._ctrl()
     old, epoch, pools, scan = client.hmget(BOARD, "owner", "epoch", "pools", "scan_id")
-    if not old or not epoch or json.loads(pools or "[]"):
+    if not old or not epoch:
+        return
+    inventory = json.loads(pools or "[]")
+    if guarded_epoch is not None and _redis_text(epoch) != guarded_epoch:
+        return
+    if inventory and (not guarded_epoch or inventory != list(guarded_pools)):
         return
     epoch = _redis_text(epoch)
     parts = _redis_text(old).split(":", 2)
     if (len(parts) != 3 or parts[0] != os.uname().nodename or not parts[1].isdigit()
-            or _redis_text(scan or epoch) != logical_scan_id(boundary)):
+            or _redis_text(scan or epoch) != scan_id):
         return
     try:
         os.kill(int(parts[1]), 0)
     except ProcessLookupError:
+        cleanup = [CONTROL_LOCK, BOARD, PERMIT, *keys(epoch)]
+        for name in inventory:
+            cleanup.extend(replace(guarded_pools[name], epoch=epoch).keys())
         client.eval("""
             if redis.call('GET', KEYS[1]) == ARGV[1]
                 and redis.call('HGET', KEYS[2], 'owner') == ARGV[2]
                 and redis.call('HGET', KEYS[2], 'epoch') == ARGV[3]
                 and (redis.call('HGET', KEYS[2], 'scan_id') or ARGV[3]) == ARGV[4]
-                and (redis.call('HGET', KEYS[2], 'pools') or '[]') == '[]'
+                and (redis.call('HGET', KEYS[2], 'pools') or '[]') == ARGV[5]
             then return redis.call('DEL', unpack(KEYS, 2)) end
             return 0
-        """, 5, CONTROL_LOCK, BOARD, PERMIT, *keys(epoch), owner, old, epoch, logical_scan_id(boundary))
+        """, len(cleanup), *cleanup, owner, old, epoch, scan_id, pools or "[]")

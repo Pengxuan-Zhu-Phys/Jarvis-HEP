@@ -169,7 +169,12 @@ class Worker(Process):
         # after this Worker exits. No lock can be stranded by SIGKILL.
         slots = max(1, len(self.worker_config.get("calculator_modules") or ()),
                     int(self.worker_config.get("subprocess_max_concurrency") or 0))
-        self._writer_pids = _SPAWN_CTX.RawArray("i", slots + 1)
+        directory = self.worker_config.get("_calculator_fence")
+        if directory:
+            from jarvishep2.management.writer_fence import WriterSlots
+            self._writer_pids = WriterSlots(directory, self.management_instance, slots + 1)
+        else:
+            self._writer_pids = _SPAWN_CTX.RawArray("i", slots + 1)
         self._startup_reader, self._startup_writer = _SPAWN_CTX.Pipe(duplex=True)
 
     def start(self) -> None:

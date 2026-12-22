@@ -33,6 +33,10 @@ class Pool:
             [1, self.epoch, self.name, self.paths, self.modes], sort_keys=True
         )
 
+    def keys(self):
+        return [self.key, self.key + ":busy", self.key + ":wake", self.key + ":contended",
+                *(self.free(mode) for mode in ("", *self.modes))]
+
     def free(self, mode=""):
         return self.key + ":free:" + mode
 

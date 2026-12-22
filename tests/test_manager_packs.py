@@ -118,3 +118,92 @@ def test_repeated_orphan_recovery_is_scoped_to_opera_scan(server, monkeypatch):
     server.hset(BOARD, "pools", "[]")
     retire_orphan_board(queue, "new", boundary)
     assert not server.exists(BOARD)
+
+
+@pytest.mark.parametrize("redis_lost", [False, True])
+def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_lost):
+    import json
+    import os
+    import pickle
+    import subprocess
+    import sys
+    from jarvishep2.management.general import BOARD
+    from jarvishep2.management.writer_fence import WriterSlots
+    from jarvishep2.queue.redis_queue import CONTROL_LOCK, RedisQueue
+    from jarvishep2.runtime.factory import TaskFactory
+
+    server.flushdb()
+    old = subprocess.Popen([sys.executable, "-c", "pass"])
+    old.wait(timeout=5)
+    owner = f"{os.uname().nodename}:{old.pid}:run"
+    directory = tmp_path / "writers"
+    config = dict(control_lock_owner=owner, _calculator_fence=str(directory),
+                  calculator_modules=[dict(name="X", path=str(tmp_path / "@PackID"), make_parallel=1)])
+    server.set(CONTROL_LOCK, owner)
+    first = TaskFactory()
+    first.redis = RedisQueue(client=server)
+    first.reserve_calculators(config)
+    manager, cm, guard = first._reservation
+    manager.initialize()
+    cm.register()
+    key = cm.pools["X"].key
+    server.hset(key, "slot/001", '{"state":"held","instance":"orphan"}')
+    marker = next(tmp_path.glob(".*.jarvis-owner"))
+    original = marker.read_bytes()
+    if redis_lost:
+        server.flushdb()
+    server.set(CONTROL_LOCK, "next")
+    config.update(control_lock_owner="next", _checkpoint_scan_id=manager.scan_id)
+    second = TaskFactory()
+    second.redis = first.redis
+    with pytest.raises(RuntimeError, match="writer still active"):
+        second.reserve_calculators(config)
+    guard.fence.close()  # Simulate abrupt controller exit without finish().
+    with pytest.raises(RuntimeError, match="unverified"):
+        second.reserve_calculators(dict(config, _checkpoint_scan_id="foreign"))
+    slots = WriterSlots(directory, "worker", 2)
+    child = pickle.loads(pickle.dumps(slots))
+    with pytest.raises(RuntimeError, match="writer still active"):
+        second.reserve_calculators(config)
+    child.stream.close()
+    del child  # mmap also holds a duplicate of the locked descriptor.
+    for pid, group in [(os.getpid(), 0), (0, os.getpgrp()), (0, -1)]:
+        slots[0], slots[1] = pid, group
+        with pytest.raises(RuntimeError, match="writer"):
+            second.reserve_calculators(config)
+        assert marker.read_bytes() == original
+        assert bool(server.exists(BOARD)) != redis_lost
+    slots[1] = 0
+    second.reserve_calculators(config)
+    new, pools, new_guard = second._reservation
+    assert new.epoch != manager.epoch and new.scan_id == manager.scan_id
+    assert json.loads(marker.read_text())["epoch"] == new.epoch
+    assert not server.exists(key, BOARD)
+    new.initialize()
+    pools.register()
+    assert pools.summary("X")["free"] == 1
+    new.command(0, "stopping")
+    new.command(1, "stopped")
+    new_guard.finish()
+    assert not marker.exists()
+
+
+def test_reboot_retires_unknown_spawn_only_after_worker_unlock(tmp_path, monkeypatch):
+    from uuid import uuid4
+    from jarvishep2.management import writer_fence as wf
+
+    boot = str(uuid4())
+    monkeypatch.setattr(wf, "_boot", lambda: boot)
+    fence = wf.WriterFence(tmp_path)
+    try:
+        fence.acquire()
+        fence.check_previous()
+        slots = wf.WriterSlots(tmp_path, "old", 2)
+        slots[1] = -1
+        with pytest.raises(RuntimeError, match="writer unknown"):
+            fence.check_previous()
+        boot = str(uuid4())
+        fence.check_previous()
+        assert not slots.path.exists()
+    finally:
+        fence.close()

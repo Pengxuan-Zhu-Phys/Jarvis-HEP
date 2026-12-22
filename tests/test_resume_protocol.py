@@ -37,6 +37,13 @@ checkpoint_policy.START_AFTER = -1
 core = Jarvis2Core()
 core.load_task_yaml(card)
 core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
+if phase == "resume" and timing == "calculator":
+    from jarvishep2.runtime import checkpoint_store
+    record = checkpoint_store.record_completion
+    def check_released(core, archive):
+        assert not Path(".001.jarvis-owner").exists()
+        record(core, archive)
+    checkpoint_store.record_completion = check_released
 if phase == "resume" and core.config["Sampling"]["Method"] == "Bridson":
     from jarvishep2.sampling.bridson import Bridson
     def no_generation(self, **kwargs):
@@ -46,12 +53,15 @@ if phase == "interrupt":
     klass = type(Distributor.set_method(core.config["Sampling"]["Method"]))
     original = klass.propose_next
     def propose(self):
-        if self._accepted_index >= 5:
-            if timing == "after":
+        if (self._completed_count >= 2 if timing == "calculator" else self._accepted_index >= 5):
+            if timing in ("after", "calculator"):
                 assert self._pickle_writer.wait()
                 self._pickle_writer.writer.request_snapshot()
                 assert self.save_checkpoint()
             assert self._pickle_writer.wait()
+            if timing == "calculator":
+                import os
+                os._exit(24)
             raise KeyboardInterrupt
         return original(self)
     klass.propose_next = propose
@@ -319,3 +329,66 @@ def test_nested_resume_without_runtime_pickle_refuses(tmp_path, method):
     assert engine_copy.read_bytes() == b"engine"
     assert core._resume_policy == "fresh"
     assert core._resume_checkpoint_payload is None
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("redis-server") is None, reason="real Redis required")
+def test_calculator_crash_restores_scan_and_reinitializes_pack(tmp_path):
+    source, card = _card(tmp_path, "Random", count=12)
+    del card["Operas"]
+    template = yaml.safe_load((Path(__file__).parent / "parity_project/check_modules.yaml").read_text())
+    card["Calculators"] = template["Calculators"]
+    module = card["Calculators"]["Modules"][0]
+    pack = tmp_path / "001"
+    pack.mkdir()
+    module["path"] = module["execution"]["path"] = str(pack)
+    module["initialization"] = ["echo init >> starts"]
+    program = pack / "run.py"
+    program.write_text(
+        "import json\n"
+        "data = json.load(open('input.json'))\n"
+        "json.dump({'z': data['xx'] + data['yy']}, open('output.json', 'w'))\n"
+    )
+    module["execution"]["commands"] = [{"cmd": f"python3 {program}", "cwd": "@Sdir"}]
+    runtime = card["EnvReqs"]["V2"]
+    runtime["workers"] = 1
+    card["Scan"]["name"] += f"_{os.getpid()}"
+    source.write_text(yaml.safe_dump(card))
+    scan = card["Scan"]["name"]
+    checkpoint = tmp_path / f"checkpoints/{scan}/Random/checkpoint.sqlite"
+    database = tmp_path / f"outputs/{scan}/DATABASE/samples.hdf5"
+    marker = tmp_path / ".001.jarvis-owner"
+    env = dict(os.environ, JARVIS_SCAN_REF_REGISTRY=str(tmp_path / "scan-refs.json"),
+               JARVIS_SAMPLERS_HOME=str(tmp_path / "registry"))
+    try:
+        for phase, code in (("interrupt", 24), ("resume", 0)):
+            log = tmp_path / f"{phase}.log"
+            with log.open("w") as stream:
+                result = subprocess.run([sys.executable, "-c", DRIVER, str(source),
+                                         str(tmp_path / "out.json"), phase, "calculator"],
+                                        cwd=tmp_path, env=env, stdout=stream, stderr=stream, timeout=75)
+            assert result.returncode == code, log.read_text()[-3000:]
+            if phase == "interrupt":
+                assert marker.exists()
+                assert list((database.parent / ".calculator-writers").glob("*.slots"))
+                cut = load(checkpoint)
+                count = cut["_archive_boundary"]["rows"]
+                assert 2 <= count < 12
+                prefix = _rows(database)[:count]
+                (pack / "starts").write_text("")
+        rows = _rows(database)
+        assert rows[:count] == prefix
+        assert len(rows) == len({r["uuid"] for r in rows}) == 12
+        # Verify random generator continuity, including any pending proposals.
+        expected = np.random.default_rng(11).random((12, 2))
+        for row in rows:
+            x, y = expected[int(row["sample_index"])]
+            assert (row["x"], row["y"]) == pytest.approx((x, y))
+            assert row["z"] == pytest.approx((x + y) * np.pi)
+        assert len((pack / "starts").read_text().splitlines()) == 12 - count
+        assert not marker.exists()
+        assert checkpoint.with_name("completed.json").exists()
+        assert not list((database.parent / ".calculator-writers").glob("*.slots"))
+    finally:
+        from jarvishep2.process_cleanup import ensure_scan_name_available
+        ensure_scan_name_available(scan, cleanup_stale=True)

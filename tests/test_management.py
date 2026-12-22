@@ -871,6 +871,7 @@ def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
     core = Mock(
         factory=factory, redis=q, config={}, runtime={}, _control_lock_owner="run"
     )
+    core._resolve_database_dir.return_value = str(tmp_path / "DATABASE")
     root = tmp_path / "runtime"
     root.mkdir()
     marker = root / ".001.jarvis-owner"

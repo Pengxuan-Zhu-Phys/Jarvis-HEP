@@ -46,12 +46,14 @@ class ManagerTeam:
                 raise RuntimeError("Redis is already controlled by another run")
             self._own_lease = config["control_lock_owner"] = owner
         try:
-            if self._reservation or q.get_control_lock_owner() != owner or q._ctrl().exists(BOARD):
+            resume = config.get("_checkpoint_scan_id") and config.get("_calculator_fence")
+            if (self._reservation or q.get_control_lock_owner() != owner
+                    or (not resume and q._ctrl().exists(BOARD))):
                 raise RuntimeError("Calculator reservation unavailable")
             manager = GeneralManager(q._ctrl(), owner, deferred=True,
                                      scan_id=config.get("_checkpoint_scan_id"))
             cm = CalculatorManager(q, manager, config)
-            guard = DirectoryGuard(cm)
+            guard = DirectoryGuard(cm, config.get("_calculator_fence"), resume=bool(resume))
             guard.acquire()
             self._reservation = manager, cm, guard
         except BaseException:
@@ -91,6 +93,8 @@ class ManagerTeam:
             if prepared.pools != cm.pools or manager.owner != config["control_lock_owner"]:
                 raise RuntimeError("Calculator reservation changed during installation")
             guard.verify()
+            if guard.fence:
+                config["_calculator_fence"] = str(guard.fence.root)
             manager.initialize()
         except BaseException:
             # An uncertain initialization may already have published BOARD.
@@ -312,6 +316,10 @@ class ManagerTeam:
     def _recover_parked(self):
         for ident, (worker, parked, held) in list(self._parked.items()):
             if self.recovery.finish_parked(worker, parked, held):
+                if self.guard.fence:
+                    # finish_parked already proved all writers stopped. Avoid
+                    # retaining dead PID records through a long scan and PID reuse.
+                    worker._writer_pids.path.unlink(missing_ok=True)
                 del self._parked[ident]
                 self._logger.info("Retired Worker %s instance %s after writer exit",
                                   ident.worker_id, ident.instance)

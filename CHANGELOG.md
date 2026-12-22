@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Resume Calculator scans under a new PackID pool after local controller, Worker and subprocess checks. Preserve sampler state and published results, and release Pack reservations before recording scan completion.
 - Skip the extra full CSV parsing pass for sources without explicit UUIDs.
 - Verify legacy finite scan UUIDs against their ordered source, including selections and CSV identities.
 - Honor disabled checkpoints for SQLite and prevent implicit reuse of prior scan output.

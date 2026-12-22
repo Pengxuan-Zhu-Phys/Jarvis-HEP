@@ -21,7 +21,12 @@ def _sync(directory):
 class DirectoryGuard:
     """Exclusive local markers beside physical directories, never inside a rebuilt tree."""
 
-    def __init__(self, calculators):
+    def __init__(self, calculators, directory=None, *, resume=False):
+        self.resume = resume
+        self.fence = None
+        if directory:
+            from jarvishep2.management.writer_fence import WriterFence
+            self.fence = WriterFence(directory)
         self.calculators = calculators
         self._owned = {}
         self._sealed = False
@@ -65,22 +70,59 @@ class DirectoryGuard:
             raise RuntimeError("guard already used")
         manager = self.calculators.manager
         try:
+            fence = self.fence.acquire() if self.fence else None
+            pending = {}
+            epochs = set()
             for name, pack, value in self.targets():
                 root = Path(value)
                 marker = root.with_name(f".{root.name}.jarvis-owner")
                 marker.parent.mkdir(parents=True, exist_ok=True)
-                payload = json.dumps(
-                    dict(epoch=manager.epoch, pool=name, pack=pack, path=value)
-                )
-                with marker.open("x", encoding="utf8") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                identity = dict(pool=name, pack=pack, path=value)
+                previous = None
+                if fence:
+                    identity.update(scan_id=manager.scan_id, fence=fence)
+                if fence and marker.exists():
+                    if not self.resume:
+                        raise FileExistsError(f"Calculator directory already reserved: {marker}")
+                    previous = marker.read_text(encoding="utf8")
+                    record = json.loads(previous)
+                    if not isinstance(record, dict) or not record.get("epoch"):
+                        raise RuntimeError(f"invalid Calculator owner: {marker}")
+                    epochs.add(record.pop("epoch"))
+                    if record != identity:
+                        raise RuntimeError(f"unverified Calculator owner: {marker}")
+                pending[marker] = previous, json.dumps(dict(epoch=manager.epoch, **identity))
+
+            if self.fence:
+                self.fence.check_previous()
+            if self.resume and self.calculators.client.exists(BOARD):
+                from jarvishep2.runtime.checkpoint_store import retire_epoch
+                if len(epochs) != 1 or not all(old for old, _ in pending.values()):
+                    raise RuntimeError("incomplete Calculator ownership evidence")
+                retire_epoch(self.calculators.client, manager.owner, manager.scan_id,
+                             guarded_epoch=epochs.pop(), guarded_pools=self.calculators.pools)
+                if self.calculators.client.exists(BOARD):
+                    raise RuntimeError("Calculator reservation unavailable")
+            for marker, (previous, payload) in pending.items():
+                if previous is None:
+                    with marker.open("x", encoding="utf8") as stream:
+                        stream.write(payload)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                else:
+                    from jarvishep2.sampling.sample_checkpoint import atomic_write_bytes
+                    if marker.read_text(encoding="utf8") != previous:
+                        raise RuntimeError(f"directory ownership changed: {marker}")
+                    atomic_write_bytes(str(marker), payload.encode())
                 self._owned[marker] = payload
                 _sync(marker.parent)
         except BaseException:
             # No Worker may be launched before all markers have been acquired.
-            self._clear()
+            try:
+                self._clear()
+            finally:
+                if self.fence:
+                    self.fence.close()
             raise
         self._sealed = True
 
@@ -99,6 +141,8 @@ class DirectoryGuard:
             raise RuntimeError("cannot cancel a published Calculator reservation")
         self.verify()
         self._clear()
+        if self.fence:
+            self.fence.close()
         self._sealed = False
 
     def finish(self):
@@ -125,15 +169,9 @@ class DirectoryGuard:
                 for pack, slot in slots.items():
                     if slot.get("rebuild"):
                         Path(install_stamp_path(pool.paths[pack])).unlink(missing_ok=True)
-            keys.extend(
-                [
-                    pool.key,
-                    pool.key + ":busy",
-                    pool.key + ":wake",
-                    pool.key + ":contended",
-                    *(pool.free(mode) for mode in ("", *pool.modes)),
-                ]
-            )
+            keys.extend(pool.keys())
+        if self.fence:
+            self.fence.retire_slots()
         # Exclusivity and stop state precede cleanup. Neither a lost lease nor a
         # Redis restart can cause an old controller to remove a new run's keys.
         if not cm.client.eval(
@@ -153,4 +191,6 @@ return 1
         ):
             raise RuntimeError("managed run still active or ownership uncertain")
         self._clear()
+        if self.fence:
+            self.fence.close()
         self._sealed = False

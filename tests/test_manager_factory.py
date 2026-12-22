@@ -100,6 +100,7 @@ def physical_config(root, *, pause=0.12):
     cfg = _worker_config(str(root))
     cfg.update(
         calculator_modules=[module],
+        _calculator_fence=str(root / "writers"),
         calculator_pools={"Physical": 1},
         likelihood_expressions=[],
         handoff_to_staging=False,

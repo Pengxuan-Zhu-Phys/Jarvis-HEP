@@ -119,19 +119,7 @@ class Recovery:
         """Observe only after exit. Never signal a PID or release on a timeout."""
         if worker.is_alive() or worker._writer_pids is None:
             return False
-        for index, pid in enumerate(worker._writer_pids):
-            if not pid:
-                continue
-            if pid < 0:
-                raise RuntimeError("Worker exited during Calculator spawn, writer unknown")
-            try:
-                # FileOperation is a dedicated process. Calculator jobs own
-                # sessions whose descendants may outlive the session leader.
-                (os.killpg if index else os.kill)(pid, 0)
-            except ProcessLookupError:
-                continue
-            return False
-        return True
+        return writer_pids_stopped(worker._writer_pids)
 
     def finish_parked(self, worker, parked, held):
         if not self.writers_stopped(worker):
@@ -170,3 +158,20 @@ class Recovery:
         if not self.tasks.recover(identity, writers_stopped=True):
             return False
         return self.workers.retire(worker)
+
+
+def writer_pids_stopped(pids):
+    """Only inspect after the Worker has exited or been fenced out."""
+    for index, pid in enumerate(pids):
+        if not pid:
+            continue
+        if pid < 0:
+            raise RuntimeError("Worker exited during Calculator spawn, writer unknown")
+        try:
+            # FileOperation is a dedicated process. Calculator jobs own
+            # sessions whose descendants may outlive the session leader.
+            (os.killpg if index else os.kill)(pid, 0)
+        except ProcessLookupError:
+            continue
+        return False
+    return True
