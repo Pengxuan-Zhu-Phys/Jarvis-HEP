@@ -292,3 +292,44 @@ def test_completed_legacy_without_sqlite_binds_source_and_final_files(tmp_path, 
     writer.add_record(dict(uuid="extra"))
     with pytest.raises(ValueError, match="evidence changed"):
         completed_outcome(core)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("damage", ["missing", "truncated", "empty_dir"])
+def test_checkpoint_shard_detects_nested_product_loss(tmp_path, packed, damage):
+    from jarvishep2.io.database import SimpleHDF5Writer, _open_hdf5_readonly
+    from jarvishep2.io.sample_bucket import pack_bucket_dir
+    from jarvishep2.runtime.checkpoint_store import check_products, verify_prefix, file_fingerprint
+
+    database = tmp_path / "DATABASE"
+    database.mkdir()
+    shard = database / "samples.0001.hdf5"
+    root = tmp_path / "SAMPLE"
+    bucket = root / "000001"
+    folder = bucket / "abc" / "plots"
+    (folder / "empty").mkdir(parents=True)
+    file = folder / "mass.pdf"
+    file.write_bytes(b"123")
+    (folder / "other").write_bytes(b"ok")
+    SimpleHDF5Writer(str(shard)).add_record(dict(uuid="abc", bucket_dir=str(bucket),
+                                                  product_list=["plots"]))
+    with _open_hdf5_readonly(str(shard)) as handle:
+        digest = check_products(handle, root, sync=True)
+    boundary = dict(rows=1, shards=[dict(count=1, samples=True, products=digest,
+                                        **file_fingerprint(str(shard)))])
+    verify_prefix(database, boundary)
+    if packed:
+        from pathlib import Path
+        archive = Path(pack_bucket_dir(str(bucket), prune=False))
+        verify_prefix(database, boundary)
+        archive.unlink()
+    if damage == "missing":
+        file.unlink()
+    elif damage == "truncated":
+        file.write_bytes(b"x")
+    else:
+        (folder / "empty").rmdir()
+    if packed:
+        pack_bucket_dir(str(bucket))
+    with pytest.raises(ValueError, match="product tree changed"):
+        verify_prefix(database, boundary)

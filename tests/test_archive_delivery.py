@@ -225,7 +225,8 @@ def test_checkpoint_cut_survives_later_results(archive_rig, tmp_path):
     from jarvishep2.runtime import checkpoint_store as store
 
     q, a, w = setup_writer(archive_rig, tmp_path)
-    core = SimpleNamespace(redis=q, sampler=SimpleNamespace(),
+    sampler = SimpleNamespace(config={"Runtime": {"store_samples": True}})
+    core = SimpleNamespace(redis=q, sampler=sampler,
                            factory=SimpleNamespace(manager=archive_rig[1], archive_manager=a))
     path = tmp_path / "checkpoint.sqlite"
     q.publish_feedback(dict(uuid="b", sample_index=1, terminal_status="Completed"))
@@ -238,6 +239,7 @@ def test_checkpoint_cut_survives_later_results(archive_rig, tmp_path):
     loaded = store.load(path)
     assert loaded["sampler_state"]["unfinished"] == {2: dict(uuid="c")}
     boundary = loaded["_archive_boundary"]
+    assert len(boundary["shards"][0]["products"]) == 64
     store.verify_prefix(tmp_path, boundary)
     assert persisted(a.database) == {"a", "b", "c"}
     store.isolate_tail(tmp_path, boundary)

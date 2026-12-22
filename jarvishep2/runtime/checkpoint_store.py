@@ -209,12 +209,40 @@ def check_window(payload, cut, db):
         payload["replay_feedback"] = cut["feedback"]
 
 
-def _raise_walk_error(error):
-    raise error
+def _product_entry(digest, name, kind, value=None):
+    digest.update(json.dumps([name, kind, value], ensure_ascii=True).encode())
+
+
+def _disk_product(path, *, sync):
+    """Match tar.add's sorted depth-first traversal without following links."""
+    import stat
+
+    digest = sha256()
+
+    def visit(current, name):
+        info = current.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            _product_entry(digest, name, "dir")
+            for child in sorted(current.iterdir(), key=lambda p: p.name):
+                visit(child, name + "/" + child.name)
+            if sync:
+                sync_dir(current)
+        elif stat.S_ISLNK(info.st_mode):
+            _product_entry(digest, name, "link", os.readlink(current))
+        elif stat.S_ISREG(info.st_mode):
+            _product_entry(digest, name, "file", info.st_size)
+            if sync:
+                with current.open("rb") as stream:
+                    os.fsync(stream.fileno())
+        else:
+            _product_entry(digest, name, "special")
+
+    visit(path, path.name)
+    return digest.digest()
 
 
 def check_products(handle, root, *, sync=False):
-    """A pack may atomically replace an open directory while we inspect it."""
+    """Stream one metadata digest per shard, stable across SAMPLE packing."""
     records = handle.get("records", ())
     from functools import lru_cache
     import tarfile
@@ -223,21 +251,61 @@ def check_products(handle, root, *, sync=False):
     def packed(archive):
         if archive.is_symlink():
             raise ValueError("unsafe checkpoint archive path")
+        products = {}
+        sizes = {}
         with archive.open("rb") as stream:
             if sync:
                 os.fsync(stream.fileno())
             with tarfile.open(fileobj=stream, mode="r|gz") as tar:
-                # list_product_names includes top-level directories (even empty ones).
-                return {item.name for item in tar if item.name.count("/") == 2}
+                for item in tar:
+                    parts = item.name.split("/", 3)
+                    if len(parts) < 3:
+                        continue
+                    top = "/".join(parts[:3])
+                    name = item.name.split("/", 2)[2]
+                    if len(parts) == 3:
+                        products[top] = sha256()
+                    if top not in products:
+                        raise ValueError("missing packed product directory")
+                    digest = products[top]
+                    if item.isdir():
+                        _product_entry(digest, name, "dir")
+                    elif item.issym():
+                        _product_entry(digest, name, "link", item.linkname)
+                    elif item.isfile() or item.islnk():
+                        # Tar represents repeated inodes as links to earlier files.
+                        size = sizes[item.linkname] if item.islnk() else item.size
+                        sizes[item.name] = size
+                        _product_entry(digest, name, "file", size)
+                    else:
+                        _product_entry(digest, name, "special")
+        return {key: digest.digest() for key, digest in products.items()}
 
     @lru_cache(maxsize=4)
     def collisions(bucket):
-        # Packing renames before it appends the manifest. Include that window,
-        # but never follow a path from a stale or moved manifest.
         import re
         return tuple(path for path in root.glob(bucket + "__*.tar.gz")
                      if re.fullmatch(bucket + r"__[0-9]{4,5}\.tar\.gz", path.name))
 
+    def archived(bucket, uid, names):
+        keys = [f"{bucket}/{uid}/{name}" for name in names]
+        base = root / (bucket + ".tar.gz")
+        if base.exists():
+            try:
+                products = packed(base)
+                if all(key in products for key in keys):
+                    return [products[key] for key in keys]
+            except (tarfile.TarError, EOFError):
+                if not collisions(bucket):
+                    raise
+        # The packer publishes before pruning. Never mix products from two tars.
+        for path in collisions(bucket):
+            products = packed(path)
+            if all(key in products for key in keys):
+                return [products[key] for key in keys]
+        return None
+
+    digest = sha256()
     for offset in range(0, len(records), 512):
         for raw in records[offset:offset + 512]:
             record = json.loads(raw)
@@ -245,41 +313,36 @@ def check_products(handle, root, *, sync=False):
                 continue
             bucket = Path(record.get("bucket_dir") or "").name
             parent = root / bucket if bucket else root
-            folder = parent / record["uuid"]
+            uid = record["uuid"]
+            folder = parent / uid
             names = record["product_list"]
             if any(not name or name in (".", "..") or Path(name).name != name
-                   for name in (record["uuid"], *names)) or (bucket and not bucket.isdigit()):
+                   for name in (uid, *names)) or (bucket and not bucket.isdigit()):
                 raise ValueError("unsafe checkpoint product path")
+            if parent.is_symlink() or folder.is_symlink():
+                raise ValueError("unsafe checkpoint product directory")
+            values = None
             try:
-                if not folder.is_dir() or any(not (folder / name).exists() for name in names):
-                    raise FileNotFoundError(folder)
-                if sync:
-                    for directory, _, files in os.walk(folder, topdown=False, onerror=_raise_walk_error):
-                        for name in files:
-                            path = Path(directory) / name
-                            if path.is_file() and not path.is_symlink():
-                                with path.open("rb") as f:
-                                    os.fsync(f.fileno())
-                        sync_dir(directory)
-                    sync_dir(parent)
+                if folder.is_dir():
+                    values = [_disk_product(folder / name, sync=sync) for name in names]
+                    if sync:
+                        sync_dir(folder)
+                        sync_dir(parent)
             except FileNotFoundError:
-                if not bucket:
-                    raise
-                required = {f"{bucket}/{record['uuid']}/{name}" for name in names}
-                base = root / (bucket + ".tar.gz")
-                try:
-                    if base.exists() and required <= packed(base):
-                        continue
-                except (tarfile.TarError, EOFError):
-                    if not collisions(bucket):
-                        raise
-                # All products of one UUID must be in the same archive.
-                if not any(required <= packed(path) for path in collisions(bucket)):
-                    if not base.exists():
-                        raise FileNotFoundError(base)
-                    raise ValueError("missing packed checkpoint product")
+                values = None
+            if bucket and (values is None or (root / (bucket + ".tar.gz")).exists()):
+                # A concurrent prune can leave a directory looking empty.
+                # Prefer its already-published archive in that window.
+                values = archived(bucket, uid, names) or values
+            if values is None:
+                if not bucket or not (root / (bucket + ".tar.gz")).exists():
+                    raise FileNotFoundError(folder)
+                raise ValueError("missing packed checkpoint product")
+            for value in values:
+                digest.update(value)
     if sync and root.is_dir():
         sync_dir(root)
+    return digest.hexdigest()
 
 
 def history_digest(directory, start, end, *, sync=False):
@@ -343,9 +406,10 @@ def commit_cut(path, payload, queue, owner, parent_pid):
             os.fsync(stream.fileno())
         with _open_hdf5_readonly(str(file)) as handle:
             count = len(handle["records"]) if "records" in handle else 0
+            shard = dict(count=count, samples=cut["samples"], **file_fingerprint(str(file)))
             if cut["samples"]:
-                check_products(handle, directory.parent / "SAMPLE", sync=True)
-        shards.append(dict(count=count, samples=cut["samples"], **file_fingerprint(str(file))))
+                shard["products"] = check_products(handle, directory.parent / "SAMPLE", sync=True)
+        shards.append(shard)
     sync_dir(directory)
     if sum(s["count"] for s in shards) != cut["rows"]:
         raise ValueError("archive marker row count mismatch")
@@ -382,7 +446,7 @@ def commit_cut(path, payload, queue, owner, parent_pid):
     return version, boundary
 
 
-def _legacy_seal(source, directory, scan_id):
+def _legacy_seal(source, directory, scan_id, *, samples=False):
     """No committed SQLite cut. Bind the actual final archive to its legacy input."""
     from jarvishep2.io.database import discover_samples_hdf5_shards
     from jarvishep2.runtime.checkpoint_legacy import _records
@@ -395,11 +459,17 @@ def _legacy_seal(source, directory, scan_id):
         rows += 1
         failed += status == "Failed"
     files = [Path(item) for item in discover_samples_hdf5_shards(directory)]
+    products = {}
+    if samples:
+        from jarvishep2.io.database import _open_hdf5_readonly
+        for path in files:
+            with _open_hdf5_readonly(str(path)) as handle:
+                products[path.name] = check_products(handle, path.parent.parent / "SAMPLE")
     history = Path(directory) / "chain_history.csv"
     if history.exists():
         files.append(history)
     return dict(scan_id=scan_id, rows=rows, failed=failed, source=source.name,
-                input=file_fingerprint(str(source)),
+                input=file_fingerprint(str(source)), **({"products": products} if samples else {}),
                 files={p.name: file_fingerprint(str(p)) for p in files})
 
 
@@ -427,7 +497,10 @@ def record_completion(core, archive):
     data = dict(task_id=core._checkpoint_task_id, scan_id=archive.manager.scan_id,
                 rows=archive.initial_results + archive.records)
     if path.name != NAME:
-        data["legacy"] = _legacy_seal(path, core._resolve_database_dir(), data["scan_id"])
+        samples = bool(getattr(archive, "first_bucket", None) or getattr(core.sampler, "config", {})
+                       .get("Runtime", {}).get("store_samples"))
+        data["legacy"] = _legacy_seal(path, core._resolve_database_dir(), data["scan_id"],
+                                      samples=samples)
         if data["legacy"]["rows"] != data["rows"]:
             raise ValueError("legacy completion row count differs")
         if core.redis.get_control_lock_owner() != core._control_lock_owner:
@@ -449,7 +522,7 @@ def completed_outcome(core):
     if legacy and not boundary:
         source = _completion_source(core)
         if source.name == NAME or legacy != _legacy_seal(
-                source, core._resolve_database_dir(), data["scan_id"]):
+                source, core._resolve_database_dir(), data["scan_id"], samples="products" in legacy):
             raise ValueError("legacy completion evidence changed")
         boundary = legacy
     if (not boundary or data["task_id"] != core._checkpoint_task_id
@@ -480,7 +553,9 @@ def verify_prefix(directory, boundary):
         if shard.get("samples"):
             from jarvishep2.io.database import _open_hdf5_readonly
             with _open_hdf5_readonly(str(file)) as handle:
-                check_products(handle, directory.parent / "SAMPLE")
+                products = check_products(handle, directory.parent / "SAMPLE")
+                if "products" in shard and products != shard["products"]:
+                    raise ValueError(f"checkpoint product tree changed: {file}")
     if sum(s["count"] for s in boundary["shards"]) != boundary["rows"]:
         raise ValueError("checkpoint prefix count differs")
 
