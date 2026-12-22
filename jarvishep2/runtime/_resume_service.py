@@ -16,20 +16,12 @@ from jarvishep2.database import (
 )
 from jarvishep2.Sampling.runtime_checkpoint import (
     RESUME_PROMPT,
-    build_payload,
-    build_run_spec,
-    check_mapper_fingerprint,
-    check_sampling_fingerprint,
-    uses_checkpoint_resume_protocol,
     check_operas_constants_fingerprint,
     checkpoint_path,
-    load_checkpoint,
-    save_checkpoint,
 )
 from jarvishep2.task_config import sampling_method
 from jarvishep2.runtime_config import get_checkpoint_config
 from jarvishep2.sampling.sample_checkpoint import (
-    FORMAT as SAMPLE_CHECKPOINT_FORMAT,
     load_runtime,
     uses_mcmc_checkpoint,
     uses_sample_checkpoint,
@@ -147,11 +139,6 @@ class _ResumeService:
             sampler_pickle=getattr(core.sampler, "uses_sample_checkpoint", False) is True,
         )
 
-        from jarvishep2.sampling.sample_checkpoint import METHODS
-        if sampler_name.lower() in METHODS:
-            store = os.path.join(os.path.dirname(path), "checkpoint.sqlite")
-            if os.path.isfile(store):
-                return store
         return path
 
     def _preload_sample_checkpoint(self, *, resume: bool, fresh: bool) -> None:
@@ -171,7 +158,6 @@ class _ResumeService:
             "calculators": core.config.get("Calculators"),
             "workflow": core.config.get("Workflow"),
         })
-        sqlite_resume = core.checkpoint_file().endswith("checkpoint.sqlite")
         if fresh:  # Jarvis check uses a separate output layout.
             return
         path = core.checkpoint_file()
@@ -179,34 +165,22 @@ class _ResumeService:
             if resume:
                 raise ValueError("cannot resume with checkpoint.enabled=false")
             if any(os.path.isfile(os.path.join(os.path.dirname(path), name))
-                   for name in ("checkpoint.sqlite", "runtime.pickle", "state.pkl", "completed.json")):
+                   for name in ("checkpoint.sqlite", "runtime.pickle", "state.pkl", "completed.json",
+                                "all.pickle", "nested_engine.pkl")):
                 raise ValueError("existing checkpoint preserved, enable checkpoint or use a new scan name")
             return
-        legacy = False
-        if (uses_mcmc_checkpoint(core.config) and not core.config.get("_unit_execution")
-                and not os.path.exists(path)):
-            legacy_path = os.path.join(os.path.dirname(path), "state.pkl")
-            if os.path.isfile(legacy_path):
-                path = legacy_path
-                legacy = True
         if not os.path.isfile(path):
+            if any(os.path.isfile(os.path.join(os.path.dirname(path), name))
+                   for name in ("runtime.pickle", "state.pkl", "all.pickle", "nested_engine.pkl")):
+                raise ValueError("unsupported checkpoint format, use a new scan name")
             if resume or os.path.isfile(os.path.join(os.path.dirname(path), "completed.json")):
                 raise FileNotFoundError(f"sampler checkpoint missing: {path}")
             return
         if not resume and not core.prompt_resume_from_checkpoint(path):
             raise ValueError("existing checkpoint preserved, choose a fresh scan name")
-        if legacy:
-            payload = load_checkpoint(path)
-            if (payload.get("integrity") or {}).get("unit_execution"):
-                raise ValueError("unit-aware MCMC resume requires runtime.pickle")
-            for check in (check_mapper_fingerprint, check_sampling_fingerprint):
-                ok, reason = check(payload, core.config)
-                if not ok:
-                    raise ValueError(reason)
-        else:
-            payload = load_runtime(path, core.config)
-            if sqlite_resume and payload.get("task_id") != core._checkpoint_task_id:
-                raise ValueError("checkpoint scan or evaluation workflow differs")
+        payload = load_runtime(path, core.config)
+        if payload.get("task_id") != core._checkpoint_task_id:
+            raise ValueError("checkpoint scan or evaluation workflow differs")
         if uses_mcmc_checkpoint(core.config):
             ok, reason = check_operas_constants_fingerprint(payload)
             if not ok:
@@ -258,51 +232,16 @@ class _ResumeService:
             self._preload_sample_checkpoint(resume=resume, fresh=fresh)
             return
 
-        if fresh:
-            core._resume_policy = "fresh"
-            core._resume_checkpoint_payload = None
-            return
-
-        protocol = uses_checkpoint_resume_protocol(core.config)
-        if protocol and not get_checkpoint_config(core.config)["enabled"]:
-            if resume:
-                raise ValueError("cannot resume with checkpoint.enabled=false")
-            core._resume_policy = "fresh"
-            core._resume_checkpoint_payload = None
-            return
-
-        path = core.checkpoint_file()
-        if not os.path.exists(path):
-            if resume and protocol:
-                raise FileNotFoundError(f"sampler checkpoint missing: {path}")
-            core._resume_policy = "fresh" if protocol else ("resume" if resume else "fresh")
-            core._resume_checkpoint_payload = None
-            return
-
-        if not resume and not core.prompt_resume_from_checkpoint(path):
-            raise ValueError("existing checkpoint preserved, choose a fresh scan name")
-        payload = load_checkpoint(path)
-        checks = [check_mapper_fingerprint]
-        if protocol:
-            checks.append(check_sampling_fingerprint)
-        for check in checks:
-            ok, reason = check(payload, core.config)
-            if not ok:
-                raise ValueError(reason)
-        ok_consts, consts_reason = check_operas_constants_fingerprint(payload)
-        if not ok_consts:
-            raise ValueError(consts_reason)
-        core._resume_policy = "resume"
-        if str(consts_reason).startswith("skip:"):
-            core._logger.warning("%s", consts_reason)
-        core._resume_checkpoint_payload = payload
+        core._resume_checkpoint_payload = None
+        core._resume_policy = "fresh"
+        if resume and not fresh:
+            raise ValueError("sampler has no checkpoint protocol")
 
     def _load_persisted_database_state(self, database_dir: str) -> None:
         """Set the resume cursor, UUID set, and completed/failed counts.
 
-        Runtime-pickle samplers restore progress without scanning DATABASE.
-        Their completion counts describe sampler feedback. Legacy and check
-        paths can still read DATABASE to seed the Redis SAMPLE_STATS counters.
+        Built-ins use the verified archive boundary. Plug-ins supply their
+        own completion counters. Standalone database checks can read HDF5.
         """
         core = self._core
 
@@ -311,7 +250,7 @@ class _ResumeService:
             # Seed run statistics from sampler-confirmed completions only.
             # These are not claims about which output rows are on disk.
             state = (payload or {}).get("sampler_state") or {}
-            boundary = (payload or {}).get("_archive_boundary") or (payload or {}).get("_legacy_counts")
+            boundary = (payload or {}).get("_archive_boundary")
             if boundary:
                 failed = boundary["failed"]
                 completed = boundary["rows"] - failed
@@ -324,23 +263,6 @@ class _ResumeService:
             core._persisted_records_count = completed + failed
             core._persisted_failed_count = failed
             return
-        if (
-            payload is not None
-            and uses_checkpoint_resume_protocol(core.config)
-            and not core.config.get("_check_modules_sample_layout")
-        ):
-            state = payload.get("sampler_state") or {}
-            cursor = max(0, int(state.get("checkpoint_index", state.get("accepted_index", 0)) or 0))
-            counts = (payload.get("persistence") or {}).get("outcome_counts") or {}
-            completed = max(0, int(counts.get("completed", 0) or 0))
-            failed = max(0, int(counts.get("failed", 0) or 0))
-            core._persisted_index_prefix = cursor
-            core._persisted_pending_indices = set()
-            core._persisted_uuids = set()
-            core._persisted_records_count = completed + failed
-            core._persisted_failed_count = failed
-            return
-
         (
             core._persisted_index_prefix,
             core._persisted_pending_indices,
@@ -373,93 +295,10 @@ class _ResumeService:
             written = core.sampler.save_checkpoint(force=True)
             return core.checkpoint_file() if written else None
 
-        if core.sampler is None or not hasattr(core.sampler, "export_runtime_state"):
-            return None
-        from jarvishep2.runtime_config import get_checkpoint_config
-
-        if not get_checkpoint_config(getattr(core, "config", None))["enabled"]:
-            return None
-        # Counters include evaluations above the saved cursor; a resume
-        # evaluates those again and DATABASE keeps both rows.
-        counters = core._live_sample_counters()
-        persistence: dict[str, Any] = {
-            "outcome_counts": {
-                "completed": int(counters.get("ok", 0) or 0),
-                "failed": int(counters.get("failed", 0) or 0),
-            }
-        }
-        prefix = core._persisted_index_prefix
-        confirm = getattr(core.sampler, "confirm_archived_prefix", None)
-        confirmed = confirm() if callable(confirm) else None
-        if confirmed is not None:
-            prefix = max(prefix, int(confirmed))
-        core._persisted_index_prefix = prefix
-        if hasattr(core.sampler, "set_persisted_prefix"):
-            core.sampler.set_persisted_prefix(prefix)
-        task_root = str(core.info.get("task_root") or core.config.get("task_root") or os.getcwd())
-        task_result_dir = str(
-            core.info.get("task_result_dir")
-            or core.config.get("task_result_dir")
-            or task_root
-        )
-        scan_name = str(core.info.get("scan_name") or core.config.get("scan_name") or "scan")
-        sampler_name = str(core.info.get("sampler_name") or type(core.sampler).__name__)
-        run_spec = build_run_spec(
-            config=core.config,
-            scan_name=scan_name,
-            task_root=task_root,
-            task_result_dir=task_result_dir,
-            sampler_name=sampler_name,
-            worker_parallel=int(core.runtime.get("workers", 0) or 0),
-        )
-        indexed = bool(getattr(core.sampler, "uses_indexed_resume", False))
-        if indexed:
-            # ``prefix`` is the sole hot-path completion fact.  Archive
-            # receipts confirm it after fsync; the cost is the in-flight window.
-            # Do not let ``checkpoint_runtime_state`` capture the current
-            # generator state here: only a batch-boundary snapshot may become
-            # a resume point.
-            safe = False
-        else:
-            submitted = frozenset(getattr(core.sampler, "submitted_uuids", frozenset()))
-            at_barrier = bool(getattr(core.sampler, "at_safe_barrier", lambda: False)())
-            persisted = getattr(core.sampler, "_persisted_uuids", set())
-            safe = at_barrier and all(uid in persisted for uid in submitted)
-        if hasattr(core.sampler, "checkpoint_runtime_state"):
-            # Feedback engines need their live state on interrupt.
-            # Indexed samplers must retain the newest batch snapshot proven
-            # durable; their live cursor can include unarchived proposals.
-            force_live = not indexed and str(reason or "") == "interrupt"
-            sampler_state = core.sampler.checkpoint_runtime_state(
-                safe=True if force_live else safe
-            )
-        else:
-            sampler_state = core.sampler.export_runtime_state()
-        if indexed:
-            checkpoint_index = int(
-                sampler_state.get("checkpoint_index", sampler_state.get("accepted_index", 0)) or 0
-            )
-            safe = checkpoint_index <= prefix
-        payload = build_payload(
-            run_spec=run_spec,
-            sampler_state=sampler_state,
-            persistence=persistence,
-            reason=reason,
-            safe_barrier_confirmed=safe,
-        )
-        path = core.checkpoint_file()
-        save_checkpoint(path, payload)
-        sampler_log = getattr(core, "_sampler_log", None)
-        if sampler_log is not None:
-            sampler_log.checkpoint_saved(path, reason)
-        return path
+        return None
 
     def _save_interrupt_checkpoint(self) -> str | None:
-        """Force a resume checkpoint on SIGINT/SIGTERM (D8.3 human remainder).
-
-        Agent-facing pieces (run_state interrupted, stop-ack) stay parked with D8.
-        Failures are logged and never re-raised — teardown must still run.
-        """
+        """An interrupt preserves the last committed cut."""
         core = self._core
 
         try:
@@ -511,25 +350,16 @@ class _ResumeService:
             if uses_mcmc_checkpoint(core.config):
                 # A rejected MCMC snapshot must not start a new chain under
                 # an existing scan name or remove the file being diagnosed.
-                target.restore_checkpoint(
-                    state, legacy=core._resume_checkpoint_payload.get("format") != SAMPLE_CHECKPOINT_FORMAT,
-                )
+                target.restore_checkpoint(state)
                 target._checkpoint_feedback = core._resume_checkpoint_payload.get("replay_feedback", ())
-                if "_archive_boundary" in core._resume_checkpoint_payload:
-                    core._checkpoint_replay_uuids = frozenset(
-                        record["uuid"] for _, record in target._checkpoint_feedback
-                    )
+                core._checkpoint_replay_uuids = frozenset(
+                    record["uuid"] for _, record in target._checkpoint_feedback
+                )
                 return True
             prepare_points = getattr(target, "prepare_resume_points", None)
-            try:
-                if callable(prepare_points):
-                    prepare_points(core.checkpoint_file(), state)
-                target.restore_checkpoint(state)
-            except (ValueError, OSError) as exc:
-                if "_archive_boundary" in core._resume_checkpoint_payload:
-                    raise
-                core._discard_resume_checkpoint(reason=str(exc), level="error")
-                return False
+            if callable(prepare_points):
+                prepare_points(core.checkpoint_file(), state)
+            target.restore_checkpoint(state)
             return True
         if not hasattr(target, "import_runtime_state"):
             return False
@@ -571,9 +401,10 @@ class _ResumeService:
                 from jarvishep2.sampling.sample_checkpoint import METHODS
 
                 method = sampling_method(core.config).lower()
-                if (method in METHODS and isinstance(core.factory, TaskFactory)
-                        and core.factory.manager is not None):
-                    path = os.path.join(os.path.dirname(core.checkpoint_file()), "checkpoint.sqlite")
+                if method in METHODS:
+                    if not isinstance(core.factory, TaskFactory) or core.factory.manager is None:
+                        raise RuntimeError("built-in checkpoint requires a managed archive")
+                    path = core.checkpoint_file()
 
                     def create():
                         interval = policy["heartbeat"]
@@ -609,17 +440,3 @@ class _ResumeService:
                 writer.start()
                 core.sampler.configure_checkpoint(checkpoint_file=core.checkpoint_file(), writer=writer)
             return
-
-        if core.sampler is None or not hasattr(core.sampler, "configure_checkpoint"):
-            return
-        core.sampler.configure_checkpoint(
-            checkpoint_file=core.checkpoint_file(),
-            save_callback=lambda reason="": core.save_runtime_checkpoint(reason=reason),
-        )
-        if (core._resume_policy == "fresh" and get_checkpoint_config(core.config)["enabled"]
-                and not core.config.get("_check_modules_sample_layout")
-                and uses_checkpoint_resume_protocol(core.config)):
-            prepare_points = getattr(core.sampler, "prepare_fresh_points", None)
-            if callable(prepare_points):
-                prepare_points(core.checkpoint_file())
-            core.save_runtime_checkpoint(reason="initial")

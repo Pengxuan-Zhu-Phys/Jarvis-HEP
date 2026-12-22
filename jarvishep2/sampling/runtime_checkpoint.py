@@ -24,30 +24,10 @@ from jarvishep2.sampling.sample_checkpoint import METHODS as CHECKPOINT_RESUME_M
 CHECKPOINT_FORMAT = "jarvis-hep.v2-distributed"
 CHECKPOINT_VERSION = 1
 
-V1_CHECKPOINT_FORMAT = "jarvis-hep.statesaver"
-V1_MCMc_FORMAT = "jarvis-hep.mcmc-runtime"
-THROUGHPUT_CORE_FORMAT = "jarvis-hep.v2"
-
 CHECKPOINT_HEARTBEAT_SEC = 30.0
 RESUME_PROMPT = (
     "Detected checkpoint file. Stop and keep it for later? [y/N] (default: resume in 30s): "
 )
-
-REFUSAL_MESSAGES = {
-    V1_CHECKPOINT_FORMAT: (
-        "Checkpoint format 'jarvis-hep.statesaver' is from Jarvis-HEP V1 and cannot be "
-        "resumed under the distributed V2 runtime (jarvis-hep2). Start a fresh run."
-    ),
-    V1_MCMc_FORMAT: (
-        "Checkpoint format 'jarvis-hep.mcmc-runtime' is from Jarvis-HEP V1 and cannot be "
-        "resumed under the distributed V2 runtime (jarvis-hep2). Start a fresh run."
-    ),
-    THROUGHPUT_CORE_FORMAT: (
-        "Checkpoint format 'jarvis-hep.v2' is from the retired throughput-core runtime and "
-        "cannot be resumed under jarvis-hep2. Start a fresh distributed run."
-    ),
-}
-
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -85,14 +65,6 @@ def atomic_pickle_dump(path: str, payload: Mapping[str, Any]) -> None:
 def atomic_write_bytes(path: str, data: bytes) -> None:
     """Replace *path* with *data*; fsync the file and its directory."""
     _atomic_write(path, lambda handle: handle.write(data), prefix=f".{os.path.basename(path)}-")
-
-
-def pickle_load(path: str) -> dict[str, Any]:
-    with open(path, "rb") as handle:
-        loaded = pickle.load(handle)
-    if not isinstance(loaded, dict):
-        raise ValueError("checkpoint payload must be a mapping")
-    return loaded
 
 
 def _json_safe(value: Any) -> Any:
@@ -207,8 +179,9 @@ def checkpoint_path(
     method = str(sampler_name).strip().lower()
     from jarvishep2.sampler_catalog import is_plugin
 
-    runtime = sampler_pickle or method in CHECKPOINT_RESUME_METHODS or is_plugin(sampler_name)
-    filename = "runtime.pickle" if runtime else "state.pkl"
+    if method in CHECKPOINT_RESUME_METHODS:
+        return os.path.join(root, "checkpoint.sqlite")
+    filename = "runtime.pickle" if sampler_pickle or is_plugin(sampler_name) else "checkpoint.sqlite"
     return os.path.join(root, filename)
 
 
@@ -293,26 +266,6 @@ def build_payload(
     }
 
 
-def validate_checkpoint_payload(payload: Any) -> tuple[bool, str]:
-    if not isinstance(payload, dict):
-        return False, "checkpoint payload must be a mapping"
-    payload_format = str(payload.get("format") or "")
-    if payload_format in REFUSAL_MESSAGES:
-        return False, REFUSAL_MESSAGES[payload_format]
-    if payload_format and payload_format != CHECKPOINT_FORMAT:
-        return False, f"unsupported checkpoint format: {payload_format!r}"
-    version = payload.get("version")
-    if version is not None and int(version) != CHECKPOINT_VERSION:
-        return False, f"checkpoint version mismatch: expect {CHECKPOINT_VERSION}, got {version!r}"
-    if not isinstance(payload.get("run_spec"), dict):
-        return False, "checkpoint payload missing run_spec"
-    if not isinstance(payload.get("sampler_state"), dict):
-        return False, "checkpoint payload missing sampler_state"
-    if "integrity" in payload and not isinstance(payload.get("integrity"), dict):
-        return False, "checkpoint payload missing integrity"
-    return True, "ok"
-
-
 def check_mapper_fingerprint(
     payload: Mapping[str, Any],
     config: Mapping[str, Any] | None,
@@ -386,22 +339,6 @@ def check_operas_constants_fingerprint(
             "(omit --resume) or restore the original Operas constants.",
         )
     return True, "ok"
-
-
-def load_checkpoint(path: str) -> dict[str, Any]:
-    payload = pickle_load(path)
-    ok, reason = validate_checkpoint_payload(payload)
-    if not ok:
-        raise ValueError(reason)
-    return payload
-
-
-def save_checkpoint(path: str, payload: Mapping[str, Any]) -> str:
-    ok, reason = validate_checkpoint_payload(payload)
-    if not ok:
-        raise ValueError(reason)
-    atomic_pickle_dump(path, payload)
-    return path
 
 
 def wait_for_archived_uuid_window(
@@ -519,7 +456,6 @@ __all__ = [
     "CHECKPOINT_HEARTBEAT_SEC",
     "CHECKPOINT_VERSION",
     "CheckpointHeartbeat",
-    "REFUSAL_MESSAGES",
     "RESUME_PROMPT",
     "build_payload",
     "build_run_spec",
@@ -535,11 +471,8 @@ __all__ = [
     "checkpoint_path",
     "derive_sample_seed",
     "deserialize_seed_sequence",
-    "load_checkpoint",
     "prepare_resume",
     "safe_barrier_ready",
-    "save_checkpoint",
     "serialize_seed_sequence",
     "stable_json_hash",
-    "validate_checkpoint_payload",
 ]

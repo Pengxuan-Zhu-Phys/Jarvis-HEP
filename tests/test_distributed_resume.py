@@ -8,7 +8,6 @@ import pytest
 pytestmark = pytest.mark.slow
 
 import os
-import pickle
 import signal
 import tempfile
 import time
@@ -17,17 +16,11 @@ from collections import Counter
 from typing import Any
 
 from jarvishep2.Sampling.runtime_checkpoint import (
-    CHECKPOINT_FORMAT,
     CHECKPOINT_HEARTBEAT_SEC,
-    REFUSAL_MESSAGES,
     RESUME_PROMPT,
-    THROUGHPUT_CORE_FORMAT,
-    V1_CHECKPOINT_FORMAT,
     derive_sample_seed,
-    load_checkpoint,
     prepare_resume,
     safe_barrier_ready,
-    validate_checkpoint_payload,
 )
 from jarvishep2.runtime.checkpoint_store import load
 from jarvishep2.Sampling.seeded_sampler import SeededOperaSampler, deterministic_uuid
@@ -91,7 +84,7 @@ class CheckpointPathResolutionTests(unittest.TestCase):
                         "checkpoints",
                         "EggBox_Dynesty_Operas",
                         "Dynesty",
-                        "runtime.pickle",
+                        "checkpoint.sqlite",
                     )
                 ),
                 msg=path,
@@ -99,7 +92,8 @@ class CheckpointPathResolutionTests(unittest.TestCase):
             self.assertNotIn("SamplingVirtial", path)
 
     def test_preload_resume_finds_dynesty_checkpoint_before_sampler(self) -> None:
-        from jarvishep2.sampling.sample_checkpoint import atomic_pickle, config_identity
+        from jarvishep2.sampling.sample_checkpoint import config_identity
+        from test_sample_checkpoint import publish_builtin
 
         with tempfile.TemporaryDirectory() as tmp:
             core = Jarvis2Core(
@@ -115,7 +109,7 @@ class CheckpointPathResolutionTests(unittest.TestCase):
             core.sampler = None
             path = core.checkpoint_file()
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            atomic_pickle(path, {
+            publish_builtin(core, {
                 "format": "jarvis-hep.sampler-pickle",
                 "version": 1,
                 "method": "dynesty",
@@ -557,23 +551,6 @@ class DistributedResumeTests(unittest.TestCase):
         self.assertIsNotNone(next_uuid)
         self.assertEqual(restored._next_sample_index, 3)
 
-    def test_format_refusal_rejects_v1_and_throughput_core(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            for fmt, message in REFUSAL_MESSAGES.items():
-                path = os.path.join(tmpdir, f"{fmt}.pkl")
-                with open(path, "wb") as handle:
-                    pickle.dump({"format": fmt, "version": 1, "run_spec": {}, "sampler_state": {}}, handle)
-                with self.assertRaisesRegex(ValueError, message[:40]):
-                    load_checkpoint(path)
-
-        ok, reason = validate_checkpoint_payload({"format": THROUGHPUT_CORE_FORMAT, "version": 1})
-        self.assertFalse(ok)
-        self.assertEqual(reason, REFUSAL_MESSAGES[THROUGHPUT_CORE_FORMAT])
-
-        ok, reason = validate_checkpoint_payload({"format": V1_CHECKPOINT_FORMAT, "version": 1})
-        self.assertFalse(ok)
-        self.assertEqual(reason, REFUSAL_MESSAGES[V1_CHECKPOINT_FORMAT])
-
     def test_safe_barrier_requires_archiver_ack(self) -> None:
         submitted = frozenset({"a", "b"})
         self.assertFalse(
@@ -736,12 +713,10 @@ class DistributedResumeTests(unittest.TestCase):
                     for _ in range(3):
                         sampler.submit_next()
                     core.wait_for_results(3, timeout=45.0)
-                    checkpoint = core.save_runtime_checkpoint(reason="test_interrupt")
-                    assert checkpoint is not None
-                    payload = load_checkpoint(checkpoint)
+                    # This synthetic sampler only exercises in-memory state exchange.
+                    payload = {"sampler_state": sampler.export_runtime_state()}
                 finally:
                     core.shutdown()
-                self.assertEqual(payload["format"], CHECKPOINT_FORMAT)
 
                 # Phase 2: resume on a fresh Redis and finish remaining points
                 server_two, redis_two = _start_tcp_fakeredis()
@@ -752,7 +727,7 @@ class DistributedResumeTests(unittest.TestCase):
                         seed=0,
                         total_points=total_points,
                         workers=1,
-                        resume_payload=load_checkpoint(checkpoint),
+                        resume_payload=payload,
                     )
                     self.assertEqual(len(resumed), total_points)
                 finally:

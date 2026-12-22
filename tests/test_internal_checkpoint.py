@@ -100,51 +100,22 @@ def test_checkpoint_products_survive_packing_and_reject_missing_files(tmp_path):
         check_products(handle, tmp_path)
 
 
-@pytest.mark.parametrize("damage", ["none", "duplicate", "missing", "wrong", "ahead"])
-def test_legacy_migration_only_replays_missing_work(tmp_path, damage):
-    from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
-    from jarvishep2.io.database import SimpleHDF5Writer
-    import copy
-
-    state = dict(next_sample_index=3, completed_count=1, failed_count=0,
-                 unfinished={1: {"uuid": "b"}, 2: {"uuid": "c"}})
-    payload = {"sampler_state": copy.deepcopy(state)}
-    rows = [dict(uuid="a", sample_index=0), dict(uuid="b", sample_index=1, status="Failed")]
-    if damage == "duplicate":
-        rows.append(rows[0])
-    if damage == "missing":
-        rows.pop(0)
-    if damage == "wrong":
-        rows[1]["uuid"] = "bad"
-    if damage == "ahead":
-        rows.append(dict(uuid="z", sample_index=3))
-    path = tmp_path / "samples.hdf5"
-    SimpleHDF5Writer(str(path)).add_records(rows)
-    before = path.read_bytes()
-    if damage == "none":
-        reconcile_legacy(tmp_path, payload, "random", expected=["a", "b", "c"])
-        assert payload["_legacy_counts"] == {"rows": 2, "failed": 1}
-        assert payload["sampler_state"]["unfinished"] == {2: {"uuid": "c"}}
-        assert payload["sampler_state"]["failed_count"] == 1
-    else:
-        with pytest.raises(ValueError, match="legacy"):
-            reconcile_legacy(tmp_path, payload, "random", expected=["a", "b", "c"])
-        assert payload == {"sampler_state": state}
-    assert path.read_bytes() == before
-
-
-def test_legacy_mcmc_counts_only_evaluations(tmp_path):
-    from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
-    from jarvishep2.io.database import SimpleHDF5Writer
-
-    payload = {"sampler_state": {"progress": {"total_proposed": 3,
-                "log_counters": {"prior_rejected": 2}}, "pending": {}}}
-    SimpleHDF5Writer(str(tmp_path / "samples.hdf5")).add_record({"uuid": "a"})
-    reconcile_legacy(tmp_path, payload, "toymcmc")
-    assert payload["_legacy_counts"] == {"rows": 1, "failed": 0}
-    payload["sampler_state"]["pending"] = {"a": {}}
-    with pytest.raises(ValueError, match="pending"):
-        reconcile_legacy(tmp_path, payload, "toymcmc")
+@pytest.mark.parametrize("pragma", ["user_version=0", "user_version=3", "application_id=0"])
+def test_unknown_sqlite_rejected_before_unpickle(tmp_path, monkeypatch, pragma):
+    import sqlite3
+    from contextlib import closing
+    from jarvishep2.runtime import checkpoint_store as store
+    path = tmp_path / "checkpoint.sqlite"
+    store.publish(path, {}, {})
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA " + pragma)
+    original = path.read_bytes()
+    monkeypatch.setattr(store.pickle, "loads", lambda *a: pytest.fail("read old state"))
+    with pytest.raises(ValueError, match="unsupported checkpoint format"):
+        store.load(path)
+    with pytest.raises(ValueError, match="unsupported checkpoint format"):
+        store.publish(path, {}, {})
+    assert path.read_bytes() == original
 
 
 def test_packed_products_resolve_numbered_collisions(tmp_path):
@@ -230,68 +201,6 @@ def test_mcmc_repeated_cut_only_accepts_verified_pending_history(tmp_path):
         db.execute("DELETE FROM expected WHERE uid='old'")
         with pytest.raises(ValueError, match="disagreement"):
             check_window(payload, cut, db)
-
-
-@pytest.mark.parametrize("damage", [None, "foreign", "index", "duplicate", "missing"])
-def test_adaptive_legacy_accepts_only_exact_unordered_uuid_set(tmp_path, damage):
-    from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
-    from jarvishep2.io.database import SimpleHDF5Writer
-    from jarvishep2.sampling.stateless_batch import deterministic_sampler_uuid
-
-    payload = dict(sampler_state=dict(accepted_index=3, next_sample_index=3, seed=11))
-    ids = [deterministic_sampler_uuid(prefix="abridson", seed=11, sample_index=i)
-           for i in range(3)]
-    rows = [dict(uuid=ids[2]), dict(uuid=ids[0], sample_index=None, status="Failed"),
-            dict(uuid=ids[1], sample_index=1)]
-    if damage == "foreign":
-        rows[0]["uuid"] = "foreign"
-    if damage == "index":
-        rows[0]["sample_index"] = 0
-    if damage == "duplicate":
-        rows[0]["uuid"] = ids[1]
-    if damage == "missing":
-        rows.pop()
-    writer = SimpleHDF5Writer(str(tmp_path / "samples.hdf5"))
-    for record in rows:
-        writer.add_record(record)
-    if damage:
-        with pytest.raises(ValueError, match="identity|duplicate|count"):
-            reconcile_legacy(tmp_path, payload, "adaptivebridson")
-    else:
-        reconcile_legacy(tmp_path, payload, "adaptivebridson")
-        assert payload["_legacy_counts"] == {"rows": 3, "failed": 1}
-
-
-@pytest.mark.parametrize("source_name", ["runtime.pickle", "state.pkl"])
-def test_completed_legacy_without_sqlite_binds_source_and_final_files(tmp_path, source_name):
-    from types import SimpleNamespace
-    from jarvishep2.io.database import SimpleHDF5Writer
-    from jarvishep2.runtime.checkpoint_store import record_completion, completed_outcome
-
-    source = tmp_path / source_name
-    source.write_bytes(b"old checkpoint")
-    core = Mock(config={"Sampling": {"Method": "Random"}}, _scan_completed=True,
-                _interrupt_requested=False, _control_lock_owner="owner", _checkpoint_task_id="task",
-                _resume_checkpoint_source=str(source), _resume_checkpoint_payload={"sampler_state": {}},
-                sampler=SimpleNamespace())
-    core.redis.get_control_lock_owner.return_value = "owner"
-    core.checkpoint_file.return_value = str(tmp_path / "runtime.pickle")
-    core._resolve_database_dir.return_value = str(tmp_path)
-    writer = SimpleHDF5Writer(str(tmp_path / "samples.hdf5"))
-    writer.add_record(dict(uuid="first"))
-    writer.add_record(dict(uuid="last", status="Failed"))
-    archive = Mock(initial_results=1, records=1, manager=Mock(scan_id="id"))
-    record_completion(core, archive)
-    outcome = completed_outcome(core)
-    assert (outcome.archived, outcome.completed, outcome.failed) == (2, 1, 1)
-    assert outcome.extras["already_completed"]
-    source.write_bytes(b"other checkpoint")
-    with pytest.raises(ValueError, match="evidence changed"):
-        completed_outcome(core)
-    source.write_bytes(b"old checkpoint")
-    writer.add_record(dict(uuid="extra"))
-    with pytest.raises(ValueError, match="evidence changed"):
-        completed_outcome(core)
 
 
 @pytest.mark.parametrize("packed", [False, True])

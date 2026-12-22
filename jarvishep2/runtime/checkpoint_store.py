@@ -104,7 +104,23 @@ def _shard(directory, number):
     return directory / f"samples.{number:04d}.hdf5"
 
 
+# File format is independent of the sampler payload codec used by plugins.
+_APPLICATION_ID = 0x4A484550  # JHEP
+_SCHEMA_VERSION = 2
+
+
+def _require_format(db):
+    try:
+        if (db.execute("PRAGMA application_id").fetchone()[0] == _APPLICATION_ID
+                and db.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION):
+            return
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("invalid checkpoint format") from exc
+    raise ValueError("unsupported checkpoint format, use a new scan name")
+
+
 def _previous(db):
+    _require_format(db)
     return db.execute("SELECT version, boundary FROM snapshots ORDER BY version DESC LIMIT 1").fetchone()
 
 
@@ -118,11 +134,14 @@ def publish(path, payload, boundary, *, validate=None):
         import tempfile
         with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
             staged = Path(tmp) / NAME
-            staged.touch()
-            version = publish(staged, payload, boundary, validate=validate)
+            version = _publish(staged, payload, boundary, validate, create=True)
             os.link(staged, path)
             sync_dir(path.parent)
             return version
+    return _publish(path, payload, boundary, validate, create=False)
+
+
+def _publish(path, payload, boundary, validate, *, create):
     payload = dict(payload)
     cloud = payload.pop("_cloud", None)
     data = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
@@ -130,9 +149,14 @@ def publish(path, payload, boundary, *, validate=None):
         db.execute("PRAGMA synchronous=FULL")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE IF NOT EXISTS snapshots(
-                version INTEGER PRIMARY KEY, boundary TEXT NOT NULL,
-                state BLOB NOT NULL, digest BLOB NOT NULL)""")
+            if create:
+                db.execute(f"PRAGMA application_id={_APPLICATION_ID}")
+                db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+                db.execute("""CREATE TABLE snapshots(
+                    version INTEGER PRIMARY KEY, boundary TEXT NOT NULL,
+                    state BLOB NOT NULL, digest BLOB NOT NULL)""")
+            else:
+                _require_format(db)
             meta = json.dumps(boundary, sort_keys=True)
             digest = sha256(meta.encode())
             digest.update(data)
@@ -155,6 +179,7 @@ def load(path, *, hydrate_cloud=True):
     mode = "rw" if Path(str(path) + "-journal").is_file() else "ro"
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode, uri=True)) as db:
         db.execute("BEGIN")
+        _require_format(db)
         row = db.execute("SELECT version,boundary,state,digest FROM snapshots ORDER BY version DESC LIMIT 1").fetchone()
         if row is None:
             raise ValueError("no committed checkpoint")
@@ -425,59 +450,31 @@ def commit_cut(path, payload, queue, owner, parent_pid):
             chunks.append((end, history_digest(directory, start, end, sync=True)))
         boundary["history"] = chunks
     if state.get("fixed_points"):
-        from jarvishep2.sampling.sample_checkpoint import atomic_pickle
-        identity = state["dataset_id"]
-        points = Path(path).parent / ("points-" + identity + ".pickle")
-        if previous.get("dataset_id") == identity:
-            digest = previous["points_digest"]
-            if not points.is_file():
-                raise FileNotFoundError(points)
-        else:
-            coords, uuids = payload.pop("_points")
-            atomic_pickle(str(points), dict(format=payload["format"], version=payload["version"],
-                          config_id=payload["config_id"], dataset_id=identity, coordinates=coords, uuids=uuids))
-            digest = file_fingerprint(str(points))["sha256"]
-        payload.pop("_points", None)
-        state["points_digest"] = digest
-        boundary.update(dataset_id=identity, points_digest=digest)
+        _publish_points(path, payload, previous, boundary)
     boundary["committed"] = time.time()
     version = publish(path, payload, boundary, validate=validate)
     # Receipt keys expire. A cleanup error after commit cannot undo publication.
     return version, boundary
 
 
-def _legacy_seal(source, directory, scan_id, *, samples=False):
-    """No committed SQLite cut. Bind the actual final archive to its legacy input."""
-    from jarvishep2.io.database import discover_samples_hdf5_shards
-    from jarvishep2.runtime.checkpoint_legacy import _records
+def _publish_points(path, payload, previous, boundary):
+    from jarvishep2.sampling.sample_checkpoint import atomic_pickle
 
-    rows = failed = 0
-    for record in _records(directory):
-        status = record.get("status", "Completed")
-        if status not in ("Completed", "Failed"):
-            raise ValueError("nonterminal legacy archive record")
-        rows += 1
-        failed += status == "Failed"
-    files = [Path(item) for item in discover_samples_hdf5_shards(directory)]
-    products = {}
-    if samples:
-        from jarvishep2.io.database import _open_hdf5_readonly
-        for path in files:
-            with _open_hdf5_readonly(str(path)) as handle:
-                products[path.name] = check_products(handle, path.parent.parent / "SAMPLE")
-    history = Path(directory) / "chain_history.csv"
-    if history.exists():
-        files.append(history)
-    return dict(scan_id=scan_id, rows=rows, failed=failed, source=source.name,
-                input=file_fingerprint(str(source)), **({"products": products} if samples else {}),
-                files={p.name: file_fingerprint(str(p)) for p in files})
-
-
-def _completion_source(core):
-    path = Path(core.checkpoint_file())
-    if path.name != NAME and getattr(core, "_resume_checkpoint_source", None):
-        return Path(core._resume_checkpoint_source)
-    return path
+    state = payload["sampler_state"]
+    identity = state["dataset_id"]
+    points = Path(path).parent / ("points-" + identity + ".pickle")
+    if previous.get("dataset_id") == identity:
+        digest = previous["points_digest"]
+        if not points.is_file():
+            raise FileNotFoundError(points)
+    else:
+        coords, uuids = payload.pop("_points")
+        atomic_pickle(str(points), dict(format=payload["format"], version=payload["version"],
+                      config_id=payload["config_id"], dataset_id=identity, coordinates=coords, uuids=uuids))
+        digest = file_fingerprint(str(points))["sha256"]
+    payload.pop("_points", None)
+    state["points_digest"] = digest
+    boundary.update(dataset_id=identity, points_digest=digest)
 
 
 def record_completion(core, archive):
@@ -489,22 +486,13 @@ def record_completion(core, archive):
             or getattr(core.sampler, "_management_draining", False)
             or sampling_method(core.config).lower() not in METHODS):
         return
-    path = _completion_source(core)
+    path = Path(core.checkpoint_file())
     if not path.is_file():
         return  # No checkpoint for a short scan.
     if core.redis.get_control_lock_owner() != core._control_lock_owner:
         raise RuntimeError("lost scan ownership before completion")
     data = dict(task_id=core._checkpoint_task_id, scan_id=archive.manager.scan_id,
                 rows=archive.initial_results + archive.records)
-    if path.name != NAME:
-        samples = bool(getattr(archive, "first_bucket", None) or getattr(core.sampler, "config", {})
-                       .get("Runtime", {}).get("store_samples"))
-        data["legacy"] = _legacy_seal(path, core._resolve_database_dir(), data["scan_id"],
-                                      samples=samples)
-        if data["legacy"]["rows"] != data["rows"]:
-            raise ValueError("legacy completion row count differs")
-        if core.redis.get_control_lock_owner() != core._control_lock_owner:
-            raise RuntimeError("lost scan ownership before legacy completion")
     atomic_write_bytes(str(path.with_name("completed.json")), json.dumps(data).encode())
 
 
@@ -518,19 +506,11 @@ def completed_outcome(core):
         return None
     data = json.loads(path.read_bytes())
     boundary = payload.get("_archive_boundary")
-    legacy = data.get("legacy")
-    if legacy and not boundary:
-        source = _completion_source(core)
-        if source.name == NAME or legacy != _legacy_seal(
-                source, core._resolve_database_dir(), data["scan_id"], samples="products" in legacy):
-            raise ValueError("legacy completion evidence changed")
-        boundary = legacy
     if (not boundary or data["task_id"] != core._checkpoint_task_id
             or data["scan_id"] != logical_scan_id(boundary)
             or data["rows"] != boundary["rows"]):
         raise ValueError("scan already completed, refusing rollback to an older checkpoint")
-    if boundary is not legacy:
-        verify_prefix(core._resolve_database_dir(), boundary)
+    verify_prefix(core._resolve_database_dir(), boundary)
     core._logger.info("Scan already completed, verified %s archived rows", boundary["rows"])
     payload.pop("sampler_state", None)
     payload.pop("replay_feedback", None)
@@ -554,7 +534,7 @@ def verify_prefix(directory, boundary):
             from jarvishep2.io.database import _open_hdf5_readonly
             with _open_hdf5_readonly(str(file)) as handle:
                 products = check_products(handle, directory.parent / "SAMPLE")
-                if "products" in shard and products != shard["products"]:
+                if products != shard["products"]:
                     raise ValueError(f"checkpoint product tree changed: {file}")
     if sum(s["count"] for s in boundary["shards"]) != boundary["rows"]:
         raise ValueError("checkpoint prefix count differs")
@@ -567,6 +547,7 @@ def isolate_current_tail(core, boundary):
         raise RuntimeError("checkpoint disappeared during takeover")
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
         db.execute("BEGIN IMMEDIATE")
+        _require_format(db)
         latest = db.execute("SELECT version, digest, boundary FROM snapshots "
                             "ORDER BY version DESC LIMIT 1").fetchone()
         if (latest is None or latest[0] != boundary["version"]
@@ -610,8 +591,7 @@ def isolate_tail(directory, boundary):
 
 
 def logical_scan_id(boundary):
-    # First-generation checkpoints used the initial lease epoch as identity.
-    return boundary.get("scan_id") or boundary["marker"].split(":")[1]
+    return boundary["scan_id"]
 
 
 def retire_orphan_board(queue, owner, boundary):
@@ -637,7 +617,7 @@ def retire_epoch(client, owner, scan_id, *, guarded_epoch=None, guarded_pools=No
     epoch = _redis_text(epoch)
     parts = _redis_text(old).split(":", 2)
     if (len(parts) != 3 or parts[0] != os.uname().nodename or not parts[1].isdigit()
-            or _redis_text(scan or epoch) != scan_id):
+            or not scan or _redis_text(scan) != scan_id):
         return
     try:
         os.kill(int(parts[1]), 0)
@@ -649,7 +629,7 @@ def retire_epoch(client, owner, scan_id, *, guarded_epoch=None, guarded_pools=No
             if redis.call('GET', KEYS[1]) == ARGV[1]
                 and redis.call('HGET', KEYS[2], 'owner') == ARGV[2]
                 and redis.call('HGET', KEYS[2], 'epoch') == ARGV[3]
-                and (redis.call('HGET', KEYS[2], 'scan_id') or ARGV[3]) == ARGV[4]
+                and redis.call('HGET', KEYS[2], 'scan_id') == ARGV[4]
                 and (redis.call('HGET', KEYS[2], 'pools') or '[]') == ARGV[5]
             then return redis.call('DEL', unpack(KEYS, 2)) end
             return 0

@@ -1,4 +1,4 @@
-"""Small sampler-only pickle snapshots; no queues, factory or output database."""
+"""Sampler payload codec for built-in SQLite snapshots and plugin files."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 from jarvishep2.sampler_catalog import builtin_specs, plugin_record
 
 # Terminal status only. AdaptiveBridson, Dynesty and MultiNest use the same
-# pickle files but still need observable feedback (f, or the nested logL).
+# payload codec but still need observable feedback (f, or the nested logL).
 COMPLETION_METHODS = frozenset({"grid", "random", "bridson", "csv"})
 MCMC_METHODS = frozenset(spec.name.lower() for spec in builtin_specs() if spec.mcmc)
 METHODS = COMPLETION_METHODS | MCMC_METHODS | frozenset({"adaptivebridson", "dynesty", "multinest"})
@@ -108,6 +108,8 @@ def file_fingerprint(path: str) -> dict[str, Any]:
 
 def load_runtime(path: str, config: Mapping[str, Any], *, hydrate_cloud: bool = True) -> dict[str, Any]:
     """Only the new format is accepted; rejection never starts a fresh run."""
+    if _method_name(config) in METHODS and os.path.basename(path) != "checkpoint.sqlite":
+        raise ValueError("unsupported checkpoint format, use a new scan name")
     if os.path.basename(path) == "checkpoint.sqlite":
         from jarvishep2.runtime.checkpoint_store import load
         payload = load(path, hydrate_cloud=hydrate_cloud)

@@ -17,7 +17,7 @@ from jarvishep2.runtime_config import get_checkpoint_config, get_runtime_block
 from jarvishep2.sample import Sample
 from jarvishep2.sampling.sampler import SamplingVirtual
 from jarvishep2.sampling.sample_checkpoint import (
-    FORMAT, VERSION, atomic_pickle, config_identity, read_pickle,
+    FORMAT, VERSION, config_identity, read_pickle,
 )
 from jarvishep2.runtime.checkpoint_process import CheckpointProcess
 from jarvishep2.runtime.dispatch_wait import DispatchWait
@@ -56,7 +56,6 @@ class CompletionSampler(SamplingVirtual, ABC):
         self._feedback_wait: DispatchWait | None = None
         self._replay_active: set[int] | None = None
         self._pickle_writer: CheckpointProcess | None = None
-        self._owns_checkpoint = False
         self._config_id = ""
         self._dataset_id: str | None = None
         self._logger = get_jarvis_logger("sampler")
@@ -272,7 +271,7 @@ class CompletionSampler(SamplingVirtual, ABC):
         next_index = state["next_sample_index"]
         unfinished = state["unfinished"]
         if state["dataset_id"] != self._dataset_id:
-            raise ValueError("all.pickle and runtime.pickle refer to different point sets")
+            raise ValueError("the fixed point dataset and checkpoint.sqlite refer to different point sets")
         self._restore_source_state(state["source_state"])
         if next_index > self._source_position():
             raise ValueError("sample count is ahead of the source cursor")
@@ -282,7 +281,7 @@ class CompletionSampler(SamplingVirtual, ABC):
                 if type(point_index) is not int or not 0 <= point_index < self._index:
                     raise ValueError("unfinished point is outside the generated point set")
                 if entry["uuid"] != self._point_uuid(point_index):
-                    raise ValueError("unfinished UUID differs from all.pickle")
+                    raise ValueError("unfinished UUID differs from the fixed point dataset")
             elif (not isinstance(entry.get("u_coords"), np.ndarray)
                     or entry["u_coords"].shape != (len(self.vars),)
                     or not isinstance(entry.get("opera_params"), dict)):
@@ -300,20 +299,10 @@ class CompletionSampler(SamplingVirtual, ABC):
             return
         if not checkpoint_file:
             raise ValueError("sampler checkpoint path is required")
-        if getattr(self, "_checkpoint_policy", None) is None:
-            self._prepare_checkpoint_data(checkpoint_file)
-        elif isinstance(self, PointSetSampler) and self._dataset_id is None:
+        if isinstance(self, PointSetSampler) and self._dataset_id is None:
             self._dataset_id = uuid4().hex
-        self._owns_checkpoint = writer is None
         if writer is None:
-            try:
-                writer = CheckpointProcess(checkpoint_file, self._logger,
-                                           interval=policy["heartbeat"],
-                                           scan_name=str(self.config.get("scan_name") or ""))
-            except Exception as exc:
-                self._logger.warning("Checkpoint process unavailable -> %s", exc)
-                return
-            writer.start()
+            raise ValueError("built-in checkpoint requires a managed writer")
         self._pickle_writer = writer
         self.save_checkpoint(force=True)
 
@@ -354,13 +343,7 @@ class CompletionSampler(SamplingVirtual, ABC):
         })
 
     def shutdown_checkpointing(self) -> None:
-        if self._pickle_writer is not None:
-            if self._owns_checkpoint:
-                self._pickle_writer.finish()
-            self._pickle_writer = None
-
-    def _prepare_checkpoint_data(self, checkpoint_file: str) -> None:
-        pass
+        self._pickle_writer = None
 
     @abstractmethod
     def propose_next(self) -> Sample | None:
@@ -387,7 +370,7 @@ class CompletionSampler(SamplingVirtual, ABC):
 
 
 class PointSetSampler(CompletionSampler):
-    """Immutable Grid/Bridson coordinates and UUIDs live in all.pickle once."""
+    """Immutable Grid/Bridson coordinates and UUIDs live in the fixed point dataset once."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -398,35 +381,22 @@ class PointSetSampler(CompletionSampler):
             return self._point_uuids[index]
         return self._uuid_for_accepted_index(index)
 
-    def _prepare_checkpoint_data(self, checkpoint_file: str) -> None:
-        if self._dataset_id is not None:
-            return  # Already loaded from all.pickle during resume.
-        self._ensure_grid()
-        self._dataset_id = uuid4().hex
-        self._point_uuids = tuple(self._point_uuid(i) for i in range(len(self._P)))
-        atomic_pickle(os.path.join(os.path.dirname(checkpoint_file), "all.pickle"), {
-            "format": FORMAT, "version": VERSION, "config_id": self._config_id,
-            "dataset_id": self._dataset_id, "coordinates": self._P,
-            "uuids": self._point_uuids,
-        })
-
     def prepare_resume_points(self, checkpoint_file: str, state: Mapping[str, Any]) -> None:
-        if state.get("fixed_points"):
-            from jarvishep2.sampling.sample_checkpoint import file_fingerprint
-            path = os.path.join(os.path.dirname(checkpoint_file), "points-" + state["dataset_id"] + ".pickle")
-            if file_fingerprint(path)["sha256"] != state["points_digest"]:
-                raise ValueError("fixed point dataset changed")
-            payload = read_pickle(path)
-        else:
-            payload = read_pickle(os.path.join(os.path.dirname(checkpoint_file), "all.pickle"))
+        from jarvishep2.sampling.sample_checkpoint import file_fingerprint
+        if not state.get("fixed_points"):
+            raise ValueError("missing fixed point dataset")
+        path = os.path.join(os.path.dirname(checkpoint_file), "points-" + state["dataset_id"] + ".pickle")
+        if file_fingerprint(path)["sha256"] != state["points_digest"]:
+            raise ValueError("fixed point dataset changed")
+        payload = read_pickle(path)
         if (payload.get("format") != FORMAT or payload.get("version") != VERSION
                 or payload.get("config_id") != self._config_id
                 or not payload.get("dataset_id") or payload["dataset_id"] != state.get("dataset_id")):
-            raise ValueError("all.pickle does not belong to this runtime/configuration")
+            raise ValueError("the fixed point dataset does not belong to this runtime/configuration")
         points, uuids = payload["coordinates"], payload["uuids"]
         if (not isinstance(points, np.ndarray) or points.ndim != 2
                 or points.shape[1] != len(self.vars) or (uuids is not None and len(uuids) != len(points))):
-            raise ValueError("all.pickle has invalid coordinates/UUIDs")
+            raise ValueError("the fixed point dataset has invalid coordinates/UUIDs")
         self._P, self._point_uuids = points, tuple(uuids) if uuids is not None else None
         self._dataset_id = payload["dataset_id"]
         self.info["NSamples"] = len(points)
@@ -437,7 +407,7 @@ class PointSetSampler(CompletionSampler):
     def _restore_source_state(self, state: Mapping[str, Any]) -> None:
         index = state["index"]
         if type(index) is not int or not 0 <= index <= len(self._P):
-            raise ValueError("point-set cursor is outside all.pickle")
+            raise ValueError("point-set cursor is outside the fixed point dataset")
         self._index = index
 
     def _point_coords(self, index: int) -> np.ndarray:

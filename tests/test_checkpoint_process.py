@@ -78,31 +78,16 @@ def component(tmp_path, **kwargs):
     return writer
 
 
-def test_sidecar_bytes_land_beside_the_pickle_and_bad_names_do_not(tmp_path):
-    from jarvishep2.runtime.checkpoint_process import _write_payload_sidecars
-
-    payload = {
-        "sampler_state": {"native_sampler_blob": b"engine-bytes", "next_sample_index": 3},
-        "sidecars": [
-            {"name": "nested_engine.pkl", "field": "sampler_state.native_sampler_blob"},
-            {"name": "../escape.pkl", "field": "sampler_state.native_sampler_blob"},
-            {"name": "empty.pkl", "field": "missing"},
-        ],
-    }
-    _write_payload_sidecars(str(tmp_path / "runtime.pickle"), payload, logging.getLogger("test.checkpoint"))
-    assert (tmp_path / "nested_engine.pkl").read_bytes() == b"engine-bytes"
-    assert not (tmp_path.parent / "escape.pkl").exists()
-    assert not (tmp_path / "empty.pkl").exists()
-
-    writer = component(tmp_path, interval=30)
+def test_sqlite_writer_refuses_payload_without_cut(tmp_path):
+    path = tmp_path / "checkpoint.sqlite"
+    writer = CheckpointProcess(str(path), logging.getLogger("test.checkpoint"))
+    assert writer.start()
     try:
-        assert writer.submit(payload)
-        assert writer.wait()
-        landed = read_pickle(writer.path)
-        assert landed["sampler_state"]["native_sampler_blob"] == b"engine-bytes"
-        assert (tmp_path / "nested_engine.pkl").read_bytes() == b"engine-bytes"
+        assert writer.submit({"sampler_state": {}})
+        writer.wait()
+        assert not path.exists()
     finally:
-        assert writer.finish()
+        writer.finish()
 
 
 def test_spawn_child_owns_serialization_and_periodic_requests(tmp_path):
@@ -308,8 +293,8 @@ def test_sampler_continues_after_checkpoint_process_crashes(tmp_path):
     from test_sample_checkpoint import config, make_sampler, ReverseQueue
 
     sampler = make_sampler(config(tmp_path, "Random"))
-    sampler.configure_checkpoint(checkpoint_file=str(tmp_path / "runtime.pickle"))
-    writer = sampler._pickle_writer
+    writer = component(tmp_path)
+    sampler.configure_checkpoint(checkpoint_file=writer.path, writer=writer)
     try:
         assert writer.wait()
         assert writer.submit({"probe": KilledChildWrite()})
@@ -322,24 +307,16 @@ def test_sampler_continues_after_checkpoint_process_crashes(tmp_path):
         sampler.shutdown_checkpointing()
 
 
-def test_control_owns_and_stops_the_checkpoint_component(tmp_path):
+def test_builtin_control_requires_managed_archive(tmp_path):
     from jarvishep2.runtime.core import Jarvis2Core
     from test_sample_checkpoint import config, make_sampler
 
     core = Jarvis2Core(config(tmp_path, "Random"))
     core.sampler = make_sampler(core.config)
-    try:
+    with pytest.raises(RuntimeError, match="managed archive"):
         core.start_runtime_checkpoint()
-        writer = core.checkpoint_process
-        assert writer is core.sampler._pickle_writer
-        assert writer.is_alive()
-        assert core.sampler._owns_checkpoint is False
-        core.start_runtime_checkpoint()
-        assert core.checkpoint_process is writer
-    finally:
-        core.shutdown()
     assert core.checkpoint_process is None
-    assert not writer.is_alive()
+    assert not Path(core.checkpoint_file()).exists()
 
 
 def test_control_crash_does_not_leave_a_live_checkpoint_process(tmp_path):

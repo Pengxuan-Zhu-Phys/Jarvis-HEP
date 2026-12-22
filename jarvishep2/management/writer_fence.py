@@ -41,13 +41,14 @@ def _roster(root, *, required=True):
     path = root / "boot"
     if not required and not path.exists():
         return "", {}
-    raw = path.read_text()
-    if raw.startswith("{"):
-        record = json.loads(raw)
-        return record["boot"], record["slots"]
-    # Prior versions wrote just the boot UUID. Inspect all surviving files
-    # before switching to the indexed format.
-    return str(UUID(raw)), {}
+    try:
+        record = json.loads(path.read_text())
+    except ValueError as exc:
+        raise RuntimeError("invalid Calculator writer roster") from exc
+    if (not isinstance(record, dict) or not isinstance(record.get("slots"), dict)
+            or not isinstance(record.get("boot"), str)):
+        raise RuntimeError("invalid Calculator writer roster")
+    return record["boot"], record["slots"]
 
 
 def _publish(root, boot, slots):

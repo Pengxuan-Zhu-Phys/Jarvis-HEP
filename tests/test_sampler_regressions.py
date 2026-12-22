@@ -249,14 +249,13 @@ def test_nested_resume_reattaches_current_parallelism(tmp_path):
     assert layer.mapper == pool.map
 
 
-def test_native_legacy_adaptive_history_is_bounded_on_restore():
+def test_unbounded_adaptive_history_is_refused_on_restore():
     import pickle
     from jarvishep2.sampling.mcmc_sampler import _unpickle_mcmc_engine
     c = engine(AMMCMCChain)
     c._history = [np.array([.5]) for _ in range(10000)]
-    restored = _unpickle_mcmc_engine(pickle.dumps(c), Mock())
-    assert restored._history.maxlen == restored._history_maxlen()
-    assert len(restored._history) == restored._history_maxlen()
+    with pytest.raises(ValueError, match="invalid adaptive chain history"):
+        _unpickle_mcmc_engine(pickle.dumps(c), Mock())
 
 
 def test_dram_uniform_target_with_delayed_boundary_rejection():
@@ -411,59 +410,39 @@ def test_dram_checkpoint_between_delayed_rejection_stages(tmp_path, already_prop
         } == expected
 
 
-def test_mcmc_legacy_checkpoint_import_and_runtime_precedence(tmp_path):
+def test_mcmc_only_resumes_sqlite_and_preserves_unfinished(tmp_path):
     from pathlib import Path
-
     from jarvishep2.runtime.core import Jarvis2Core
-    from jarvishep2.sampling.runtime_checkpoint import build_payload, save_checkpoint
-    from jarvishep2.sampling.sample_checkpoint import atomic_pickle
+    from test_sample_checkpoint import publish_builtin
 
     cfg = config(tmp_path, "ToyMCMC")
     cfg["Runtime"]["checkpoint"]["enabled"] = True
     core = Jarvis2Core(cfg)
     sampler, proposals = mcmc_with_feedback(core.config)
     sampler._top_up_ready_chains()
-    legacy_state = sampler.export_runtime_state()
     path = Path(core.checkpoint_file())
     legacy = path.with_name("state.pkl")
-    legacy_payload = build_payload(
-        run_spec={"normalized_config": core.config},
-        sampler_state=legacy_state,
-    )
-    save_checkpoint(str(legacy), legacy_payload)
-    original = legacy.read_bytes()
-    core.config["_unit_execution"] = {"execution_identity": "test-units"}
-    core._get_resume()._preload_sample_checkpoint(resume=False, fresh=False)
-    assert core._resume_policy == "fresh"
-    core.config.pop("_unit_execution")
-
-    unit_legacy = dict(legacy_payload, integrity={**legacy_payload["integrity"], "unit_execution": "test-units"})
-    save_checkpoint(str(legacy), unit_legacy)
-    with pytest.raises(ValueError, match="unit-aware MCMC resume requires runtime.pickle"):
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"original")
+    with pytest.raises(ValueError, match="unsupported checkpoint format"):
         core.prepare_resume(resume=True)
-    legacy.write_bytes(original)
-
+    writer = Mock()
+    sampler.configure_checkpoint(checkpoint_file=str(path), writer=writer)
+    payload = writer.submit.call_args.args[0]
+    publish_builtin(core, payload)
     core.prepare_resume(resume=True)
     resumed, replay = mcmc_with_feedback(core.config)
     core.set_sampler(resumed)
     assert set(resumed.repropose_unfinished()) == set(proposals)
     assert replay == proposals
 
-    writer = Mock()
-    resumed.configure_checkpoint(checkpoint_file=str(path), writer=writer)
-    payload = writer.submit.call_args.args[0]
-    atomic_pickle(str(path), payload)
-    assert legacy.read_bytes() == original
-
-    invalid = dict(payload)
-    invalid["sampler_state"] = {"pending": {}}
-    atomic_pickle(str(path), invalid)
+    publish_builtin(core, dict(payload, sampler_state={"pending": {}}))
     core.prepare_resume(resume=True)
     fresh, _ = mcmc_with_feedback(core.config)
     with pytest.raises(ValueError, match="incomplete checkpoint"):
         core.set_sampler(fresh)
     assert path.exists()
-    assert legacy.read_bytes() == original
+    assert legacy.read_bytes() == b"original"
 
 
 def test_nested_timer_restarts_after_slow_save(monkeypatch):

@@ -315,7 +315,7 @@ def test_nested_interrupt_resume_covers_every_index_once_past_the_redo_window(tm
 
 
 @pytest.mark.parametrize("method", ["Dynesty", "MultiNest"])
-def test_nested_resume_without_runtime_pickle_refuses(tmp_path, method):
+def test_nested_resume_without_sqlite_refuses(tmp_path, method):
     from jarvishep2.runtime.core import Jarvis2Core
 
     core = Jarvis2Core({"task_root": str(tmp_path), "scan_name": "nested",
@@ -324,7 +324,7 @@ def test_nested_resume_without_runtime_pickle_refuses(tmp_path, method):
     engine_copy = Path(core.checkpoint_file()).with_name("nested_engine.pkl")
     engine_copy.parent.mkdir(parents=True)
     engine_copy.write_bytes(b"engine")
-    with pytest.raises(FileNotFoundError, match="runtime.pickle"):
+    with pytest.raises(ValueError, match="unsupported checkpoint format"):
         core.prepare_resume(resume=True)
     assert engine_copy.read_bytes() == b"engine"
     assert core._resume_policy == "fresh"

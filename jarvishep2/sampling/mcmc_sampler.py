@@ -108,10 +108,9 @@ def _unpickle_mcmc_engine(
 ) -> Any:
     """Restore one engine and reconnect any sampler-owned population callback."""
     engine = pickle.loads(blob)
-    # Native unpickle bypasses import_state. Older AM/DRAM checkpoints carry
-    # an unbounded list, which would otherwise keep growing after upgrading.
-    if hasattr(engine, "_history_maxlen") and hasattr(engine, "_history"):
-        engine._history = deque(engine._history, maxlen=engine._history_maxlen())
+    if hasattr(engine, "_history_maxlen") and (
+            not isinstance(engine._history, deque) or engine._history.maxlen != engine._history_maxlen()):
+        raise ValueError("invalid adaptive chain history")
     if int(getattr(engine, "_dr_steps", 1)) > 2:
         raise ValueError("DRAM checkpoint requires unsupported dr_steps > 2")
     if requires_population_getter or type(engine).__name__ in {
@@ -1518,13 +1517,7 @@ class MCMCBaseSampler(FeedbackSampler):
             "method_state": method_state,
         })
 
-    def restore_checkpoint(self, state: Mapping[str, Any], *, legacy: bool = False) -> None:
-        if legacy:
-            if not state.get("chains") and not state.get("native_mcmc_state_blob"):
-                raise ValueError(f"{self.method}: legacy checkpoint has no chains")
-            self.import_runtime_state(state)
-            self._validate_checkpoint_boundary()
-            return
+    def restore_checkpoint(self, state: Mapping[str, Any]) -> None:
         progress = state.get("progress")
         chains = state.get("chains")
         pending = state.get("pending")

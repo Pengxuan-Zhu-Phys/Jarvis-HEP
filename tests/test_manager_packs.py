@@ -96,8 +96,7 @@ def test_repeated_orphan_recovery_is_scoped_to_opera_scan(server, monkeypatch):
     old = f"{os.uname().nodename}:{os.getpid()}:old"
     server.set(CONTROL_LOCK, old)
     first = GeneralManager(server, old)
-    boundary = {"marker": f"checkpoint:{first.epoch}:cut"}
-    server.hdel(BOARD, "scan_id")  # old checkpoint and old board
+    boundary = {"scan_id": first.scan_id}
     server.set(CONTROL_LOCK, "new")
     retire_orphan_board(queue, "new", boundary)
     assert server.exists(BOARD)  # owner still alive
@@ -197,6 +196,22 @@ def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_
     new.command(1, "stopped")
     new_guard.finish()
     assert not marker.exists()
+
+
+def test_unindexed_writer_roster_cannot_prove_quiescence(tmp_path):
+    from uuid import uuid4
+    from jarvishep2.management.writer_fence import WriterFence
+
+    old = str(uuid4())
+    (tmp_path / "boot").write_text(old)
+    fence = WriterFence(tmp_path)
+    try:
+        fence.acquire()
+        with pytest.raises(RuntimeError, match="invalid Calculator writer roster"):
+            fence.check_previous(required=True)
+        assert (tmp_path / "boot").read_text() == old
+    finally:
+        fence.close()
 
 
 def test_reboot_retires_unknown_spawn_only_after_worker_unlock(tmp_path, monkeypatch):

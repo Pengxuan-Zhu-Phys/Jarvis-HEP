@@ -120,13 +120,10 @@ def _preflight_units(core, *, resume=False, check=False):
             _refuse("unit scan has no verifiable checkpoint")
         if checkpoint_exists:
             try:
-                from jarvishep2.sampling.runtime_checkpoint import load_checkpoint
-
-                from jarvishep2.sampling.sample_checkpoint import load_runtime, uses_sample_checkpoint
+                from jarvishep2.sampling.sample_checkpoint import load_runtime
 
                 # The actual import will hydrate the point cloud once.
-                payload = (load_runtime(checkpoint, config, hydrate_cloud=False)
-                           if uses_sample_checkpoint(config) else load_checkpoint(checkpoint))
+                payload = load_runtime(checkpoint, config, hydrate_cloud=False)
                 if "_archive_boundary" in payload:
                     from jarvishep2.runtime.checkpoint_store import _shard
                     shards = [_shard(directory, i + 1)

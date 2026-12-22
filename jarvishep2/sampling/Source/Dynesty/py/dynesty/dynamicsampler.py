@@ -1939,11 +1939,6 @@ class DynamicSampler:
                     # Admission and the stopping function already ran. Resume
                     # even at the last allowed iteration to drain live points.
                     batch = self.batch_sampler
-                    if not hasattr(batch, "_batch_budget"):
-                        if maxcall < sys.maxsize or maxcall_batch < sys.maxsize:
-                            raise ValueError("legacy dynamic batch lacks call budget evidence")
-                        batch._batch_budget = (min(maxiter - (batch.it0 - 1), maxiter_batch),
-                                               maxcall_batch, batch.nlive, 0)
                     miter, mcall = batch._batch_budget[:2]
                     stop, stop_val = False, np.nan
                 elif mcall > 0 and miter > 0 and use_stop:

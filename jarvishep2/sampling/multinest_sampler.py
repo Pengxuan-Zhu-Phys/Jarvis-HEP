@@ -11,7 +11,7 @@ channel + factory pool as Dynesty). V2 keeps that contract:
 * plot: Jarvis-PLOT ``dynesty_runplot`` with ``DataSet.name: dynesty`` and path
   pointing at the MultiNest CSV (V1 plot.py parity)
 * **checkpoint / resume**: same stack as :class:`DynestySampler` — the
-  engine snapshot in ``runtime.pickle`` under ``checkpoints/<scan>/MultiNest/``
+  engine snapshot in ``checkpoint.sqlite`` under ``checkpoints/<scan>/MultiNest/``
   (``nested_engine.pkl`` is a tools copy written by the checkpoint process),
   cadence from ``EnvReqs.V2.checkpoint.heartbeat`` only (seconds; not Sampling YAML).
 """

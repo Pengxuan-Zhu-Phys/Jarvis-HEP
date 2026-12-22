@@ -60,22 +60,52 @@ def terminal(sample, status="Completed"):
     return {"uuid": sample.uuid, "sample_index": sample.sample_index, "terminal_status": status}
 
 
+def publish_builtin(core, payload):
+    from jarvishep2.runtime.checkpoint_store import publish
+    core.prepare_resume(fresh=True)
+    publish(core.checkpoint_file(), dict(payload, task_id=core._checkpoint_task_id),
+            dict(scan_id="test", rows=0, failed=0, shards=[]))
+
+
 def prepare_points(sampler, path):
-    if isinstance(sampler, PointSetSampler):
-        sampler._prepare_checkpoint_data(str(path))
+    from unittest.mock import Mock
+    from jarvishep2.runtime.checkpoint_store import _publish_points, publish
+    core = Jarvis2Core(sampler.config)
+    core.prepare_resume(fresh=True)
+    previous = {}
+
+    def submit(payload):
+        state = payload["sampler_state"]
+        boundary = dict(scan_id="test", rows=state["completed_count"] + state["failed_count"],
+                        failed=state["failed_count"], shards=[])
+        if isinstance(sampler, PointSetSampler):
+            sampler._ensure_grid()
+            state["fixed_points"] = True
+            payload["_points"] = (sampler._P, sampler._point_uuids)
+            _publish_points(path, payload, previous, boundary)
+        publish(path, dict(payload, task_id=core._checkpoint_task_id), boundary)
+        previous.update(boundary)
+        return True
+
+    sampler.configure_checkpoint(checkpoint_file=str(path), writer=Mock(submit=submit))
+
+
+def snapshot(sampler, path):
+    assert sampler.save_checkpoint(force=True)
+    return load_runtime(str(path), sampler.config)["sampler_state"]
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_out_of_order_completion_restores_holes_and_then_new_points(tmp_path, method):
     cfg = config(tmp_path, method)
     sampler = make_sampler(cfg)
-    path = tmp_path / method / "runtime.pickle"
+    path = tmp_path / method / "checkpoint.sqlite"
     prepare_points(sampler, path)
     samples = [sampler.propose_next() for _ in range(9)]
     for i in [8, 1, 7, 0, 4, 2, 5]:
         assert sampler.accept_completion(terminal(samples[i], "Failed" if i == 4 else "Completed"))
     assert not sampler.accept_completion(terminal(samples[8]))
-    state = sampler.checkpoint_state()
+    state = snapshot(sampler, path)
     assert state["next_sample_index"] == 9
     assert set(state["unfinished"]) == {3, 6}
     assert (state["completed_count"], state["failed_count"]) == (6, 1)
@@ -138,25 +168,25 @@ def test_disabled_checkpoint_still_consumes_feedback_with_bounded_window(tmp_pat
     total = 25 if method == "Grid" else 20
     queue = ReverseQueue(total, sampler)
     sampler.set_redis(queue)
-    sampler.configure_checkpoint(checkpoint_file=str(tmp_path / "runtime.pickle"))
+    sampler.configure_checkpoint(checkpoint_file=str(tmp_path / "checkpoint.sqlite"))
     assert sampler.run_distributed(timeout=2) == total
     assert not sampler._unfinished
     assert sampler._completed_count == total - 1
     assert sampler._failed_count == 1
     assert queue.peak <= sampler._max_inflight
     assert Counter(t["sample_index"] for t in queue.sent) == Counter(range(total))
-    assert not (tmp_path / "runtime.pickle").exists()
+    assert not (tmp_path / "checkpoint.sqlite").exists()
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_resume_drains_saved_window_even_with_fewer_workers(tmp_path, method):
     cfg = config(tmp_path, method, window=8)
     original = make_sampler(cfg)
-    path = tmp_path / method / "runtime.pickle"
+    path = tmp_path / method / "checkpoint.sqlite"
     prepare_points(original, path)
     for _ in range(9):
         original.propose_next()
-    state = original.checkpoint_state()
+    state = snapshot(original, path)
     resumed_cfg = deepcopy(cfg)
     resumed_cfg["EnvReqs"]["V2"].update(workers=1, batch_size=1)
     if method == "Bridson":
@@ -202,12 +232,12 @@ def test_random_resume_does_not_depend_on_global_numpy_state(tmp_path):
 
 
 @pytest.mark.parametrize("method", ["Grid", "Bridson"])
-def test_all_pickle_is_written_once_and_resume_never_generates_points(tmp_path, method, monkeypatch):
+def test_fixed_dataset_is_written_once_and_resume_never_generates_points(tmp_path, method, monkeypatch):
     sampler = make_sampler(config(tmp_path, method))
-    path = tmp_path / method / "runtime.pickle"
-    sampler.configure_checkpoint(checkpoint_file=str(path))
+    path = tmp_path / method / "checkpoint.sqlite"
+    prepare_points(sampler, path)
     try:
-        all_path = path.with_name("all.pickle")
+        all_path = path.with_name(f"points-{sampler._dataset_id}.pickle")
         original = all_path.read_bytes()
         for _ in range(4):
             sample = sampler.propose_next()
@@ -238,20 +268,15 @@ def test_runtime_size_depends_on_unfinished_not_completed_history(tmp_path):
 
 def test_busy_writer_skips_capture_without_blocking_sampler(tmp_path, monkeypatch):
     sampler = make_sampler(config(tmp_path, "Random"))
-    path = tmp_path / "runtime.pickle"
-    sampler.configure_checkpoint(checkpoint_file=str(path))
+    path = tmp_path / "checkpoint.sqlite"
+    prepare_points(sampler, path)
     writer = sampler._pickle_writer
-    try:
-        assert writer.wait()
-        writer._idle.value = 0
-        writer.request_snapshot()
-        monkeypatch.setattr(sampler, "checkpoint_state", lambda: pytest.fail("captured while writer busy"))
-        assert not sampler.save_checkpoint()
-        assert sampler.propose_next().sample_index == 0
-    finally:
-        writer._idle.value = 1
-        sampler.shutdown_checkpointing()
-    assert read_pickle(str(path))["sampler_state"]["next_sample_index"] == 0
+    writer.available.return_value = False
+    writer.requested.return_value = True
+    monkeypatch.setattr(sampler, "checkpoint_state", lambda: pytest.fail("captured while writer busy"))
+    assert not sampler.save_checkpoint()
+    assert sampler.propose_next().sample_index == 0
+    assert load_runtime(str(path), sampler.config)["sampler_state"]["next_sample_index"] == 0
 
 
 def test_runtime_resume_refuses_missing_legacy_and_changed_configuration(tmp_path):
@@ -263,8 +288,9 @@ def test_runtime_resume_refuses_missing_legacy_and_changed_configuration(tmp_pat
     atomic_pickle(str(path), {"format": "jarvis-hep.v2-distributed"})
     with pytest.raises(ValueError, match="format"):
         core.prepare_resume(resume=True)
+    path.unlink()
     sampler = make_sampler(cfg)
-    sampler.configure_checkpoint(checkpoint_file=str(path))
+    prepare_points(sampler, path)
     sampler.shutdown_checkpointing()
     core.prepare_resume(resume=True)
     core.config["Sampling"]["Bounds"]["seed"] = 8
@@ -337,13 +363,13 @@ def test_worker_reports_terminal_identity_independently_of_archive_ack(status):
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "different-dataset"])
-def test_missing_or_damaged_all_pickle_refuses_resume(tmp_path, damage):
+def test_missing_or_damaged_fixed_dataset_refuses_resume(tmp_path, damage):
     sampler = make_sampler(config(tmp_path, "Grid"))
-    path = tmp_path / "runtime.pickle"
-    sampler.configure_checkpoint(checkpoint_file=str(path))
+    path = tmp_path / "checkpoint.sqlite"
+    prepare_points(sampler, path)
     sampler.shutdown_checkpointing()
-    state = read_pickle(str(path))["sampler_state"]
-    all_path = path.with_name("all.pickle")
+    state = load_runtime(str(path), sampler.config)["sampler_state"]
+    all_path = path.with_name(f"points-{sampler._dataset_id}.pickle")
     if damage == "missing":
         all_path.unlink()
     elif damage == "corrupt":
@@ -354,7 +380,7 @@ def test_missing_or_damaged_all_pickle_refuses_resume(tmp_path, damage):
         atomic_pickle(str(all_path), payload)
     with pytest.raises((OSError, ValueError, pickle.UnpicklingError)):
         make_sampler(sampler.config).prepare_resume_points(str(path), state)
-    assert read_pickle(str(path))["sampler_state"] == state
+    assert load_runtime(str(path), sampler.config)["sampler_state"] == state
 
 
 def test_csv_changed_source_is_rejected_without_overwriting_runtime(tmp_path):
@@ -362,7 +388,7 @@ def test_csv_changed_source_is_rejected_without_overwriting_runtime(tmp_path):
     sampler = make_sampler(cfg)
     core = Jarvis2Core(cfg)
     path = Path(core.checkpoint_file())
-    sampler.configure_checkpoint(checkpoint_file=str(path))
+    prepare_points(sampler, path)
     sampler.shutdown_checkpointing()
     original = path.read_bytes()
     source = Path(cfg["Sampling"]["Bounds"]["path"])
@@ -380,7 +406,7 @@ def test_csv_changed_source_is_rejected_without_overwriting_runtime(tmp_path):
 def test_snapshot_failure_keeps_the_previous_atomic_pickle(tmp_path, monkeypatch):
     import jarvishep2.sampling.sample_checkpoint as storage
 
-    path = tmp_path / "runtime.pickle"
+    path = tmp_path / "checkpoint.sqlite"
     atomic_pickle(str(path), {"previous": 1})
     original = path.read_bytes()
 
@@ -448,7 +474,7 @@ def test_adaptive_bridson_heartbeat_skips_copy_and_ignores_redis(tmp_path):
     sampler = AdaptiveBridsonSampler()
     sampler.set_config(_adaptive_config(tmp_path))
     writer = _Heartbeat()
-    sampler.configure_checkpoint(checkpoint_file=str(tmp_path / "runtime.pickle"), writer=writer)
+    sampler.configure_checkpoint(checkpoint_file=str(tmp_path / "checkpoint.sqlite"), writer=writer)
     assert writer.waits == 1
     assert len(writer.payloads) == 1
 
@@ -507,7 +533,7 @@ def test_adaptive_bridson_heartbeat_skips_copy_and_ignores_redis(tmp_path):
     assert restored._accepted_index == 1
 
 
-def test_adaptive_bridson_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeypatch):
+def test_adaptive_bridson_resume_reads_sqlite_not_hdf5(tmp_path, monkeypatch):
     import jarvishep2.runtime._resume_service as resume
     from jarvishep2.Sampling.adaptive_bridson import AdaptiveBridsonSampler, LevelSetPoint
     from jarvishep2.runtime.worker_config import build_worker_config
@@ -529,7 +555,7 @@ def test_adaptive_bridson_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeyp
     assert blueprint["completion_feedback"] is False
 
     core = Jarvis2Core(cfg)
-    assert core.checkpoint_file().endswith("AdaptiveBridson/runtime.pickle")
+    assert core.checkpoint_file().endswith("AdaptiveBridson/checkpoint.sqlite")
     sampler = AdaptiveBridsonSampler()
     sampler.set_config(core.config)
     sampler._points = [LevelSetPoint(u=[0.2, 0.3], x={"x": 0.2, "y": 0.3}, f=0.11, uuid="kept")]
@@ -538,7 +564,7 @@ def test_adaptive_bridson_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeyp
     database = tmp_path / "DATABASE" / "samples.hdf5"
     database.parent.mkdir()
     database.write_bytes(b"not an hdf5 file")
-    atomic_pickle(core.checkpoint_file(), {
+    publish_builtin(core, {
         "format": "jarvis-hep.sampler-pickle",
         "version": 1,
         "method": "adaptivebridson",
@@ -687,24 +713,17 @@ def test_disabled_checkpoint_refuses_existing_output(tmp_path, name):
     assert path.read_bytes() == b"original"
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_legacy_uuid_matches_selected_source_and_rejects_foreign_row(tmp_path, method):
-    from jarvishep2.io.database import SimpleHDF5Writer
-    from jarvishep2.runtime.checkpoint_legacy import legacy_ids, reconcile_legacy
-
-    cfg = config(tmp_path, method, selection="x > 0.4")
-    sampler = make_sampler(cfg)
-    path = str(tmp_path / "runtime.pickle")
-    prepare_points(sampler, path)
-    a, b = sampler.propose_next(), sampler.propose_next()
-    sampler.accept_completion(terminal(a))
-    state = sampler.checkpoint_state()
-    assert list(legacy_ids(cfg, path, state)) == [a.uuid, b.uuid]
-    SimpleHDF5Writer(str(tmp_path / "samples.hdf5")).add_record(
-        dict(sample_index=0, uuid="foreign", status="Completed"))
-    with pytest.raises(ValueError, match="differs from source"):
-        reconcile_legacy(tmp_path, {"sampler_state": state}, method.lower(),
-                         expected=legacy_ids(cfg, path, state))
+@pytest.mark.parametrize("name", ["state.pkl", "runtime.pickle", "all.pickle", "nested_engine.pkl"])
+def test_builtin_refuses_old_files_without_deserializing(tmp_path, name, monkeypatch):
+    core = Jarvis2Core(config(tmp_path, "Grid"))
+    path = Path(core.checkpoint_file()).with_name(name)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"original")
+    monkeypatch.setattr(pickle, "load", lambda *a: pytest.fail("read legacy pickle"))
+    for explicit in (False, True):
+        with pytest.raises(ValueError, match="unsupported checkpoint format"):
+            core.prepare_resume(resume=explicit)
+    assert path.read_bytes() == b"original"
 
 
 def test_no_uuid_csv_does_not_parse_records_at_startup(tmp_path, monkeypatch):

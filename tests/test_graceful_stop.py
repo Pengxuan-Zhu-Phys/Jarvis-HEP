@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D8.3 human path: interrupt → force runtime checkpoint (agent pieces parked)."""
+"""Interrupt handling preserves the last committed checkpoint."""
 
 from __future__ import annotations
 
@@ -10,49 +10,22 @@ from unittest import mock
 
 from jarvishep2.core import Jarvis2Core
 from jarvishep2.run_outcome import RunOutcome
-from jarvishep2.Sampling.runtime_checkpoint import load_checkpoint
 
 
 class InterruptCheckpointTests(unittest.TestCase):
-    def test_save_interrupt_checkpoint_writes_payload(self) -> None:
+    def test_interrupt_keeps_last_snapshot_without_exporting_live_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            core = Jarvis2Core(
-                {
-                    "project_name": "interrupt-ckpt",
-                    "Scan": {"name": "scan"},
-                    "task_result_dir": tmpdir,
-                    "Runtime": {"mode": "redis", "workers": 0},
-                }
-            )
-            # Minimal sampler with export_runtime_state.
-            sampler = mock.Mock()
-            sampler.export_runtime_state.return_value = {
-                "submitted_uuids": ["a", "b"],
-                "cursor": 1,
-                "ready_queue": [],
-            }
-            sampler.submitted_uuids = frozenset({"a", "b"})
-            sampler.at_safe_barrier.return_value = False
-            sampler.confirm_archived_prefix.return_value = None
-            sampler.checkpoint_runtime_state.return_value = (
-                sampler.export_runtime_state.return_value
-            )
-            core.sampler = sampler
-            core.info["task_result_dir"] = tmpdir
-            core.info["scan_name"] = "scan"
-            core.info["sampler_name"] = "MockSampler"
-
-            path = core._save_interrupt_checkpoint()
-            self.assertIsNotNone(path)
-            assert path is not None
-            self.assertTrue(os.path.isfile(path))
-            payload = load_checkpoint(path)
-            integrity = dict(payload.get("integrity") or {})
-            self.assertEqual(str(integrity.get("checkpoint_reason") or ""), "interrupt")
-            state = dict(payload.get("sampler_state") or {})
-            self.assertEqual(state.get("submitted_uuids"), ["a", "b"])
-            self.assertEqual(state.get("cursor"), 1)
-            self.assertNotIn("completed_uuids", state)
+            core = Jarvis2Core({"task_root": tmpdir, "Sampling": {"Method": "Random"}})
+            core.sampler = mock.Mock()
+            path = core.checkpoint_file()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as stream:
+                stream.write(b"previous")
+            self.assertIsNone(core._save_interrupt_checkpoint())
+            core.sampler.export_runtime_state.assert_not_called()
+            core.sampler.save_checkpoint.assert_not_called()
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), b"previous")
 
     def test_keyboard_interrupt_triggers_checkpoint_before_shutdown(self) -> None:
         core = Jarvis2Core(

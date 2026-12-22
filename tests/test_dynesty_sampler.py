@@ -1304,11 +1304,8 @@ class NestedCheckpointResumeTests(unittest.TestCase):
                 restored, resume = fresh._resolve_resume_engine(pool=pool2)
                 self.assertIsNone(restored)
                 self.assertFalse(resume)
-                # The fresh initial checkpoint removes the earlier copy.
-                fresh.prepare_fresh_points(
-                    os.path.join(os.path.dirname(s._engine_path()), "state.pkl")
-                )
-                self.assertFalse(os.path.isfile(s._engine_path()))
+                # Ignoring the old file must not delete user data.
+                self.assertTrue(os.path.isfile(s._engine_path()))
         finally:
             stop.set()
             thread.join(timeout=2.0)
@@ -1390,10 +1387,7 @@ class NestedSnapshotTests(unittest.TestCase):
             self.assertEqual(state["checkpoint_index"], 40)
             self.assertEqual(state["next_sample_index"], 40)
             self.assertEqual(pickle.loads(state["native_sampler_blob"])["sampler"].it, 3)
-            self.assertEqual(
-                writer.payloads[0]["sidecars"],
-                [{"name": "nested_engine.pkl", "field": "sampler_state.native_sampler_blob"}],
-            )
+            self.assertNotIn("sidecars", writer.payloads[0])
             writer.idle = False
             pickled = []
             sampler._pickle_native_sampler = lambda *args, **kwargs: pickled.append(1) or b"x"
@@ -1404,14 +1398,15 @@ class NestedSnapshotTests(unittest.TestCase):
             self.assertEqual(writer.waits, 1)
 
     @pytest.mark.filterwarnings("ignore:^The sampling was stopped short due to maxiter/maxcall limit:UserWarning")
-    def test_checkpoint_process_writes_the_engine_copy(self) -> None:
+    def test_engine_roundtrip_through_sqlite(self) -> None:
         from jarvishep2.Sampling.Source.Dynesty.py.dynesty import NestedSampler
-        from jarvishep2.Sampling.Source.Dynesty.py.dynesty.utils import restore_sampler
+        from jarvishep2.runtime.checkpoint_store import load, publish
 
         with tempfile.TemporaryDirectory() as tmp:
             sampler = self._sampler(tmp)
-            path = os.path.join(tmp, "ck", "runtime.pickle")
-            sampler.configure_checkpoint(checkpoint_file=path)
+            path = os.path.join(tmp, "ck", "checkpoint.sqlite")
+            writer = _IdleWriter()
+            sampler.configure_checkpoint(checkpoint_file=path, writer=writer)
             self.addCleanup(sampler.shutdown_checkpointing)
             engine = NestedSampler(
                 loglikelihood=_quadratic_logl,
@@ -1424,24 +1419,22 @@ class NestedSnapshotTests(unittest.TestCase):
             sampler._sampler = engine
             sampler._pool_call_index = int(engine.ncall)
             self.assertTrue(sampler.save_checkpoint(force=True))
-            mirror = os.path.join(tmp, "ck", "nested_engine.pkl")
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline and not os.path.isfile(mirror):
-                time.sleep(0.05)
-            self.assertTrue(os.path.isfile(path))
-            self.assertEqual(int(restore_sampler(mirror).it), int(engine.it))
+            publish(path, writer.payloads[-1], {"rows": engine.ncall})
+            blob = load(path)["sampler_state"]["native_sampler_blob"]
+            self.assertEqual(sampler._load_native_from_blob(blob, expected_cursor=engine.ncall).it, engine.it)
+            self.assertFalse(os.path.exists(sampler._engine_path()))
 
     def test_disabled_checkpoint_writes_no_engine_copy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sampler = self._sampler(tmp, enabled=False)
             sampler.configure_checkpoint(
-                checkpoint_file=os.path.join(tmp, "ck", "runtime.pickle")
+                checkpoint_file=os.path.join(tmp, "ck", "checkpoint.sqlite")
             )
             sampler._pool_call_index = 5
             sampler._sampler = types.SimpleNamespace(it=5)
             self.assertFalse(sampler.save_checkpoint(force=True))
             self.assertFalse(os.path.exists(os.path.join(tmp, "ck", "nested_engine.pkl")))
-            self.assertFalse(os.path.exists(os.path.join(tmp, "ck", "runtime.pickle")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "ck", "checkpoint.sqlite")))
 
     def test_earlier_release_snapshot_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1477,14 +1470,13 @@ class NestedSnapshotTests(unittest.TestCase):
 
 
 @pytest.mark.filterwarnings("ignore:^The sampling was stopped short due to maxiter/maxcall limit:UserWarning")
-def test_nested_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeypatch):
+def test_nested_resume_reads_sqlite_not_hdf5(tmp_path, monkeypatch):
     import jarvishep2.runtime._resume_service as resume
     from jarvishep2.Sampling.Source.Dynesty.py.dynesty import NestedSampler
     from jarvishep2.Sampling.multinest_sampler import MultiNestSampler
     from jarvishep2.runtime.core import Jarvis2Core
     from jarvishep2.runtime.worker_config import build_worker_config
     from jarvishep2.sampling.sample_checkpoint import (
-        atomic_pickle,
         uses_completion_feedback,
         uses_sample_checkpoint,
     )
@@ -1509,7 +1501,7 @@ def test_nested_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeypatch):
     assert blueprint["completion_feedback"] is False
 
     core = Jarvis2Core(cfg)
-    assert core.checkpoint_file().endswith("MultiNest/runtime.pickle")
+    assert core.checkpoint_file().endswith("MultiNest/checkpoint.sqlite")
     sampler = MultiNestSampler()
     sampler.set_config(core.config)
     engine = NestedSampler(
@@ -1529,7 +1521,8 @@ def test_nested_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeypatch):
     database = tmp_path / "DATABASE" / "samples.hdf5"
     database.parent.mkdir()
     database.write_bytes(b"not an hdf5 file")
-    atomic_pickle(core.checkpoint_file(), sampler._checkpoint_envelope(state))
+    from test_sample_checkpoint import publish_builtin
+    publish_builtin(core, sampler._checkpoint_envelope(state))
     core.prepare_resume(resume=True)
     core._load_persisted_database_state(str(database.parent))
     assert database.read_bytes() == b"not an hdf5 file"

@@ -42,9 +42,7 @@ from jarvishep2.runtime_config import get_checkpoint_config, get_runtime_block
 from jarvishep2.sample import Sample
 from jarvishep2.sampling.sample_checkpoint import FORMAT, VERSION, config_identity
 
-# Side-file basename next to ``runtime.pickle``: a copy of the engine snapshot
-# (live points, saved_run, rstate, bounds, internal_state, …) that
-# ``dynesty.utils.restore_sampler`` can read.  ``--resume`` never reads it.
+# Timer path passed to the vendored engine. Its save hook publishes through SQLite.
 NESTED_ENGINE_FILENAME = "nested_engine.pkl"
 # ``native_sampler_blob`` holds the bytes dynesty's ``save_sampler`` writes.
 NATIVE_SAMPLER_FORMAT = "dynesty_save_v1"
@@ -552,7 +550,7 @@ class DynestySampler(CheckpointedSampler):
     method = "Dynesty"
     # MultiNest subclasses force static NestedSampler via default_dynamic=False.
     default_dynamic: bool = True
-    # The vendored engine snapshot in runtime.pickle is the resume source.
+    # The vendored engine snapshot in checkpoint.sqlite is the resume source.
     # Workers still publish logL; HDF5 is not part of this checkpoint.
     uses_sample_checkpoint = True
 
@@ -579,7 +577,7 @@ class DynestySampler(CheckpointedSampler):
         self._summary: dict[str, Any] | None = None
         self._use_dynamic = bool(self.default_dynamic)
         self._dynesty_csv_path: str | None = None
-        # Native engine resume (dynesty save format inside runtime.pickle).
+        # Native engine resume (dynesty save format inside checkpoint.sqlite).
         self._native_sampler_blob: bytes | None = None
         self._engine_checkpoint_path: str | None = None
         self._pool_call_index = 0
@@ -591,7 +589,6 @@ class DynestySampler(CheckpointedSampler):
         self._resume_engine_requested = False
         self._wrapped_dynesty_save = False
         self._pickle_writer: Any | None = None
-        self._owns_checkpoint = False
         self._config_id = ""
 
     @property
@@ -800,7 +797,7 @@ class DynestySampler(CheckpointedSampler):
 
     # ------------------------------------------------------------------ resume
     def _default_engine_checkpoint_path(self) -> str:
-        """``checkpoints/<scan>/<Method>/nested_engine.pkl`` next to runtime.pickle."""
+        """``checkpoints/<scan>/<Method>/nested_engine.pkl`` next to checkpoint.sqlite."""
         task_root = str(
             self.config.get("task_root")
             or (self.config.get("Runtime") or {}).get("task_root")
@@ -1018,24 +1015,7 @@ class DynestySampler(CheckpointedSampler):
                 ),
             },
             "sampler_state": dict(state),
-            # The child writes this sibling from the blob already in the payload.
-            "sidecars": [
-                {
-                    "name": NESTED_ENGINE_FILENAME,
-                    "field": "sampler_state.native_sampler_blob",
-                }
-            ],
         }
-
-    def prepare_fresh_points(self, checkpoint_file: str) -> None:
-        """Remove an earlier run's engine copy. Resume never reads that file."""
-        path = os.path.join(
-            os.path.dirname(os.path.abspath(checkpoint_file)), NESTED_ENGINE_FILENAME
-        )
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
 
     def restore_checkpoint(self, state: Mapping[str, Any]) -> None:
         if not isinstance(state, Mapping):
@@ -1044,11 +1024,9 @@ class DynestySampler(CheckpointedSampler):
 
     def configure_checkpoint(self, *, checkpoint_file: str, writer: Any | None = None) -> None:
         """Attach the checkpoint process. Dynesty's own timer picks the safe point."""
-        from jarvishep2.runtime.checkpoint_process import CheckpointProcess
-
         self._checkpoint_file = str(checkpoint_file or "")
         self._engine_checkpoint_path = os.path.join(
-            os.path.dirname(os.path.abspath(self._checkpoint_file or "runtime.pickle")),
+            os.path.dirname(os.path.abspath(self._checkpoint_file or "checkpoint.sqlite")),
             NESTED_ENGINE_FILENAME,
         )
         policy = get_checkpoint_config(self.config)
@@ -1061,23 +1039,10 @@ class DynestySampler(CheckpointedSampler):
             return
         if not checkpoint_file:
             raise ValueError("sampler checkpoint path is required")
-        if not self._resume_engine_requested and getattr(self, "_checkpoint_policy", None) is None:
-            self.prepare_fresh_points(checkpoint_file)
         if not self._config_id:
             self._config_id = config_identity(self.config)
-        self._owns_checkpoint = writer is None
         if writer is None:
-            try:
-                writer = CheckpointProcess(
-                    checkpoint_file,
-                    self._logger,
-                    interval=policy["heartbeat"],
-                    scan_name=str(self.config.get("scan_name") or ""),
-                )
-            except Exception as exc:
-                self._logger.warning("Checkpoint process unavailable -> %s", exc)
-                return
-            writer.start()
+            raise ValueError("built-in checkpoint requires a managed writer")
         self._pickle_writer = writer
         if getattr(self, "_checkpoint_policy", None) is not None:
             # Dynesty checks the clock between iterations. The policy coalesces
@@ -1086,7 +1051,7 @@ class DynestySampler(CheckpointedSampler):
             return
         self._logger.info(
             "%s checkpoint: engine snapshot every %.0fs (dynesty); "
-            "the checkpoint process writes runtime.pickle",
+            "the checkpoint process writes checkpoint.sqlite",
             self.method,
             float(self._checkpoint_every_sec),
         )
@@ -1129,20 +1094,14 @@ class DynestySampler(CheckpointedSampler):
         if policy is not None:
             if self._pool is not None and self._pool.checkpoint_cursor() != state["pool_call_index"]:
                 return False
-            payload.pop("sidecars", None)
             self._logger.info("Checkpoint engine capture %.3fs, %d bytes, cursor=%d",
                               time.monotonic() - started, len(state["native_sampler_blob"]),
                               state["pool_call_index"])
         return writer.submit(payload)
 
     def shutdown_checkpointing(self) -> None:
-        writer = self._pickle_writer
-        owns = self._owns_checkpoint
         self._pickle_writer = None
-        self._owns_checkpoint = False
         super().shutdown_checkpointing()
-        if writer is not None and owns:
-            writer.finish()
 
     def _load_native_from_blob(self, blob: bytes, *, expected_cursor=None) -> Any:
         """Return the engine in a ``dynesty_save_v1`` blob; ValueError if unreadable."""
@@ -1215,7 +1174,7 @@ class DynestySampler(CheckpointedSampler):
         pool: RedisEvaluationPool,
         logger: Any | None = None,
     ) -> tuple[Any | None, bool]:
-        """Reattach the engine imported from runtime.pickle for ``run_nested(resume=True)``.
+        """Reattach the engine imported from checkpoint.sqlite for ``run_nested(resume=True)``.
 
         Only runs after ``import_runtime_state`` (Core ``--resume``).  The
         engine is the snapshot in that pickle; ``nested_engine.pkl`` is never
@@ -1256,7 +1215,7 @@ class DynestySampler(CheckpointedSampler):
     ) -> int:
         """Run nested sampling with a per-generation timeout setting.
 
-        ``--resume`` continues the engine snapshot from runtime.pickle
+        ``--resume`` continues the engine snapshot from checkpoint.sqlite
         with ``run_nested(resume=True)``.
 
         Returns the engine's ncall after a run, or 0 when the engine had
@@ -1462,7 +1421,7 @@ class DynestySampler(CheckpointedSampler):
                 if k not in {"print_func"}
             },
         )
-        # An interrupt keeps the last landed runtime.pickle. The live engine
+        # An interrupt keeps the last landed checkpoint.sqlite. The live engine
         # may be ahead of that file; resume continues from the file.
         try:
             self._sampler.run_nested(**run_kwargs)

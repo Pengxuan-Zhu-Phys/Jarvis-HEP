@@ -72,18 +72,7 @@ from jarvishep2.runtime_config import (
     pack_buckets_enabled,
 )
 from jarvishep2.sample import Sample
-from jarvishep2.Sampling.runtime_checkpoint import (
-    RESUME_PROMPT,
-    build_payload,
-    build_run_spec,
-    check_mapper_fingerprint,
-    check_operas_constants_fingerprint,
-    checkpoint_path,
-    load_checkpoint,
-    prepare_resume,
-    save_checkpoint,
-    uses_checkpoint_resume_protocol,
-)
+from jarvishep2.Sampling.runtime_checkpoint import uses_checkpoint_resume_protocol
 from jarvishep2.Sampling.sampler import SamplingVirtial
 from jarvishep2.check_modules import (
     build_check_module_samples,
@@ -624,32 +613,6 @@ class Jarvis2Core:
             resume=self._resume_policy == "resume",
             workers=int(self.runtime.get("workers", 0) or 0),
         )
-        # Safety net: prepare_resume may have looked up the wrong path before
-        # Method was known.  Re-resolve under the real sampler name and import.
-        if (
-            self._resume_policy == "resume"
-            and getattr(sampler, "uses_sample_checkpoint", False) is not True
-            and self._resume_checkpoint_payload is None
-            and getattr(self, "_resume_checkpoint_preloaded", False)
-        ):
-            path = self.checkpoint_file()
-            if os.path.isfile(path):
-                try:
-                    self._resume_checkpoint_payload = load_checkpoint(path)
-                except ValueError as exc:
-                    self._logger.warning(
-                        "Late checkpoint load rejected → %s",
-                        exc,
-                    )
-                    self._discard_resume_checkpoint(
-                        reason=f"late checkpoint load rejected: {exc}",
-                        level="warning",
-                    )
-                else:
-                    if self._import_sampler_checkpoint_state(sampler):
-                        self._logger.info(
-                            "Loaded resume checkpoint after sampler init → %s", path
-                        )
         if self._resume_policy == "resume" and self._resume_checkpoint_payload is not None:
             self._sampler_log.checkpoint_loaded(self._resume_checkpoint_source or self.checkpoint_file())
         return sampler

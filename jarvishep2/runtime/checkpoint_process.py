@@ -15,46 +15,7 @@ from queue import Empty, Full
 from typing import Any
 
 from jarvishep2.mp_context import get_spawn_context
-from jarvishep2.sampling.sample_checkpoint import atomic_pickle, atomic_write_bytes
-
-
-def _payload_field(payload: Mapping[str, Any], field: str) -> Any:
-    current: Any = payload
-    for part in field.split("."):
-        if not part or not isinstance(current, Mapping) or part not in current:
-            return None
-        current = current[part]
-    return current
-
-
-def _write_payload_sidecars(checkpoint_path: str, payload: Mapping[str, Any], logger: Any) -> None:
-    """Write sibling files from bytes already stored in the snapshot.
-
-    A sidecar is ``{"name": basename, "field": "sampler_state.some_blob"}``.
-    The scan thread does not copy those bytes a second time, and a sidecar
-    failure does not discard the resume pickle.
-    """
-    specs = payload.get("sidecars")
-    if not isinstance(specs, (list, tuple)):
-        return
-    directory = os.path.dirname(os.path.abspath(checkpoint_path))
-    for spec in specs:
-        if not isinstance(spec, Mapping):
-            continue
-        name = spec.get("name")
-        field = spec.get("field")
-        if not isinstance(name, str) or not isinstance(field, str):
-            continue
-        if name != os.path.basename(name) or name in {"", ".", ".."}:
-            logger.warning("Checkpoint sidecar name rejected: %s", name)
-            continue
-        blob = _payload_field(payload, field)
-        if not isinstance(blob, (bytes, bytearray)) or not blob:
-            continue
-        try:
-            atomic_write_bytes(os.path.join(directory, name), bytes(blob))
-        except Exception as exc:
-            logger.warning("Checkpoint sidecar %s was not written -> %s", name, exc)
+from jarvishep2.sampling.sample_checkpoint import atomic_pickle
 
 
 def _run_checkpoint(
@@ -152,7 +113,8 @@ def _run_checkpoint(
                                 version, boundary["rows"], boundary["requested"], boundary["captured"],
                                 time.monotonic() - started, time.time() - boundary["captured"])
                 else:
-                    _write_payload_sidecars(path, payload, logger)
+                    if os.path.basename(path) == "checkpoint.sqlite":
+                        raise ValueError("missing archive cut for SQLite checkpoint")
                     atomic_pickle(path, payload)
                 last_saved = time.time()
                 last_index = int((payload.get("sampler_state") or {}).get("next_sample_index", 0))

@@ -36,17 +36,18 @@ def core(tmp_path):
         },
     )
     return SimpleNamespace(
-        config=config, info={}, checkpoint_file=lambda: str(tmp_path / "runtime.pickle")
+        config=config, info={}, checkpoint_file=lambda: str(tmp_path / "checkpoint.sqlite")
     )
 
 
 def _checkpoint(core, *, cursor=1):
     from jarvishep2.sampling.sample_checkpoint import (
-        FORMAT, VERSION, atomic_pickle, config_identity,
+        FORMAT, VERSION, config_identity,
     )
 
     descriptor = core.config.get("_unit_execution") or {}
-    atomic_pickle(
+    from jarvishep2.runtime.checkpoint_store import publish
+    publish(
         core.checkpoint_file(),
         dict(
             format=FORMAT, version=VERSION,
@@ -54,7 +55,7 @@ def _checkpoint(core, *, cursor=1):
             config_id=config_identity(core.config),
             sampler_state={"next_sample_index": cursor},
             integrity={"unit_execution": descriptor.get("execution_identity")},
-        ),
+        ), dict(scan_id="test", rows=cursor, failed=0, shards=[{}]),
     )
 
 
@@ -76,7 +77,7 @@ def _row(core, index=0):
 
 
 def _database(core, rows):
-    path = Path(core.config["task_result_dir"]) / "DATABASE/samples.hdf5"
+    path = Path(core.config["task_result_dir"]) / "DATABASE/samples.0001.hdf5"
     SimpleHDF5Writer(str(path)).add_records(rows)
     return path
 
@@ -175,7 +176,7 @@ def test_missing_or_mixed_identity_refuses(core, damage):
 
 def test_unit_resume_identity_applies_to_every_builtin_sampler(core, subtests):
     from jarvishep2.sampler_catalog import builtin_specs
-    from jarvishep2.sampling.sample_checkpoint import atomic_pickle, read_pickle
+    from jarvishep2.runtime.checkpoint_store import load, publish
 
     preflight_units(core)
     publish_unit_manifest(core)
@@ -186,9 +187,9 @@ def test_unit_resume_identity_applies_to_every_builtin_sampler(core, subtests):
             _checkpoint(core)
             preflight_units(core, resume=True)
 
-            payload = read_pickle(core.checkpoint_file())
+            payload = load(core.checkpoint_file())
             payload["integrity"]["unit_execution"] = "other"
-            atomic_pickle(core.checkpoint_file(), payload)
+            publish(core.checkpoint_file(), payload, payload.pop("_archive_boundary"))
             with pytest.raises(UnitBridgeError, match="checkpoint and unit manifest disagree"):
                 preflight_units(core, resume=True)
 

@@ -293,7 +293,7 @@ class AdaptiveBridsonSampler(FeedbackSampler):
     """
 
     method = "AdaptiveBridson"
-    # Resume reads runtime.pickle only. Physics feedback stays on the worker
+    # Resume reads checkpoint.sqlite only. Physics feedback stays on the worker
     # channel; the HDF5 writer is not part of this checkpoint.
     uses_sample_checkpoint = True
 
@@ -386,7 +386,6 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         self._endpoint_omni_probes: int = 16
         self._slice_pairs: list[tuple[str, str]] | None = None
         self._pickle_writer: Any | None = None
-        self._owns_checkpoint = False
         self._config_id = ""
 
     # ------------------------------------------------------------------ config
@@ -3979,8 +3978,6 @@ class AdaptiveBridsonSampler(FeedbackSampler):
 
     def configure_checkpoint(self, *, checkpoint_file: str, writer: Any | None = None) -> None:
         """Attach the checkpoint process. The scan thread never writes the file."""
-        from jarvishep2.runtime.checkpoint_process import CheckpointProcess
-
         policy = get_checkpoint_config(self.config)
         if not policy["enabled"] or self.config.get("_check_modules_sample_layout"):
             return
@@ -3988,19 +3985,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             raise ValueError("sampler checkpoint path is required")
         if not self._config_id:
             self._config_id = config_identity(self.config)
-        self._owns_checkpoint = writer is None
         if writer is None:
-            try:
-                writer = CheckpointProcess(
-                    checkpoint_file,
-                    self._logger,
-                    interval=policy["heartbeat"],
-                    scan_name=str(self.config.get("scan_name") or ""),
-                )
-            except Exception as exc:
-                self._logger.warning("Checkpoint process unavailable -> %s", exc)
-                return
-            writer.start()
+            raise ValueError("built-in checkpoint requires a managed writer")
         self._pickle_writer = writer
         self.save_checkpoint(force=True)
 
@@ -4056,13 +4042,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         return accepted
 
     def shutdown_checkpointing(self) -> None:
-        writer = self._pickle_writer
-        owns = self._owns_checkpoint
         self._pickle_writer = None
-        self._owns_checkpoint = False
         super().shutdown_checkpointing()
-        if writer is not None and owns:
-            writer.finish()
 
     def repropose_unfinished(self) -> list[str]:
         if not self._pending_uuids:
@@ -4204,13 +4185,6 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         self._accumulated_core_uuids = {
             str(u) for u in (state.get("accumulated_core_uuids") or [])
         }
-        # Legacy checkpoints: seed accumulated cores from live indices if empty.
-        if not self._accumulated_core_uuids and self._live_core_indices:
-            for i in self._live_core_indices:
-                if 0 <= int(i) < len(self._points) and self._points[int(i)].uuid:
-                    self._accumulated_core_uuids.add(
-                        str(self._points[int(i)].uuid)
-                    )
         self._n_radius_refines = int(state.get("n_radius_refines", 0) or 0)
         self._fill_pass = int(state.get("fill_pass", 0) or 0)
         self._last_densify_new = max(0, int(state.get("last_densify_new", 0) or 0))
