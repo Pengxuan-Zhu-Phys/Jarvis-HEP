@@ -104,8 +104,11 @@ class CSVSampler(CompletionSampler):
         sampling begins.  In particular, it is not checkpoint state and cannot
         turn a long CSV replay into an O(N) hot-path memory consumer.
         """
-        self._row_count = 0
+        self._row_count = None
         self._first_blank = None
+        if self._uuid_column_resolved is None:
+            return
+        self._row_count = 0
         seen: set[str] = set()
         uuid_idx = self._columns.get(self._uuid_column_resolved)
         for index, row in enumerate(self._source_rows(validate=True), 1):
@@ -152,7 +155,7 @@ class CSVSampler(CompletionSampler):
         except ValueError:
             return text
 
-    def _iter_records(self) -> Iterator[dict[str, Any]]:
+    def _iter_records(self, rows=None, start=1) -> Iterator[dict[str, Any]]:
         uuid_idx = self._columns.get(self._uuid_column_resolved)
         selected_idx = []
         for col in self._selected_variables or self._columns:
@@ -161,7 +164,7 @@ class CSVSampler(CompletionSampler):
             if col not in self._columns:
                 raise ValueError(f"CSV required column not found: {col}")
             selected_idx.append((col, self._columns[col]))
-        for row_index, row in enumerate(self._source_rows(), 1):
+        for row_index, row in enumerate(self._source_rows() if rows is None else rows, start):
             if row_index <= int(self._runtime_csv_cursor):
                 continue
             self._runtime_csv_cursor = row_index
@@ -204,6 +207,7 @@ class CSVSampler(CompletionSampler):
             record = next(self._record_iter)
         except StopIteration:
             self._records_exhausted = True
+            self._row_count = self._runtime_csv_cursor
             return None
         self._runtime_csv_cursor = int(record["row_index"])
         sample = self._build_sample([])
@@ -256,14 +260,36 @@ class CSVSampler(CompletionSampler):
         cursor = state["cursor_row_index"]
         if type(cursor) is not int or cursor < 0 or type(state["exhausted"]) is not bool:
             raise ValueError("invalid CSV source cursor")
-        if (cursor > self._row_count or (state["exhausted"] and cursor != self._row_count)
-                or (not state.get("logical_records") and self._first_blank is not None
-                    and cursor >= self._first_blank)):
-            raise ValueError("ambiguous CSV source cursor across blank records")
-        self._runtime_csv_cursor = cursor
-        self._records_exhausted = state["exhausted"]
         if hasattr(self, "_record_iter"):
             delattr(self, "_record_iter")
+        if self._row_count is None:
+            # Validate only the saved prefix and reuse the open reader for replay.
+            rows = self._source_rows(validate=True)
+            try:
+                for _ in range(cursor):
+                    if next(rows, None) is None:
+                        raise ValueError("ambiguous CSV source cursor beyond EOF")
+                if state["exhausted"] and next(rows, None) is not None:
+                    raise ValueError("invalid CSV end of file")
+                self._check_blank_cursor(state, cursor)
+            except BaseException:
+                rows.close()
+                raise
+            if state["exhausted"]:
+                self._row_count = cursor
+            else:
+                self._record_iter = self._iter_records(rows, cursor + 1)
+        else:
+            if cursor > self._row_count or (state["exhausted"] and cursor != self._row_count):
+                raise ValueError("invalid CSV source cursor")
+            self._check_blank_cursor(state, cursor)
+        self._runtime_csv_cursor = cursor
+        self._records_exhausted = state["exhausted"]
+
+    def _check_blank_cursor(self, state, cursor):
+        if (not state.get("logical_records") and self._first_blank is not None
+                and cursor >= self._first_blank):
+            raise ValueError("ambiguous CSV source cursor across blank records")
 
 
 __all__ = ["CSVSampler"]

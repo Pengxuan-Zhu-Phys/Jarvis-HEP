@@ -645,13 +645,14 @@ def test_blank_csv_records_do_not_move_the_cursor(tmp_path, uuid_column):
     header = " uuid ,x,y" if uuid_column else "id,x,y"
     (tmp_path / "points.csv").write_text(header + '\n\na,0,1\n\nb,1,0\n\n')
     sampler = make_sampler(cfg)
-    assert sampler._row_count == 2
+    assert sampler._row_count == (2 if uuid_column else None)
     assert sampler.propose_next().opera_params["x"] == 0
     state = sampler.checkpoint_state()
     restored = make_sampler(cfg)
     restored.restore_checkpoint(state)
     assert restored.propose_next().opera_params["x"] == 1
     assert restored.propose_next() is None
+    assert restored._row_count == 2
     state["source_state"].pop("logical_records")
     with pytest.raises(ValueError, match="ambiguous"):
         make_sampler(cfg).restore_checkpoint(state)
@@ -704,3 +705,11 @@ def test_legacy_uuid_matches_selected_source_and_rejects_foreign_row(tmp_path, m
     with pytest.raises(ValueError, match="differs from source"):
         reconcile_legacy(tmp_path, {"sampler_state": state}, method.lower(),
                          expected=legacy_ids(cfg, path, state))
+
+
+def test_no_uuid_csv_does_not_parse_records_at_startup(tmp_path, monkeypatch):
+    from jarvishep2.sampling.csv_sampler import CSVSampler
+    cfg = config(tmp_path, "CSV")
+    (tmp_path / "points.csv").write_text("x,y\n1,2\n3,4\n")
+    monkeypatch.setattr(CSVSampler, "_source_rows", lambda *a, **kw: pytest.fail("extra pass"))
+    assert make_sampler(cfg)._row_count is None
