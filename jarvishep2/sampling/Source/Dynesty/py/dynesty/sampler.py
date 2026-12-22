@@ -1074,6 +1074,16 @@ class Sampler:
         if maxiter is None:
             maxiter = sys.maxsize
         self.save_bounds = save_bounds
+        # JARVIS: the local limits belong to this phase, across all resumes.
+        # Live-point setup is charged separately. Retain the original offsets
+        # so repeated cuts don't reset the budget or double-charge early calls.
+        if not resume or not hasattr(self, "_phase_start"):
+            used = self.it - 1 if resume else 0
+            calls = sum(self.saved_run["nc"][-used:]) if used else 0
+            self._phase_start = self.it - used, self.ncall - calls
+        start_it, start_calls = self._phase_start
+        maxiter -= self.it - start_it
+        maxcall -= self.ncall - start_calls
         ncall = 0
         # Check whether we're starting fresh or continuing a previous run.
         if self.it == 1 or len(self.saved_run['logl']) == 0:

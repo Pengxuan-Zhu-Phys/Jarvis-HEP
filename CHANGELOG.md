@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Carry nested sampling iteration and call budgets across repeated resumes. Refuse old in-flight dynamic batches with unprovable call limits.
 - Invalidate stale Shadow installs on verified takeover of interrupted or rebuild-pending Packs, including after Redis loss.
 - Clear proven Calculator exec failures and keep uncertain writers quarantined without stopping unrelated recovery.
 - Resume Calculator scans under a new PackID pool after local controller, Worker and subprocess checks. Preserve sampler state and published results, and release Pack reservations before recording scan completion.

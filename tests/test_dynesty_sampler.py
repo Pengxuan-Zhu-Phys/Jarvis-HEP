@@ -1545,3 +1545,68 @@ def test_nested_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeypatch):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _budget_logl(x):
+    return -float(np.sum((x - .42) ** 2) * 50.)
+
+
+def _budget_prior(x):
+    return x
+
+
+@pytest.mark.parametrize("phase,limit", [
+    ("static", "maxiter"), ("static", "maxcall"),
+    ("base", "maxiter"), ("base", "maxcall"),
+    ("batch", "maxiter_batch"), ("batch", "maxcall_batch"),
+    ("batch", "maxiter"), ("batch", "maxcall"), ("batch", "exhausted"),
+])
+@pytest.mark.filterwarnings("ignore:The sampling was stopped short")
+def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatch):
+    from jarvishep2.sampling.Source.Dynesty.py.dynesty import NestedSampler, DynamicNestedSampler
+    cls = NestedSampler if phase == "static" else DynamicNestedSampler
+
+    def build():
+        return cls(_budget_logl, _budget_prior, 2, nlive=20,
+                   rstate=np.random.default_rng(11))
+
+    kw = dict(print_progress=False)
+    if phase == "static":
+        kw.update(dlogz=1e-10)
+    else:
+        kw.update(dlogz_init=1e-10, maxbatch=0)
+    if phase == "batch":
+        kw.update(maxiter_init=24, maxbatch=2, use_stop=False, nlive_batch=12)
+        if limit == "exhausted":
+            kw.update(maxcall_batch=50)
+        else:
+            kw[limit] = dict(maxiter_batch=18, maxcall_batch=130, maxiter=63, maxcall=220)[limit]
+    else:
+        kw[limit] = 16
+    expected = build()
+    expected.run_nested(**kw)
+    actual = build()
+
+    class Cut(Exception):
+        pass
+
+    def save(engine, *args):
+        if phase == "batch":
+            if (engine.batch_sampler is None
+                    or (attempt and limit != "exhausted" and engine.batch_sampler.it < 3)):
+                return
+        elif engine.it < 8:
+            return
+        raise Cut(pickle.dumps(engine))
+
+    for attempt in range(2):
+        with monkeypatch.context() as patch:
+            patch.setattr(type(actual), "save", save)
+            with pytest.raises(Cut) as error:
+                actual.run_nested(**kw, resume=bool(attempt), checkpoint_every=0.,
+                                  checkpoint_file=str(tmp_path / "native"))
+        actual = pickle.loads(error.value.args[0])
+    actual.run_nested(**kw, resume=True)
+    assert (actual.it, actual.ncall) == (expected.it, expected.ncall)
+    np.testing.assert_array_equal(actual.results.samples, expected.results.samples)
+    np.testing.assert_array_equal(actual.results.logz, expected.results.logz)

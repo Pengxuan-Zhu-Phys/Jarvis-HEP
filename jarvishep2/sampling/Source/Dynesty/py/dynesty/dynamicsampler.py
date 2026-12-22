@@ -1385,14 +1385,16 @@ class DynamicSampler:
             # sampler and we need to make sure we translate one to another
             maxcall_left = maxcall - ncall
             maxiter_left = maxiter - niter
+            # Save before even the first setup yield. The inner sampler tracks
+            # its own phase usage, independent of the outer batch allocation.
+            batch_sampler._batch_budget = maxiter, maxcall, niter, ncall
         else:
             batch_sampler = self.batch_sampler
             it0 = batch_sampler.it0
             logl_min, logl_max = self.new_logl_min, self.new_logl_max
-            maxcall_left = maxcall
-            maxiter_left = maxiter
-            # I have decided that maxcall/maxiter_left will not be preserved
-            # if interrupted and resumed
+            maxiter, maxcall, setup_iters, setup_calls = batch_sampler._batch_budget
+            maxcall_left = maxcall - setup_calls
+            maxiter_left = maxiter - setup_iters
 
         for _ in range(len(batch_sampler.first_points)):
             yield batch_sampler.first_points.pop(0)
@@ -1854,6 +1856,9 @@ class DynamicSampler:
         ncall = self.ncall
 
         niter = self.it - 1
+        if resume and self.internal_state == DynamicSamplerStatesEnum.INBASE:
+            # run_nested counts yielded calls, excluding live-point setup.
+            ncall = self.sampler.ncall - self.sampler.nlive
         logl_bounds = (-np.inf, np.inf)
         maxcall_init = min(maxcall_init, maxcall)  # set max calls
         maxiter_init = min(maxiter_init, maxiter)  # set max iterations
@@ -1930,7 +1935,18 @@ class DynamicSampler:
                 res = self.results
                 mcall = min(maxcall - ncall, maxcall_batch)
                 miter = min(maxiter - niter, maxiter_batch)
-                if mcall > 0 and miter > 0 and use_stop:
+                if resume and self.batch_sampler is not None:
+                    # Admission and the stopping function already ran. Resume
+                    # even at the last allowed iteration to drain live points.
+                    batch = self.batch_sampler
+                    if not hasattr(batch, "_batch_budget"):
+                        if maxcall < sys.maxsize or maxcall_batch < sys.maxsize:
+                            raise ValueError("legacy dynamic batch lacks call budget evidence")
+                        batch._batch_budget = (min(maxiter - (batch.it0 - 1), maxiter_batch),
+                                               maxcall_batch, batch.nlive, 0)
+                    miter, mcall = batch._batch_budget[:2]
+                    stop, stop_val = False, np.nan
+                elif mcall > 0 and miter > 0 and use_stop:
                     if self.use_pool_stopfn:
                         mapper = self.mapper
                     else:
@@ -2100,7 +2116,9 @@ class DynamicSampler:
         if mode == 'manual' and logl_bounds is None:
             raise RuntimeError(
                 "logl_bounds need to be specified for manual mode")
-        if mode == 'auto' or mode == 'weight':
+        if resume and self.batch_sampler is not None:
+            logl_bounds = self.new_logl_min, self.new_logl_max
+        elif mode == 'auto' or mode == 'weight':
             logl_bounds = wt_function(res, wt_kwargs)
         # this is just for printing
         if logl_bounds is None:
@@ -2113,6 +2131,9 @@ class DynamicSampler:
         # If we have either likelihood calls or iterations remaining,
         # add our new batch of live points.
         ncall, niter, n = self.ncall, self.it - 1, self.batch
+        if resume and self.batch_sampler is not None:
+            # Match the uninterrupted loop, which starts before batch setup.
+            ncall -= self.batch_sampler._batch_budget[3]
         if checkpoint_file is not None:
             # if checkpoint_every is provided we are assuming we are
             # running externally otherwise we are being run from run_nested
