@@ -4,13 +4,24 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
-- Remove obsolete Factory and archive shims, the unused executor comparison script and the test-only Pack recovery shortcut. Managed recovery and archive tests now exercise the production paths.
-- Skip shared-mode ordering queries for the last eligible Calculator and preserve pack acquisition and YAML tie order.
-- Default the Factory monitor to 2 Hz and reuse one managed Calculator snapshot per frame for counts, quarantine and owners. Explicit refresh rates are preserved.
-- Read the Sample monitor subscription in the existing busy heartbeat. Unsubscribed Workers no longer send separate monitor queries per point.
-- Publish busy once at task claim while preserving periodic heartbeats and direct Worker calls.
-- Clear a dead Worker’s PID and birth time once its Calculator group exits. A reused process group ID no longer delays sibling recovery.
-- On Worker retry, move the previous @Sdir to a hidden .retry-* directory outside numbered buckets before using the same Sample UUID.
+- Prevent a retried Sample from reading stale output. After all previous
+  writers exit, the Worker starts with a clean `@Sdir` and keeps the original
+  UUID and bucket. With Sample storage enabled, the previous directory remains
+  under `SAMPLE/.retry-*` for diagnosis and is excluded from bucket archives.
+- Clear each dead Worker's Calculator PID and start time only after its
+  process group exits. Reuse of that group ID can no longer delay recovery
+  of other Packs held by the same Worker.
+- Reduce per-Sample Redis traffic. Workers publish `busy` once at task claim
+  and check the Sample monitor subscription in the same transaction.
+  Periodic heartbeats continue during long calculations.
+- Lower the default Factory snapshot rate from 120 Hz to 2 Hz. Explicit
+  refresh rates still apply. Each monitor frame reads Calculator occupancy,
+  quarantine counts and PackID owners together.
+- Skip ranking queries when only one shared Calculator mode remains.
+  PackID acquisition and YAML tie order are unchanged.
+- Remove obsolete Factory and archive compatibility code, the old executor
+  comparison script and the test-only Pack recovery shortcut. Recovery tests
+  now use the same ownership and writer checks as live scans.
 - Return independently drained Packs without waiting for slower sibling groups. Keep the Sample isolated until all its writers have exited.
 - After confirmed Worker death, time isolated Calculator groups independently. Verify ownership and process identity before TERM and KILL, then require writer exit before rebuilding and retrying.
 - Gate managed Calculator shell commands on PID publication. Record the session leader birth time in the existing writer slots so recovery can reject a recycled PID.
