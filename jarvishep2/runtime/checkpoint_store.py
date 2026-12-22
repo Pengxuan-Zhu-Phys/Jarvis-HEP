@@ -59,7 +59,8 @@ def capture(core, payload, requested):
     completed, failed = (int(v or 0) for v in rows[0])
     feedback = [(key, normalize_feedback_record(decode_payload(raw, codec=queue._codec)))
                 for key, items in zip(queues, rows[1:]) for raw in items]
-    payload["_cut"] = dict(marker=marker, requested=requested, captured=time.time(),
+    payload["_cut"] = dict(marker=marker, scan_id=manager.scan_id,
+                           requested=requested, captured=time.time(),
                            database=archive.database, index=archive.index,
                            samples=bool(archive.first_bucket or getattr(core.sampler, "config", {})
                                         .get("Runtime", {}).get("store_samples")),
@@ -288,7 +289,8 @@ def commit_cut(path, payload, queue, owner, parent_pid):
     if sum(s["count"] for s in shards) != cut["rows"]:
         raise ValueError("archive marker row count mismatch")
     boundary = dict(rows=cut["rows"], failed=cut["failed"], shards=shards, marker=marker,
-                    requested=cut["requested"], captured=cut["captured"], committed=time.time())
+                    scan_id=logical_scan_id(cut), requested=cut["requested"],
+                    captured=cut["captured"], committed=time.time())
     state = payload["sampler_state"]
     if "_history_end" in payload:
         end = payload.pop("_history_end")
@@ -368,6 +370,11 @@ def isolate_tail(directory, boundary):
         sync_dir(directory)
 
 
+def logical_scan_id(boundary):
+    # First-generation checkpoints used the initial lease epoch as identity.
+    return boundary.get("scan_id") or boundary["marker"].split(":")[1]
+
+
 def retire_orphan_board(queue, owner, boundary):
     """Retire a dead local Opera-only epoch. Never infer Calculator quiescence."""
     from jarvishep2.management.delivery import keys
@@ -375,13 +382,13 @@ def retire_orphan_board(queue, owner, boundary):
     from jarvishep2.queue.redis_queue import CONTROL_LOCK, _redis_text
 
     client = queue._ctrl()
-    old, epoch, pools = client.hmget(BOARD, "owner", "epoch", "pools")
-    if not old or json.loads(pools or "[]"):
+    old, epoch, pools, scan = client.hmget(BOARD, "owner", "epoch", "pools", "scan_id")
+    if not old or not epoch or json.loads(pools or "[]"):
         return
     epoch = _redis_text(epoch)
     parts = _redis_text(old).split(":", 2)
     if (len(parts) != 3 or parts[0] != os.uname().nodename or not parts[1].isdigit()
-            or epoch != boundary["marker"].split(":")[1]):
+            or _redis_text(scan or epoch) != logical_scan_id(boundary)):
         return
     try:
         os.kill(int(parts[1]), 0)
@@ -390,7 +397,8 @@ def retire_orphan_board(queue, owner, boundary):
             if redis.call('GET', KEYS[1]) == ARGV[1]
                 and redis.call('HGET', KEYS[2], 'owner') == ARGV[2]
                 and redis.call('HGET', KEYS[2], 'epoch') == ARGV[3]
+                and (redis.call('HGET', KEYS[2], 'scan_id') or ARGV[3]) == ARGV[4]
                 and (redis.call('HGET', KEYS[2], 'pools') or '[]') == '[]'
             then return redis.call('DEL', unpack(KEYS, 2)) end
             return 0
-        """, 5, CONTROL_LOCK, BOARD, PERMIT, *keys(epoch), owner, old, epoch)
+        """, 5, CONTROL_LOCK, BOARD, PERMIT, *keys(epoch), owner, old, epoch, logical_scan_id(boundary))

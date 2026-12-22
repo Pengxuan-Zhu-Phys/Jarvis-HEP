@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Carry the logical scan ID across lease epochs for repeated Opera-only crash recovery.
 - Preserve rejected legacy checkpoints and stop startup on incompatible or declined resumes.
 - Sync sealed shards in the checkpoint writer, verify workflow and SAMPLE products on resume, and save the final finite batch after workers drain.
 - Save Dynesty and MultiNest only at idle engine barriers with matching engine, pool and archive cursors. Keep legacy snapshot readers.

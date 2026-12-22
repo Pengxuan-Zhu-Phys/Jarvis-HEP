@@ -23,6 +23,7 @@ if ARGV[4]=='tick' and redis.call('HGET',KEYS[2],'started')=='1'
   and redis.call('GET',KEYS[3])~=ARGV[2] then return 0 end
 if ARGV[4]=='init' then
   if owner then return 0 end
+  redis.call('HSET',KEYS[2],'scan_id',ARGV[9])
 elseif owner~=ARGV[1] or redis.call('HGET',KEYS[2],'epoch')~=ARGV[2]
     or redis.call('HGET',KEYS[2],'version')~=ARGV[3] then return 0 end
 redis.call('HSET',KEYS[2],'owner',ARGV[1],'epoch',ARGV[2],'version',ARGV[5],
@@ -60,11 +61,12 @@ class Report:
 class GeneralManager:
     """One controller per isolated Factory run. Callers retry with the original version."""
 
-    def __init__(self, client, owner: str, *, ttl_ms: int = 10000, deferred=False):
+    def __init__(self, client, owner: str, *, ttl_ms: int = 10000, deferred=False, scan_id=None):
         if not owner or ttl_ms < 1:
             raise ValueError("owner and positive management TTL required")
         self.owner = owner
         self.epoch = uuid4().hex
+        self.scan_id = scan_id or self.epoch
         self.ttl_ms = ttl_ms
         self._lock = threading.RLock()
         self._state = State()
@@ -101,7 +103,7 @@ return 0
                 new.version,
                 new.mode,
                 ",".join(sorted(new.reasons)),
-                self.ttl_ms,
+                self.ttl_ms, self.scan_id,
             ],
         ):
             raise RuntimeError("management ownership or version lost")

@@ -48,7 +48,8 @@ class ManagerTeam:
         try:
             if self._reservation or q.get_control_lock_owner() != owner or q._ctrl().exists(BOARD):
                 raise RuntimeError("Calculator reservation unavailable")
-            manager = GeneralManager(q._ctrl(), owner, deferred=True)
+            manager = GeneralManager(q._ctrl(), owner, deferred=True,
+                                     scan_id=config.get("_checkpoint_scan_id"))
             cm = CalculatorManager(q, manager, config)
             guard = DirectoryGuard(cm)
             guard.acquire()

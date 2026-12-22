@@ -1051,9 +1051,11 @@ class _RuntimeSupervisor:
             merged_config.get("calculator_modules") or []
         )
         boundary = (getattr(core, "_resume_checkpoint_payload", None) or {}).get("_archive_boundary")
-        if isinstance(boundary, Mapping) and not merged_config["calculator_modules"]:
-            from jarvishep2.runtime.checkpoint_store import retire_orphan_board
-            retire_orphan_board(core.redis, core._control_lock_owner, boundary)
+        if isinstance(boundary, Mapping):
+            from jarvishep2.runtime.checkpoint_store import logical_scan_id, retire_orphan_board
+            merged_config["_checkpoint_scan_id"] = logical_scan_id(boundary)
+            if not merged_config["calculator_modules"]:
+                retire_orphan_board(core.redis, core._control_lock_owner, boundary)
         reserve = getattr(type(core.factory), "reserve_calculators", None)
         if reserve is not None:
             reserve(core.factory, merged_config)
