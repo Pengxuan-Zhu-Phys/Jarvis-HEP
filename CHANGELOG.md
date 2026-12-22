@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Verify legacy AdaptiveBridson UUIDs independently of completion order and include acceptance indices in new samples.
 - Track Worker writer files by device, inode and size and reject missing or substituted evidence on same-boot takeover.
 - Carry nested sampling iteration and call budgets across repeated resumes. Refuse old in-flight dynamic batches with unprovable call limits.
 - Invalidate stale Shadow installs on verified takeover of interrupted or rebuild-pending Packs, including after Redis loss.

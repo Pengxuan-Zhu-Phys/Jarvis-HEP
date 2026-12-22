@@ -230,3 +230,33 @@ def test_mcmc_repeated_cut_only_accepts_verified_pending_history(tmp_path):
         db.execute("DELETE FROM expected WHERE uid='old'")
         with pytest.raises(ValueError, match="disagreement"):
             check_window(payload, cut, db)
+
+
+@pytest.mark.parametrize("damage", [None, "foreign", "index", "duplicate", "missing"])
+def test_adaptive_legacy_accepts_only_exact_unordered_uuid_set(tmp_path, damage):
+    from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
+    from jarvishep2.io.database import SimpleHDF5Writer
+    from jarvishep2.sampling.stateless_batch import deterministic_sampler_uuid
+
+    payload = dict(sampler_state=dict(accepted_index=3, next_sample_index=3, seed=11))
+    ids = [deterministic_sampler_uuid(prefix="abridson", seed=11, sample_index=i)
+           for i in range(3)]
+    rows = [dict(uuid=ids[2]), dict(uuid=ids[0], sample_index=None, status="Failed"),
+            dict(uuid=ids[1], sample_index=1)]
+    if damage == "foreign":
+        rows[0]["uuid"] = "foreign"
+    if damage == "index":
+        rows[0]["sample_index"] = 0
+    if damage == "duplicate":
+        rows[0]["uuid"] = ids[1]
+    if damage == "missing":
+        rows.pop()
+    writer = SimpleHDF5Writer(str(tmp_path / "samples.hdf5"))
+    for record in rows:
+        writer.add_record(record)
+    if damage:
+        with pytest.raises(ValueError, match="identity|duplicate|count"):
+            reconcile_legacy(tmp_path, payload, "adaptivebridson")
+    else:
+        reconcile_legacy(tmp_path, payload, "adaptivebridson")
+        assert payload["_legacy_counts"] == {"rows": 3, "failed": 1}

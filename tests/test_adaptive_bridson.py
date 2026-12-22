@@ -1346,6 +1346,7 @@ def test_failed_evaluations_finish_generation_without_scoring_inputs(tmp_path, i
     sampler._wait_generation(timeout=2)
     assert not sampler._pending_uuids
     first, second, third = sampler._points
+    assert exhausted["sample_index"] == 0
     assert first.uuid == exhausted["uuid"]
     assert first.f is None and second.f is None
     assert third.f == pytest.approx(third.x["x"])

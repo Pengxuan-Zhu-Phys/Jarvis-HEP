@@ -51,6 +51,7 @@ def reconcile_legacy(directory, payload, method, *, expected=None):
     """Reject ambiguous history before Redis reset. Only mutate a validated copy."""
     state = payload["sampler_state"]
     finite = method in COMPLETION_METHODS
+    adaptive = method == "adaptivebridson"
     pending = {}
     limit = state.get("next_sample_index")
     if finite:
@@ -82,7 +83,8 @@ def reconcile_legacy(directory, payload, method, *, expected=None):
             if not uid or status not in ("Completed", "Failed"):
                 raise ValueError("invalid legacy DATABASE terminal record")
             idx = None if method in MCMC_METHODS else record.get("sample_index")
-            if method not in MCMC_METHODS and (type(idx) is not int or not 0 <= idx < limit):
+            if (method not in MCMC_METHODS and not (adaptive and idx is None)
+                    and (type(idx) is not int or not 0 <= idx < limit)):
                 raise ValueError("legacy DATABASE row outside checkpoint")
             if method in MCMC_METHODS and all(k in record for k in ("chain_id", "step", "stage")):
                 from jarvishep2.sampling.mcmc_sampler import mcmc_sample_uuid
@@ -90,10 +92,6 @@ def reconcile_legacy(directory, payload, method, *, expected=None):
                                             chain_id=record["chain_id"], step=record["step"],
                                             stage=record["stage"]):
                     raise ValueError("legacy MCMC identity mismatch")
-            if method == "adaptivebridson":
-                from jarvishep2.sampling.stateless_batch import deterministic_sampler_uuid
-                if uid != deterministic_sampler_uuid(prefix="abridson", seed=state["seed"], sample_index=idx):
-                    raise ValueError("legacy AdaptiveBridson identity mismatch")
             try:
                 db.execute("INSERT INTO seen VALUES (?,?)", (uid, idx))
             except sqlite3.IntegrityError as exc:
@@ -107,6 +105,15 @@ def reconcile_legacy(directory, payload, method, *, expected=None):
                 raise ValueError("legacy MCMC pending feedback cannot be reconstructed")
             rows += 1
             failed += status == "Failed"
+        if adaptive and rows == limit:
+            # Old rows have no index. Completion order and pruned cloud offsets
+            # cannot supply it. Match the full deterministic stream by UUID.
+            from jarvishep2.sampling.stateless_batch import deterministic_sampler_uuid
+            for idx in range(limit):
+                uid = deterministic_sampler_uuid(prefix="abridson", seed=state["seed"], sample_index=idx)
+                row = db.execute("SELECT idx FROM seen WHERE uid=?", (uid,)).fetchone()
+                if row is None or row[0] not in (None, idx):
+                    raise ValueError("legacy AdaptiveBridson identity mismatch")
         if finite:
             if expected is None:
                 raise ValueError("legacy checkpoint requires a verified UUID source")

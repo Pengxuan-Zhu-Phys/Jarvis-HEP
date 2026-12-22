@@ -2767,6 +2767,7 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             if self._unique_point_count() >= self._max_points:
                 break
             physical = physical_from_u(u, self.vars, self._mapper_pipeline)
+            sample_index = self._accepted_index
             uuid = self._next_uuid()
             point = LevelSetPoint(
                 u=[float(x) for x in u],
@@ -2784,6 +2785,7 @@ class AdaptiveBridsonSampler(FeedbackSampler):
                 self._cloud_changes.submitted_u_keys.add(key)
             sample = self._build_sample(np.asarray(u, dtype=np.float64))
             sample.uuid = uuid
+            sample.sample_index = sample_index
             samples.append(sample)
         return self._submit_sample_batch(samples)
 
