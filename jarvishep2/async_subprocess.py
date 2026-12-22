@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import errno
 import json
 import os
 import signal
@@ -574,6 +575,17 @@ class AsyncSubprocessScheduler:
             if slot is not None:
                 self._writer_pids[slot] = process.pid
         except OSError as exc:
+            # POSIX Popen reports the failed chdir/exec target after reaping
+            # the failed child. Pipe/transport errors without that evidence
+            # can happen after exec and must leave the sentinel intact.
+            target = "/bin/sh" if job.shell else exec_cmd[0]
+            if (job.invocation is not None and exc.filename is not None
+                    and exc.filename in (job.cwd, target)
+                    and exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EACCES,
+                                      errno.ENOEXEC, errno.EPERM, errno.E2BIG)):
+                job.invocation.not_started(job.task_id)
+                if slot is not None:
+                    self._writer_pids[slot] = 0
             fd_hint = (
                 "Likely file-descriptor pressure. Check 'ulimit -n' and lower max_concurrency."
                 if exc.errno in {23, 24}

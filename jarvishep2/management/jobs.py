@@ -23,6 +23,11 @@ class Invocation:
                 raise RuntimeError("calculator invocation closed or duplicate job")
             self._running.add(job_id)
 
+    def not_started(self, job_id):
+        """Only for a confirmed pre-exec failure."""
+        with self._lock:
+            self._running.remove(job_id)
+
     def ended(self, job_id, pid):
         # Each process was started in its own session. This check covers members
         # of that group only. Detached/remote writers need an external barrier.

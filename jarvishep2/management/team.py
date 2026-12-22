@@ -10,7 +10,7 @@ from uuid import uuid4
 from jarvishep2.management.calculators import CalculatorManager
 from jarvishep2.management.general import BOARD, GeneralManager
 from jarvishep2.management.lifetime import DirectoryGuard
-from jarvishep2.management.recovery import Recovery
+from jarvishep2.management.recovery import Recovery, UnknownWriter
 from jarvishep2.management.tasks import TaskManager
 from jarvishep2.management.workers import WorkerManager
 from jarvishep2.management.archive import ArchiveManager
@@ -33,6 +33,7 @@ class ManagerTeam:
         self.archive_manager = ArchiveManager(self)
         self._inspections = {}
         self._parked = {}
+        self._unknown_writers = set()
         self._published_mode = None
 
     def reserve_calculators(self, config):
@@ -315,7 +316,17 @@ class ManagerTeam:
 
     def _recover_parked(self):
         for ident, (worker, parked, held) in list(self._parked.items()):
-            if self.recovery.finish_parked(worker, parked, held):
+            if ident in self._unknown_writers:
+                continue
+            try:
+                finished = self.recovery.finish_parked(worker, parked, held)
+            except UnknownWriter:
+                # Keep its tasks and packs isolated. Other workers can still drain.
+                self._unknown_writers.add(ident)
+                self._logger.error("Worker %s writer unknown, keeping packs %s quarantined "
+                                   "until verified restart", ident.instance, held)
+                continue
+            if finished:
                 if self.guard.fence:
                     # finish_parked already proved all writers stopped. Avoid
                     # retaining dead PID records through a long scan and PID reuse.

@@ -69,6 +69,10 @@ class Occupant:
     seq: int
 
 
+class UnknownWriter(RuntimeError):
+    """The worker died before recording whether exec succeeded."""
+
+
 class Recovery:
     def __init__(self, workers, tasks, calculators):
         self.workers = workers
@@ -166,7 +170,7 @@ def writer_pids_stopped(pids):
         if not pid:
             continue
         if pid < 0:
-            raise RuntimeError("Worker exited during Calculator spawn, writer unknown")
+            raise UnknownWriter("Worker exited during Calculator spawn, writer unknown")
         try:
             # FileOperation is a dedicated process. Calculator jobs own
             # sessions whose descendants may outlive the session leader.

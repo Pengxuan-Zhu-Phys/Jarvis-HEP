@@ -1064,3 +1064,44 @@ def test_unpublished_reservation_requires_intact_ownership(server, tmp_path, cha
     with pytest.raises(RuntimeError):
         factory.cancel_reservation()
     assert marker.read_bytes() == expected
+
+
+@pytest.mark.parametrize("failure", ["cwd", "executable", "unknown"])
+def test_calculator_spawn_failure_tracks_only_uncertain_writers(tmp_path, monkeypatch, failure):
+    import asyncio
+    from jarvishep2.async_subprocess import (
+        AsyncSubprocessScheduler, SubprocessJob, SubprocessExecutionError,
+    )
+    from jarvishep2.management.jobs import Invocation
+
+    slots = [0, 0]
+    scheduler = AsyncSubprocessScheduler(writer_pids=slots)
+    inv = Invocation(scheduler)
+    missing = str(tmp_path / "missing")
+    job = SubprocessJob(cmd=missing if failure == "executable" else "true",
+                        cwd=missing if failure == "cwd" else None,
+                        shell=failure != "executable", invocation=inv)
+    if failure == "unknown":
+        async def uncertain(*args, **kwargs):
+            raise OSError("transport failed")
+        monkeypatch.setattr(asyncio, "create_subprocess_shell", uncertain)
+    with pytest.raises(SubprocessExecutionError):
+        asyncio.run(scheduler._run_job(job))
+    assert slots == [0, -1 if failure == "unknown" else 0]
+    assert inv.close() == (failure != "unknown")
+
+
+def test_unknown_writer_does_not_block_unrelated_retirement():
+    from unittest.mock import Mock
+    from jarvishep2.management.recovery import UnknownWriter
+
+    factory = TaskFactory({})
+    a, b = Mock(), Mock()
+    factory._parked = {a: (Mock(), Mock(), set()), b: (Mock(), Mock(), set())}
+    factory.guard = SimpleNamespace(fence=None)
+    factory.recovery = Mock()
+    factory.recovery.finish_parked.side_effect = [UnknownWriter(), True]
+    factory._recover_parked()
+    factory._recover_parked()
+    assert list(factory._parked) == [a]
+    assert factory.recovery.finish_parked.call_count == 2
