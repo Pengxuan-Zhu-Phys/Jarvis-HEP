@@ -175,15 +175,9 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         board_ttl = self._core_board_ttl_sec()
         what = f"feedback wait (generation={self._generation})"
         while self._pending_uuids:
-            remaining = wait.remaining(self._pending_uuids)
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"{type(self).__name__} feedback wait timed out "
-                    f"with {len(self._pending_uuids)} pending sample(s) "
-                    f"(generation={self._generation})"
-                )
             record, last_scan_mode, missing_since = self._await_feedback_round(
                 redis,
+                expired=wait.remaining(self._pending_uuids) <= 0,
                 queues=queues,
                 last_scan_mode=last_scan_mode,
                 missing_since=missing_since,
@@ -236,14 +230,9 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         board_ttl = self._core_board_ttl_sec()
         what = f"generation {self._generation}"
         while self._pending_uuids:
-            remaining = wait.remaining(self._pending_uuids)
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"{type(self).__name__} generation {self._generation} timed out "
-                    f"with {len(self._pending_uuids)} pending sample(s)"
-                )
             record, last_scan_mode, missing_since = self._await_feedback_round(
                 redis,
+                expired=wait.remaining(self._pending_uuids) <= 0,
                 queues=queues,
                 last_scan_mode=last_scan_mode,
                 missing_since=missing_since,
@@ -301,6 +290,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         self,
         redis: RedisQueue,
         *,
+        expired: bool,
         queues: Sequence[str] | None,
         last_scan_mode: str | None,
         missing_since: float | None,
@@ -327,9 +317,12 @@ class FeedbackSampler(CheckpointedSampler, ABC):
                     "core proc board missing (scan_mode unknown)"
                 )
         try:
-            record = redis.pull_feedback(
-                timeout=_FEEDBACK_BLPOP_CAP_SEC, queues=queues
-            )
+            # Commit publishes feedback and deletes its Calculator wait credit
+            # atomically. At the deadline a reply may already be queued.
+            if expired:
+                record = redis.pull_feedback(queues=queues, block=False)
+            else:
+                record = redis.pull_feedback(timeout=_FEEDBACK_BLPOP_CAP_SEC, queues=queues)
         except Exception as exc:
             if self._generation_interrupt_requested() or _redis_closed(exc):
                 raise RuntimeError(
@@ -337,6 +330,11 @@ class FeedbackSampler(CheckpointedSampler, ABC):
                     "scan_mode=stopping pause_reason=interrupt"
                 ) from exc
             raise
+        if expired and record is None:
+            raise TimeoutError(
+                f"{type(self).__name__} {what} timed out "
+                f"with {len(self._pending_uuids)} pending sample(s)"
+            )
         return record, last_scan_mode, missing_since
 
     def _read_core_scan_mode(self, redis: RedisQueue) -> tuple[str, str, bool]:

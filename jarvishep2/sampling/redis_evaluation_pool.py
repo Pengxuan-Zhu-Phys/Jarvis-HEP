@@ -319,11 +319,8 @@ class RedisEvaluationPool:
     def _wait_feedback(self, uuids: Sequence[str], futs: Sequence[Future]) -> list[Any]:
         """Wait for *uuids* without a background BLPOP thread.
 
-        One waiting caller holds ``_pump_lock`` and drains ``hep:feedback``,
-        dispatching records to any registered waiter. Other evolve threads
-        block on their Future. Pumping only while waiters exist avoids an
-        idle consumer stealing another pool's feedback on a shared Redis
-        (tests / sequential samplers on one queue).
+        Only one waiter reads and dispatches a reply at a time. At expiry
+        let an in-progress dispatch finish before checking the queue.
         """
         wait = DispatchWait(self.redis, max(1.0, self.timeout), uuids)
         pending = set(uuids)
@@ -336,27 +333,18 @@ class RedisEvaluationPool:
                 if not pending:
                     break
                 remaining = wait.remaining(pending)
-                if remaining <= 0:
-                    raise TimeoutError(
-                        f"RedisEvaluationPool timed out with {len(pending)} pending"
-                    )
-                if self._pump_lock.acquire(blocking=False):
+                if self._pump_lock.acquire(blocking=remaining <= 0):
                     try:
-                        while pending:
-                            self._check_worker_startup()
-                            pending.difference_update(
-                                uuid
-                                for uuid in list(pending)
-                                if self._waiter_done(uuid)
-                            )
-                            if not pending:
-                                break
-                            remaining = wait.remaining(pending)
-                            if remaining <= 0:
+                        if all(self._waiter_done(uid) for uid in pending):
+                            break
+                        if remaining <= 0:
+                            record = self.redis.pull_feedback(block=False)
+                            if record is None:
                                 raise TimeoutError(
-                                    f"RedisEvaluationPool timed out with "
-                                    f"{len(pending)} pending"
+                                    f"RedisEvaluationPool timed out with {len(pending)} pending"
                                 )
+                            self._dispatch_feedback(record)
+                        else:
                             self._pump_one_feedback(
                                 timeout=max(1, min(5, int(remaining)))
                             )

@@ -1094,6 +1094,47 @@ def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path):
     assert wait.remaining(["pending"]) < 0
 
 
+def test_queued_feedback_wins_when_calculator_wait_credit_is_removed(rig, tmp_path):
+    from jarvishep2.management.tasks import ManagedQueue
+    from jarvishep2.sampling.adaptive_bridson import AdaptiveBridsonSampler
+    from jarvishep2.runtime.dispatch_wait import DispatchWait
+
+    q, _ = rig
+    cm, (a, b, owner) = callers(rig, tmp_path)
+    pack = owner.acquire(1)
+    tasks = {}
+    for uid, caller in (("a", a), ("b", b)):
+        client = ManagedQueue(q.config, caller.identity, client=q.r)
+        q.push_task(dict(uuid=uid, u_coords=[.5]))
+        wid = str(caller.identity.worker_id)
+        tasks[uid] = client, wid, client.pull_task_to_inflight(wid)
+        assert caller.change("claim", 1, uuid=uid) == "waiting"
+
+    def finish(caller, uid):
+        client, wid, task = tasks[uid]
+        assert caller.finish(caller.acquire(1, uuid=uid)) == "released"
+        assert client.commit_inflight_result(
+            wid, task, dict(uuid=uid, status="Completed"), dict(uuid=uid, logL=0.0)
+        )
+
+    sampler = AdaptiveBridsonSampler()
+    sampler.set_redis(q)
+    sampler._pending_uuids = set(tasks)
+    assert owner.finish(pack) == "released"
+    finish(a, "a")
+    def after_feedback(record):
+        if record["uuid"] == "a":
+            finish(b, "b")
+            assert not q.r.hexists(BOARD, "calc_wait/b")
+
+    sampler._on_feedback_record = after_feedback
+    from unittest.mock import patch
+    with patch.object(DispatchWait, "remaining", side_effect=[1.0, -0.1]):
+        assert [r["uuid"] for r in sampler.wait_for_generation(timeout=1)] == ["a", "b"]
+    assert cm.summary("X")["free"] == 1
+    assert q.get_queue_lengths()["archive_queue_length"] == 2
+
+
 def test_unknown_spawn_never_clears_quarantine():
     from jarvishep2.management.recovery import Recovery
 

@@ -461,8 +461,9 @@ class _TaskBroker:
         timeout: int = 1,
         *,
         queues: Sequence[str] | None = None,
+        block: bool = True,
     ) -> dict[str, Any] | None:
-        """Blocking pop from one or more feedback lists; normalizes flat floats.
+        """Pop from the first ready feedback list, optionally without waiting.
 
         When ``queues`` is omitted, pops from the default ``hep:feedback``.
         When several keys are given, Redis returns the first non-empty list
@@ -482,13 +483,22 @@ class _TaskBroker:
                 unique_keys.append(key)
         if not unique_keys:
             unique_keys = [FEEDBACK_QUEUE]
-        if len(unique_keys) == 1:
-            raw = self._blpop(unique_keys[0], timeout=timeout)
+        if block:
+            if len(unique_keys) == 1:
+                raw = self._blpop(unique_keys[0], timeout=timeout)
+            else:
+                raw = self._blpop_many(unique_keys, timeout=float(timeout))
+            if raw is None:
+                return None
+            _, payload = raw
         else:
-            raw = self._blpop_many(unique_keys, timeout=float(timeout))
-        if raw is None:
-            return None
-        _, payload = raw
+            # BLPOP with a zero timeout would wait forever.
+            for key in unique_keys:
+                payload = self.r.lpop(key)
+                if payload is not None:
+                    break
+            else:
+                return None
         decoded = decode_payload(payload, codec=self._codec)
         if not isinstance(decoded, dict):
             raise CodecError("feedback payload must decode to a dict")

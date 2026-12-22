@@ -116,6 +116,41 @@ class FeedbackSamplerUnitTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             sampler.wait_for_generation(timeout=1.0)
 
+    def test_expired_wait_polls_only_selected_chains_without_blocking(self) -> None:
+        from jarvishep2.runtime.dispatch_wait import DispatchWait
+
+        queue = make_fakeredis_queue()
+        sampler = _ToyFeedbackSampler()
+        sampler.set_redis(queue)
+        chains = ["hep:feedback:chain:0", "hep:feedback:chain:1"]
+        sampler._register_pending("ready")
+        queue.publish_feedback({"uuid": "other", "logL": -1.0})
+        queue.publish_feedback({"uuid": "ready", "logL": -2.0}, queue=chains[1])
+        with mock.patch.object(DispatchWait, "remaining", return_value=0), \
+             mock.patch.object(queue.r, "blpop", side_effect=AssertionError("blocked")):
+            self.assertEqual(sampler.wait_for_any_feedback(timeout=1, queues=chains)["uuid"], "ready")
+            sampler._register_pending("missing")
+            with self.assertRaises(TimeoutError):
+                sampler.wait_for_any_feedback(timeout=1, queues=chains)
+        self.assertEqual(queue.pull_feedback(block=False)["uuid"], "other")
+
+    def test_pool_routes_queued_feedback_at_expiry(self) -> None:
+        from jarvishep2.runtime.dispatch_wait import DispatchWait
+        from jarvishep2.sampling.redis_evaluation_pool import RedisEvaluationPool
+
+        queue = make_fakeredis_queue()
+        pool = RedisEvaluationPool(queue, build_sample=mock.Mock())
+        futures = pool._register_waiters(["a", "b"])
+        for uid in ("b", "a"):
+            queue.publish_feedback({"uuid": uid, "logL": -1.0})
+        with mock.patch.object(DispatchWait, "remaining", return_value=-1), \
+             mock.patch.object(queue.r, "blpop", side_effect=AssertionError("blocked")):
+            self.assertEqual(pool._wait_feedback(["a"], futures[:1]), [-1.0])
+            self.assertEqual(pool._wait_feedback(["b"], futures[1:]), [-1.0])
+            with self.assertRaises(TimeoutError):
+                pool._wait_feedback(["missing"], pool._register_waiters(["missing"]))
+        pool.close()
+
     def test_unmatched_feedback_is_logged(self) -> None:
         queue = make_fakeredis_queue()
         sampler = _ToyFeedbackSampler()

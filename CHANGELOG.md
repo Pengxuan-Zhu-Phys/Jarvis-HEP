@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Check for queued feedback before timing out when a Calculator finishes
+  after a long wait for a PackID. Preserve MCMC chain routing and the
+  normal feedback path.
 - Prevent a retried Sample from reading stale output. After all previous
   writers exit, the Worker starts with a clean `@Sdir` and keeps the original
   UUID and bucket. With Sample storage enabled, the previous directory remains

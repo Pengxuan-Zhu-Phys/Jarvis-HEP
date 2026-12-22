@@ -318,6 +318,21 @@ def test_checkpoint_and_restore_never_read_database_state(tmp_path, monkeypatch)
     assert core._resumed_record_base() == 0
 
 
+def test_completion_arriving_during_deadline_check_is_consumed(tmp_path):
+    from unittest.mock import Mock
+
+    sampler = make_sampler(config(tmp_path, "Random", enabled=False))
+    point = sampler.propose_next()
+    queue = ReverseQueue(1, sampler)
+    sampler.set_redis(queue)
+    sampler._feedback_wait = Mock()
+    sampler._feedback_wait.remaining.return_value = -1
+    queue.poll_feedback_batch = Mock(side_effect=[[], [terminal(point)]])
+    sampler._sampling_tick()
+    assert sampler._completed_count == 1 and not sampler._unfinished
+    sampler._feedback_wait.restart.assert_called_once()
+
+
 def test_bad_counters_or_feedback_do_not_silently_advance(tmp_path):
     sampler = make_sampler(config(tmp_path, "Random"))
     sample = sampler.propose_next()
