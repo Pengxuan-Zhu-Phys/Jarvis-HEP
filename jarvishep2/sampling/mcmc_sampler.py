@@ -46,7 +46,7 @@ from jarvishep2.sampling.Source.MCMC.config_contract import (
 )
 from jarvishep2.sampling.Source.MCMC.mcmc_chain import MCMCChain
 from jarvishep2.sampling.feedback_sampler import FeedbackSampler
-from jarvishep2.sampling.runtime_checkpoint import operas_constants_fingerprint, stable_json_hash
+from jarvishep2.sampling.runtime_checkpoint import checkpoint_integrity
 from jarvishep2.sampling.sample_checkpoint import FORMAT, VERSION, config_identity
 from jarvishep2.sampling.sampling_utils import evaluate_selection, physical_from_u
 from jarvishep2.sampling.variables import load_variables
@@ -608,11 +608,7 @@ class MCMCBaseSampler(FeedbackSampler):
         self._checkpoint_file = checkpoint_file
         self._pickle_writer = writer
         self._config_id = config_identity(self.config)
-        constants = operas_constants_fingerprint()
-        self._checkpoint_integrity = {
-            "unit_execution": (self.config.get("_unit_execution") or {}).get("execution_identity"),
-            "operas_constants_hash": stable_json_hash(constants) if constants is not None else None,
-        }
+        self._checkpoint_integrity = checkpoint_integrity(self.config)
         self.save_checkpoint(force=True)
 
     def save_checkpoint(self, *, force: bool = False) -> bool:

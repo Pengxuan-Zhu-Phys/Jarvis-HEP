@@ -30,7 +30,7 @@ from jarvishep2.Sampling.redis_evaluation_pool import RedisEvaluationPool
 from jarvishep2.distributor import Distributor, STATELESS_METHODS
 from jarvishep2.redis_queue import make_fakeredis_queue
 from jarvishep2.sample import Sample
-from jarvishep2.sampling.runtime_checkpoint import atomic_write_bytes
+from jarvishep2.sampling.sample_checkpoint import atomic_write_bytes
 
 
 class JarvisUuidHelpersTests(unittest.TestCase):

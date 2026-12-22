@@ -1,4 +1,4 @@
-"""StateSaver file durability and preservation of the previous recovery point."""
+"""Fixed point dataset durability and preservation of the previous recovery point."""
 
 import fcntl
 import os
@@ -7,13 +7,13 @@ import stat
 
 import pytest
 
-from jarvishep2.sampling import runtime_checkpoint as checkpoint
+from jarvishep2.sampling import sample_checkpoint as checkpoint
 
 
 def test_checkpoint_fsync_precedes_atomic_replace_and_syncs_directory(
     tmp_path, monkeypatch
 ):
-    path = tmp_path / "state.pkl"
+    path = tmp_path / "points-test.pickle"
     events = []
     real_fsync, real_replace = os.fsync, os.replace
     root = os.path.realpath(tmp_path)
@@ -59,7 +59,7 @@ def test_checkpoint_fsync_precedes_atomic_replace_and_syncs_directory(
 
     monkeypatch.setattr(checkpoint.os, "fsync", fsync)
     monkeypatch.setattr(checkpoint.os, "replace", replace)
-    checkpoint.atomic_pickle_dump(str(path), {"cursor": 12})
+    checkpoint.atomic_pickle(str(path), {"cursor": 12})
     assert pickle.loads(path.read_bytes()) == {"cursor": 12}
     assert events == (
         ["file", "replace", "directory"] if os.name == "posix" else ["file", "replace"]
@@ -79,11 +79,11 @@ def test_failed_state_save_preserves_previous_file_and_cleans_temp(subtests, tmp
     for stage, (owner, name) in stages.items():
         with subtests.test(stage=stage), pytest.MonkeyPatch.context() as monkeypatch:
             tmp_path = tmp_path_factory.mktemp("case")
-            path = tmp_path / "state.pkl"
-            checkpoint.atomic_pickle_dump(str(path), {"cursor": 12})
+            path = tmp_path / "points-test.pickle"
+            checkpoint.atomic_pickle(str(path), {"cursor": 12})
             before = path.read_bytes()
             monkeypatch.setattr(owner, name, fail)
             with pytest.raises(OSError, match="injected save failure"):
-                checkpoint.atomic_pickle_dump(str(path), {"cursor": 24})
+                checkpoint.atomic_pickle(str(path), {"cursor": 24})
             assert path.read_bytes() == before
             assert list(tmp_path.iterdir()) == [path]

@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Remove the retired distributed checkpoint builder and its missing-fingerprint fallback. Test Mapper drift through the SQLite reader and atomic dataset writes through the live codec.
 - Clear only the failed Calculator job’s invocation if command preparation, opening logs or writer slot allocation fails before spawning.
 - Check SAMPLE product metadata across local directories and numbered archives. Reject conflicting copies and refresh the archive inventory during concurrent packing.
 - Use Dynesty’s cumulative likelihood calls for batch admission, including live-point setup. Finish already admitted work across restarts without charging returned live points twice.

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import math
 import pickle
+import tempfile
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -15,13 +17,10 @@ from jarvishep2.mapper import (
     MapperPipeline,
     build_mapper,
     build_mapper_spec_from_config,
-    mapper_block_fingerprint,
 )
 from jarvishep2.plot_scene import resolve_plot_axis_keys
 from jarvishep2.Sampling.runtime_checkpoint import (
-    build_payload,
-    build_run_spec,
-    check_mapper_fingerprint,
+    checkpoint_integrity,
     check_operas_constants_fingerprint,
     operas_constants_fingerprint,
     stable_json_hash,
@@ -219,38 +218,20 @@ class MapperValidationTests(unittest.TestCase):
 
 
 class MapperCheckpointAndPlotTests(unittest.TestCase):
-    def test_mapper_hash_in_checkpoint_payload(self) -> None:
-        card = _base_card(with_mapper=True)
-        run_spec = build_run_spec(
-            config=card,
-            scan_name="mapper-unit",
-            task_root="/tmp",
-            task_result_dir="/tmp/out",
-            sampler_name="Bridson",
-        )
-        payload = build_payload(run_spec=run_spec, sampler_state={"index": 0})
-        integrity = payload["integrity"]
-        self.assertIn("mapper_hash", integrity)
-        expected = stable_json_hash(mapper_block_fingerprint(card))
-        self.assertEqual(integrity["mapper_hash"], expected)
-
     def test_resume_refuses_changed_mapper(self) -> None:
+        from jarvishep2.runtime.checkpoint_store import publish
+        from jarvishep2.sampling.sample_checkpoint import FORMAT, VERSION, config_identity, load_runtime
+
         card = _base_card(with_mapper=True)
-        run_spec = build_run_spec(
-            config=card,
-            scan_name="mapper-unit",
-            task_root="/tmp",
-            task_result_dir="/tmp/out",
-            sampler_name="Bridson",
-        )
-        payload = build_payload(run_spec=run_spec, sampler_state={"index": 0})
-        ok, _ = check_mapper_fingerprint(payload, card)
-        self.assertTrue(ok)
-        changed = _base_card(with_mapper=True)
-        changed["Sampling"]["Mapper"] = _mapper_list(("x", "sin(t)"), ("y", "sin(t)"))
-        ok2, reason = check_mapper_fingerprint(payload, changed)
-        self.assertFalse(ok2)
-        self.assertIn("Mapper", reason)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "checkpoint.sqlite")
+            publish(path, dict(format=FORMAT, version=VERSION, method="bridson",
+                               config_id=config_identity(card), sampler_state={"index": 0}),
+                    dict(scan_id="mapper", rows=0, failed=0, shards=[]))
+            self.assertEqual(load_runtime(path, card)["sampler_state"]["index"], 0)
+            card["Sampling"]["Mapper"] = _mapper_list(("x", "sin(t)"), ("y", "sin(t)"))
+            with self.assertRaisesRegex(ValueError, "configuration differs"):
+                load_runtime(path, card)
 
     def test_plot_axes_prefer_mapper_names(self) -> None:
         card = _base_card(with_mapper=True)
@@ -312,14 +293,7 @@ class MapperOperasIntegrationTests(unittest.TestCase):
 
     def test_operas_constants_hash_in_checkpoint(self) -> None:
         card = _base_card(with_mapper=True)
-        run_spec = build_run_spec(
-            config=card,
-            scan_name="mapper-unit",
-            task_root="/tmp",
-            task_result_dir="/tmp/out",
-            sampler_name="Bridson",
-        )
-        payload = build_payload(run_spec=run_spec, sampler_state={"index": 0})
+        payload = {"integrity": checkpoint_integrity(card)}
         integrity = payload["integrity"]
         self.assertIn("operas_constants_hash", integrity)
         fp = operas_constants_fingerprint()
@@ -334,14 +308,7 @@ class MapperOperasIntegrationTests(unittest.TestCase):
 
     def test_operas_constants_hash_refuses_drift(self) -> None:
         card = _base_card(with_mapper=True)
-        run_spec = build_run_spec(
-            config=card,
-            scan_name="mapper-unit",
-            task_root="/tmp",
-            task_result_dir="/tmp/out",
-            sampler_name="Bridson",
-        )
-        payload = build_payload(run_spec=run_spec, sampler_state={"index": 0})
+        payload = {"integrity": checkpoint_integrity(card)}
         # Simulate Operas drift by rewriting stored hash.
         payload["integrity"]["operas_constants_hash"] = "0" * 64
         ok, reason = check_operas_constants_fingerprint(payload)
@@ -352,14 +319,7 @@ class MapperOperasIntegrationTests(unittest.TestCase):
     def test_operas_unavailable_skips_fingerprint_not_refuse(self) -> None:
         """D23.13: missing Operas must not look like constant drift."""
         card = _base_card(with_mapper=True)
-        run_spec = build_run_spec(
-            config=card,
-            scan_name="mapper-unit",
-            task_root="/tmp",
-            task_result_dir="/tmp/out",
-            sampler_name="Bridson",
-        )
-        payload = build_payload(run_spec=run_spec, sampler_state={"index": 0})
+        payload = {"integrity": checkpoint_integrity(card)}
         # Real hash present; simulate resume-time Operas outage.
         if payload["integrity"].get("operas_constants_hash") is None:
             payload["integrity"]["operas_constants_hash"] = "ab" * 32

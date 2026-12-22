@@ -6,13 +6,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import pickle
 import threading
-import tempfile
 import time
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
-from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -21,50 +17,10 @@ from jarvishep2.calculator_pools import register_calculator_pools
 from jarvishep2.redis_queue import RedisQueue
 from jarvishep2.sampling.sample_checkpoint import METHODS as CHECKPOINT_RESUME_METHODS
 
-CHECKPOINT_FORMAT = "jarvis-hep.v2-distributed"
-CHECKPOINT_VERSION = 1
-
 CHECKPOINT_HEARTBEAT_SEC = 30.0
 RESUME_PROMPT = (
     "Detected checkpoint file. Stop and keep it for later? [y/N] (default: resume in 30s): "
 )
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _atomic_write(path: str, write: Any, *, prefix: str) -> None:
-    directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            write(handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        if os.name == "posix":
-            directory_fd = os.open(directory, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def atomic_pickle_dump(path: str, payload: Mapping[str, Any]) -> None:
-    _atomic_write(
-        path,
-        lambda handle: pickle.dump(dict(payload), handle, protocol=pickle.HIGHEST_PROTOCOL),
-        prefix=".state-",
-    )
-
-
-def atomic_write_bytes(path: str, data: bytes) -> None:
-    """Replace *path* with *data*; fsync the file and its directory."""
-    _atomic_write(path, lambda handle: handle.write(data), prefix=f".{os.path.basename(path)}-")
 
 
 def _json_safe(value: Any) -> Any:
@@ -90,26 +46,12 @@ def stable_json_hash(payload: Any) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
-def sampling_fingerprint(config: Mapping[str, Any] | None) -> str:
-    """Bind a cursor to sampling inputs, excluding runtime worker settings."""
-    sampling = (config or {}).get("Sampling") or {}
-    return stable_json_hash(sampling)
-
-
 def uses_checkpoint_resume_protocol(config: Mapping[str, Any] | None) -> bool:
     sampling = (config or {}).get("Sampling") or {}
     method = sampling.get("Method") if isinstance(sampling, Mapping) else None
     from jarvishep2.sampler_catalog import is_plugin
 
     return str(method or "").strip().lower() in CHECKPOINT_RESUME_METHODS or is_plugin(method)
-
-
-def check_sampling_fingerprint(payload: Mapping[str, Any], config: Mapping[str, Any] | None) -> tuple[bool, str]:
-    integrity = payload.get("integrity") or {}
-    stored = integrity.get("sampling_hash") if isinstance(integrity, Mapping) else None
-    if stored != sampling_fingerprint(config):
-        return False, "Sampling card (Bounds, Variables or selection) changed or checkpoint lacks its fingerprint"
-    return True, "ok"
 
 
 def array_fingerprint(points: np.ndarray) -> str:
@@ -185,25 +127,6 @@ def checkpoint_path(
     return os.path.join(root, filename)
 
 
-def build_run_spec(
-    *,
-    config: Mapping[str, Any] | None,
-    scan_name: str,
-    task_root: str,
-    task_result_dir: str,
-    sampler_name: str,
-    worker_parallel: int = 0,
-) -> dict[str, Any]:
-    return {
-        "normalized_config": deepcopy(dict(config or {})),
-        "scan_name": str(scan_name),
-        "task_root": str(task_root),
-        "task_result_dir": str(task_result_dir),
-        "sampler_method": str(sampler_name),
-        "worker_parallel": int(worker_parallel),
-    }
-
-
 def operas_constants_fingerprint() -> dict[str, float] | None:
     """Stable name→value table of Jarvis-Operas constants for resume integrity (D23.8).
 
@@ -223,82 +146,13 @@ def operas_constants_fingerprint() -> dict[str, float] | None:
     return {str(name): float(value) for name, value in sorted(table.items())}
 
 
-def build_payload(
-    *,
-    run_spec: Mapping[str, Any],
-    sampler_state: Mapping[str, Any],
-    persistence: Mapping[str, Any] | None = None,
-    reason: str = "",
-    safe_barrier_confirmed: bool = True,
-) -> dict[str, Any]:
-    created_at = utc_now_iso()
-    from jarvishep2.mapper import mapper_block_fingerprint
-
-    normalized = run_spec.get("normalized_config") or {}
-    constants_fp = operas_constants_fingerprint()
-    integrity = {
-        "sampling_hash": sampling_fingerprint(normalized),
-        "variable_signature": list(
-            (normalized.get("Sampling") or {}).get("Variables", []) or []
-        ),
-        # D22.5: Mapper text fingerprint — resume refuses when derive changes.
-        "mapper_hash": stable_json_hash(mapper_block_fingerprint(normalized)),
-        # D23.8: Operas constant *values* live outside the card; fingerprint them
-        # separately so resume can report "Operas changed" vs "Mapper changed".
-        # None when Operas is unavailable at write time (omit verification later).
-        "operas_constants_hash": (
-            stable_json_hash(constants_fp) if constants_fp is not None else None
-        ),
-        "safe_barrier_confirmed": bool(safe_barrier_confirmed),
-        "checkpoint_reason": str(reason or ""),
-    }
-    if normalized.get("_unit_execution"):
-        integrity["unit_execution"] = normalized["_unit_execution"]["execution_identity"]
+def checkpoint_integrity(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind MCMC snapshots to unit and Operas inputs at setup time."""
+    constants = operas_constants_fingerprint()
     return {
-        "format": CHECKPOINT_FORMAT,
-        "version": CHECKPOINT_VERSION,
-        "created_at_utc": created_at,
-        "timestamp_utc": created_at,
-        "run_spec": dict(run_spec),
-        "sampler_state": dict(sampler_state),
-        "persistence": dict(persistence or {}),
-        "integrity": integrity,
+        "unit_execution": (config.get("_unit_execution") or {}).get("execution_identity"),
+        "operas_constants_hash": stable_json_hash(constants) if constants is not None else None,
     }
-
-
-def check_mapper_fingerprint(
-    payload: Mapping[str, Any],
-    config: Mapping[str, Any] | None,
-) -> tuple[bool, str]:
-    """Refuse resume when Sampling.Mapper (or Variables) changed since checkpoint.
-
-    Legacy checkpoints without ``integrity.mapper_hash`` are treated as an empty
-    Mapper so adding a Mapper after the fact is still a hard reject (D22.5).
-    """
-    from jarvishep2.mapper import mapper_block_fingerprint
-
-    integrity = payload.get("integrity") if isinstance(payload.get("integrity"), Mapping) else {}
-    stored = integrity.get("mapper_hash")
-    current = stable_json_hash(mapper_block_fingerprint(config or {}))
-    if stored is None:
-        # Pre-D22.5 checkpoint: only refuse if the current card has a Mapper.
-        current_block = mapper_block_fingerprint(config or {})
-        if current_block.get("mapper"):
-            return (
-                False,
-                "Mapper fingerprint missing from checkpoint but Sampling.Mapper "
-                "is set on the current card — refuse resume (mapper may have changed). "
-                "Start a fresh scan (omit --resume) or restore the original card.",
-            )
-        return True, "ok"
-    if str(stored) != str(current):
-        return (
-            False,
-            "Sampling.Mapper (or Variables used by the mapper) changed since the "
-            "checkpoint was written; resume would rebind uuid → coordinates. "
-            "Start a fresh scan (omit --resume) or restore the original Mapper.",
-        )
-    return True, "ok"
 
 
 def check_operas_constants_fingerprint(
@@ -327,7 +181,7 @@ def check_operas_constants_fingerprint(
             "operas_constants_hash (resume continues without this check)",
         )
     if stored is None:
-        # Pre-D23.8 checkpoint, or write-time Operas outage: allow resume.
+        # Operas was unavailable when this snapshot was written.
         return True, "ok"
     current = stable_json_hash(current_fp)
     if str(stored) != str(current):
@@ -452,20 +306,13 @@ class CheckpointHeartbeat:
 
 
 __all__ = [
-    "CHECKPOINT_FORMAT",
     "CHECKPOINT_HEARTBEAT_SEC",
-    "CHECKPOINT_VERSION",
     "CheckpointHeartbeat",
     "RESUME_PROMPT",
-    "build_payload",
-    "build_run_spec",
-    "check_mapper_fingerprint",
-    "check_sampling_fingerprint",
     "uses_checkpoint_resume_protocol",
-    "atomic_write_bytes",
-    "sampling_fingerprint",
     "array_fingerprint",
     "file_fingerprint",
+    "checkpoint_integrity",
     "check_operas_constants_fingerprint",
     "operas_constants_fingerprint",
     "checkpoint_path",
