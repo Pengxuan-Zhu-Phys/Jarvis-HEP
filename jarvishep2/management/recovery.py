@@ -214,11 +214,11 @@ class Recovery:
         return groups
 
     @staticmethod
-    def writers_stopped(worker):
+    def writers_stopped(worker, *, active_slots=()):
         """Observe only after exit. Never signal a PID or release on a timeout."""
         if worker.is_alive() or worker._writer_pids is None:
             return False
-        return writer_pids_stopped(worker._writer_pids)
+        return writer_pids_stopped(worker._writer_pids, active_slots=active_slots, clear_file_op=True)
 
     def finish_parked(self, worker, parked, held):
         if worker.is_alive():
@@ -237,15 +237,9 @@ class Recovery:
                     worker._writer_pids[group.slot] = 0
                     worker._writer_pids.births[group.slot] = 0
                     del groups[claim]
-        if groups:
-            # Never release a sibling while FileOperation or an untracked
-            # writer might still touch it. Exclude only known active groups.
-            active = {group.slot for group in groups.values()}
-            others = [0 if i in active else pid
-                      for i, pid in enumerate(worker._writer_pids)]
-            if not writer_pids_stopped(others):
-                return False
-        elif not self.writers_stopped(worker):
+        # FileOperation and untracked writers still block sibling restoration.
+        active = {group.slot for group in groups.values()} if groups else ()
+        if not self.writers_stopped(worker, active_slots=active):
             return False
         for slot in held.difference(groups or ()):
             if not self._change(ident, slot.pool, "restore", slot.pack, slot.seq, parked=parked):
@@ -272,18 +266,24 @@ class Recovery:
         return self.workers.retire(worker)
 
 
-def writer_pids_stopped(pids):
+def writer_pids_stopped(pids, *, active_slots=(), clear_file_op=False):
     """Only inspect after the Worker has exited or been fenced out."""
     for index, pid in enumerate(pids):
         if not pid:
             continue
         if pid < 0:
             raise UnknownWriter("Worker exited during Calculator spawn, writer unknown")
+        if index and index in active_slots:
+            continue
         try:
             # FileOperation is a dedicated process. Calculator jobs own
             # sessions whose descendants may outlive the session leader.
             (os.killpg if index else os.kill)(pid, 0)
         except ProcessLookupError:
+            # A dead Worker cannot start another file service. Retire its PID
+            # before a slower Calculator exits. Restart evidence is read-only.
+            if index == 0 and clear_file_op:
+                pids[0] = 0
             continue
         return False
     return True

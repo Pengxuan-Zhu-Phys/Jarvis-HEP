@@ -1287,10 +1287,11 @@ def test_independent_pack_deadlines_and_file_operation_barrier(rig, tmp_path, mo
     assert list(slots) == [100, 0, 102] and list(slots.births) == [0, 0, 2]
     running.remove(100)
     assert not recovery.finish_parked(worker, parked, held)
+    assert slots[0] == 0
     assert cm.summary("A")["free"] == cm.summary("B")["quarantined"] == 1
     assert {slot.pool for slot in held} == {"B"}
     running.remove(102)
-    running.add(101)  # The OS reused A's former group ID.
+    running.update({100, 101})  # Reused FileOperation PID and A's old group ID.
     assert recovery.finish_parked(worker, parked, held)
     assert cm.summary("B")["free"] == 1
 

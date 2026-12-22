@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Retire a dead Worker's FileOperation PID once the service has exited.
+  Reusing that PID no longer delays Pack recovery or Sample retries.
 - Check for queued feedback before timing out when a Calculator finishes
   after a long wait for a PackID. Preserve MCMC chain routing and the
   normal feedback path.
