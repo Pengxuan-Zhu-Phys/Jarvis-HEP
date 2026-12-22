@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Validate pending MCMC feedback across successive restarts against its verified archive prefix.
 - Drive SQLite snapshot requests from the manager and detect nonresponsive idle writers.
 - Protect sealed scans from rollback when the last asynchronous checkpoint lags completion.
 - Keep directory products valid when SAMPLE buckets are packed.

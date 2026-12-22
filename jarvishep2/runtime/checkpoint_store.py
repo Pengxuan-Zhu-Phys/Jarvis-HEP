@@ -87,7 +87,12 @@ def capture(core, payload, requested):
     completed, failed = (int(v or 0) for v in rows[0])
     feedback = [(key, normalize_feedback_record(decode_payload(raw, codec=queue._codec)))
                 for key, items in zip(queues, rows[1:]) for raw in items]
-    payload["_cut"] = dict(marker=marker, scan_id=manager.scan_id,
+    # Only the previous verified snapshot can vouch for a historical result.
+    replay = getattr(core, "_checkpoint_replay_uuids", frozenset())
+    if replay:
+        replay = replay.intersection(payload["sampler_state"].get("pending", {}))
+        core._checkpoint_replay_uuids = replay
+    payload["_cut"] = dict(marker=marker, scan_id=manager.scan_id, replay=replay,
                            requested=requested, captured=time.time(),
                            database=archive.database, index=archive.index,
                            samples=bool(archive.first_bucket or getattr(core.sampler, "config", {})
@@ -183,9 +188,11 @@ def check_window(payload, cut, db):
     if len(feedback) != len(cut["feedback"]) or not feedback.issubset(pending):
         raise ValueError("feedback outside checkpoint window")
     for uid in pending:
-        hit = db.execute("SELECT 1 FROM expected WHERE uid=? AND digest IS NOT NULL AND rowid<=?",
+        historical = uid in cut.get("replay", ())
+        condition = "digest IS NULL" if historical else "digest IS NOT NULL"
+        hit = db.execute(f"SELECT 1 FROM expected WHERE uid=? AND {condition} AND rowid<=?",
                          (uid, cut["rows"])).fetchone()
-        if bool(hit) != (uid in feedback):
+        if (historical and not hit) or bool(hit) != (uid in feedback):
             raise ValueError("archive/feedback disagreement at checkpoint")
     if "unfinished" in state:
         for _, item in cut["feedback"]:

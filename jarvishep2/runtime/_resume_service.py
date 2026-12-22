@@ -159,6 +159,7 @@ class _ResumeService:
         core._resume_policy = "fresh"
         core._resume_checkpoint_payload = None
         core._resume_checkpoint_source = None
+        core._checkpoint_replay_uuids = frozenset()
         from jarvishep2.sampling.runtime_checkpoint import stable_json_hash
         # Hash the loaded card before runtime installation adds per-run paths.
         deps = {key: value for key, value in (core.config.get("LibDeps") or {}).items()
@@ -511,6 +512,10 @@ class _ResumeService:
                     state, legacy=core._resume_checkpoint_payload.get("format") != SAMPLE_CHECKPOINT_FORMAT,
                 )
                 target._checkpoint_feedback = core._resume_checkpoint_payload.get("replay_feedback", ())
+                if "_archive_boundary" in core._resume_checkpoint_payload:
+                    core._checkpoint_replay_uuids = frozenset(
+                        record["uuid"] for _, record in target._checkpoint_feedback
+                    )
                 return True
             prepare_points = getattr(target, "prepare_resume_points", None)
             try:

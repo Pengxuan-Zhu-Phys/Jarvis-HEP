@@ -209,3 +209,24 @@ def test_archive_completion_protects_against_stale_final_snapshot(tmp_path):
     with pytest.raises(ValueError, match="already completed"):
         completed_outcome(core)
     assert path.exists()
+
+
+def test_mcmc_repeated_cut_only_accepts_verified_pending_history(tmp_path):
+    from jarvishep2.runtime.checkpoint_store import check_window
+    from jarvishep2.management.archive_index import create, connect
+    from jarvishep2.io.database import SimpleHDF5Writer
+
+    path = tmp_path / "samples.hdf5"
+    SimpleHDF5Writer(str(path)).add_record({"uuid": "old"})
+    cut = dict(rows=2, feedback=[("q", {"uuid": "old"}), ("q", {"uuid": "new"})])
+    payload = dict(method="toymcmc", sampler_state=dict(pending={"old": {}, "new": {}}))
+    with connect(create(str(path))) as db:
+        db.execute("INSERT INTO expected VALUES ('new', X'01')")
+        with pytest.raises(ValueError, match="disagreement"):
+            check_window(payload, cut, db)
+        cut["replay"] = {"old"}
+        check_window(payload, cut, db)
+        assert payload["replay_feedback"] == cut["feedback"]
+        db.execute("DELETE FROM expected WHERE uid='old'")
+        with pytest.raises(ValueError, match="disagreement"):
+            check_window(payload, cut, db)
