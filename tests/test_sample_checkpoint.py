@@ -669,3 +669,18 @@ def test_whitespace_in_method_uses_lazy_writer(tmp_path):
     core.start_runtime_checkpoint()
     assert isinstance(core.checkpoint_process, CheckpointPolicy)
     assert core.checkpoint_process.writer is None
+
+
+@pytest.mark.parametrize("name", ["checkpoint.sqlite", "runtime.pickle", "state.pkl"])
+def test_disabled_checkpoint_refuses_existing_output(tmp_path, name):
+    core = Jarvis2Core(config(tmp_path, "Random", enabled=False))
+    core.prepare_resume()
+    path = Path(core.checkpoint_file()).with_name(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"original")
+    with pytest.raises(ValueError, match="enabled=false"):
+        core.prepare_resume(resume=True)
+    with pytest.raises(ValueError, match="preserved"):
+        core.prepare_resume()
+    core.prepare_resume(fresh=True)
+    assert path.read_bytes() == b"original"

@@ -174,11 +174,14 @@ class _ResumeService:
         sqlite_resume = core.checkpoint_file().endswith("checkpoint.sqlite")
         if fresh:  # Jarvis check uses a separate output layout.
             return
-        if not get_checkpoint_config(core.config)["enabled"] and not sqlite_resume:
+        path = core.checkpoint_file()
+        if not get_checkpoint_config(core.config)["enabled"]:
             if resume:
                 raise ValueError("cannot resume with checkpoint.enabled=false")
+            if any(os.path.isfile(os.path.join(os.path.dirname(path), name))
+                   for name in ("checkpoint.sqlite", "runtime.pickle", "state.pkl", "completed.json")):
+                raise ValueError("existing checkpoint preserved, enable checkpoint or use a new scan name")
             return
-        path = core.checkpoint_file()
         legacy = False
         if (uses_mcmc_checkpoint(core.config) and not core.config.get("_unit_execution")
                 and not os.path.exists(path)):
@@ -187,7 +190,7 @@ class _ResumeService:
                 path = legacy_path
                 legacy = True
         if not os.path.isfile(path):
-            if resume:
+            if resume or os.path.isfile(os.path.join(os.path.dirname(path), "completed.json")):
                 raise FileNotFoundError(f"sampler checkpoint missing: {path}")
             return
         if not resume and not core.prompt_resume_from_checkpoint(path):
