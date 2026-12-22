@@ -232,7 +232,9 @@ raise SystemExit(outcome.exit_code)
         assert not (output / "DATABASE/sampler_identity.json").exists()
         assert (output / "DATABASE/test/sampler_identity.json").is_file()
     smoke_database = output / "DATABASE/test/samples.hdf5"
-    assert len(SimpleHDF5Writer(str(smoke_database)).read_records()) == 4
+    rows = SimpleHDF5Writer(str(smoke_database)).read_records()
+    assert len({row["uuid"] for row in rows}) == len(rows) == 4
+    assert [row["sample_index"] for row in rows] == list(range(4))
     execute("run", "run")
     database = output / "DATABASE/samples.hdf5"
     assert len(SimpleHDF5Writer(str(database)).read_records()) == 12

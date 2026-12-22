@@ -323,6 +323,30 @@ class CheckModulesIdentityContinuationTests(unittest.TestCase):
         self.assertEqual(out[0].uuid, "bridson-10")
         self.assertEqual(out[1].uuid, "bridson-11")
 
+    def test_sparse_history_and_repeated_source_uuid(self) -> None:
+        from jarvishep2.io.database import SimpleHDF5Writer
+        from jarvishep2.management.archive import ArchiveManager
+        from jarvishep2.management.archive_index import create
+
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "samples.hdf5")
+            SimpleHDF5Writer(path).add_records([
+                {"uuid": "raw-2", "sample_index": 2}, {"uuid": "raw-3", "sample_index": 3},
+            ])
+            core = Jarvis2Core()
+            core._logger = mock.Mock()
+            archive = ArchiveManager(None)
+            archive.index = create(path, observe=archive._observe_check_row)
+            core.factory = mock.Mock(archive_manager=archive)
+            driver = core._get_scan()
+            start = driver._continue_check_sampler_from_database()
+            self.assertEqual(start, 4)
+            rows = driver._ensure_unique_check_identities([
+                Sample(uuid="raw-2", sample_index=4), Sample(uuid="raw-2", sample_index=5)
+            ], start)
+            self.assertEqual([s.sample_index for s in rows], [4, 5])
+            self.assertEqual(len({s.uuid for s in rows} | {"raw-2", "raw-3"}), 4)
+
     def test_continue_fast_forwards_sampler_from_database_prefix(self) -> None:
         core = Jarvis2Core()
         core._persisted_index_prefix = 10

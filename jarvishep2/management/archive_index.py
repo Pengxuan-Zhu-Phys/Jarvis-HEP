@@ -29,7 +29,7 @@ def fingerprint(wires):
     return digest.digest()
 
 
-def _records(database):
+def _records(database, observe=None):
     path = Path(database)
     shards = discover_samples_hdf5_shards(str(path.parent))
     if path.exists() and str(path) not in shards:
@@ -39,14 +39,17 @@ def _records(database):
             records = handle.get("records", ())
             for offset in range(0, len(records), 256):
                 for raw in records[offset:offset + 256]:
-                    uid = str(json.loads(raw).get("uuid") or "").strip()
+                    record = json.loads(raw)
+                    if observe is not None:
+                        observe(record)
+                    uid = str(record.get("uuid") or "").strip()
                     if not uid:
                         raise RuntimeError("invalid DATABASE UUID")
                     yield uid, sha256(_bytes(raw)).digest(), shard
 
 
-def rows(database):
-    for uid, _, _ in _records(database):
+def rows(database, observe=None):
+    for uid, _, _ in _records(database, observe):
         yield uid
 
 
@@ -61,7 +64,7 @@ def connect(path):
             yield db
 
 
-def create(database, *, resume=False):
+def create(database, *, resume=False, observe=None):
     root = Path(database).parent
     root.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(prefix=".archive-", suffix=".sqlite", dir=root,
@@ -77,7 +80,7 @@ def create(database, *, resume=False):
             db.execute("CREATE TABLE history(n INTEGER NOT NULL)")
             db.execute("""CREATE TABLE intent(token TEXT, writer TEXT, base INTEGER,
                         n INTEGER, wires BLOB, durable INTEGER, scan TEXT, publish INTEGER)""")
-            db.executemany("INSERT INTO expected(uid) VALUES (?)", ((u,) for u in rows(database)))
+            db.executemany("INSERT INTO expected(uid) VALUES (?)", ((u,) for u in rows(database, observe)))
             db.execute("INSERT INTO history SELECT COUNT(*) FROM expected")
         return path
     except BaseException as exc:

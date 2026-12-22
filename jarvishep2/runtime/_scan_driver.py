@@ -412,7 +412,8 @@ class _ScanDriver:
             written = int(core._archiver_records_written() or 0)
         except Exception:
             written = 0
-        start_from = max(prefix, count, written)
+        archive = getattr(core.factory, "archive_manager", None)
+        start_from = max(prefix, count, written, getattr(archive, "check_next_index", 0))
         sampler = core.sampler
         if (
             start_from > 0
@@ -430,7 +431,7 @@ class _ScanDriver:
                 )
         if start_from > 0:
             core._logger.warning(
-                "Jarvis check: DATABASE already has %d row(s); drawing the next batch",
+                "Jarvis check: next DATABASE/test sample index is %d",
                 start_from,
             )
         return start_from
@@ -441,35 +442,32 @@ class _ScanDriver:
         """Give this check batch identities that will append, not replace."""
         core = self._core
 
-        persisted = getattr(core, "_persisted_uuids", None) or set()
+        from contextlib import nullcontext
+        from jarvishep2.management.archive_index import connect
+
+        archive = getattr(core.factory, "archive_manager", None)
+        path = getattr(archive, "index", None)
         occupied = set()
-        next_index = max(0, int(start_from or 0))
-        mint = getattr(core.sampler, "_uuid_for_accepted_index", None)
-        out: list[Sample] = []
-        for sample in samples:
-            uuid = str(getattr(sample, "uuid", "") or "").strip()
-            raw_index = getattr(sample, "sample_index", None)
-            try:
-                index = int(raw_index) if raw_index is not None else None
-            except (TypeError, ValueError):
-                index = None
-            collide = (
-                (uuid and (uuid in occupied or uuid in persisted))
-                or index is None
-                or index < next_index
-            )
-            if collide:
-                sample.sample_index = next_index
-                if callable(mint):
-                    sample.uuid = str(mint(next_index))
-                else:
+        out = []
+        next_index = max(0, start_from)
+        # Use the existing on-disk history. Never mint from the sampler's
+        # accepted index: selection can leave gaps in its raw UUID sequence.
+        with connect(path) if path else nullcontext() as db:
+            for sample in samples:
+                uid = str(sample.uuid or "").strip()
+                try:
+                    index = int(sample.sample_index)
+                except (TypeError, ValueError, OverflowError):
+                    index = -1
+                if (index < next_index or not uid or uid in occupied
+                        or uid in (core._persisted_uuids or ())
+                        or (db and db.execute("SELECT 1 FROM expected WHERE uid=?", (uid,)).fetchone())):
                     sample.uuid = str(uuid4())
-                next_index += 1
-            else:
+                    index = next_index
                 sample.sample_index = index
-                next_index = max(next_index, index + 1)
-            occupied.add(str(sample.uuid))
-            out.append(sample)
+                next_index = index + 1
+                occupied.add(sample.uuid)
+                out.append(sample)
         return out
 
     def _apply_check_modules_runtime_policy(self) -> None:

@@ -30,7 +30,19 @@ class ArchiveManager:
     records = 0
     initial_results = 0
 
-    def configure(self, config, path, *, resume=False):
+    check_next_index = 0
+    _check_rows = 0
+
+    def _observe_check_row(self, record):
+        # Older checks can have sparse indices or only a UUID.
+        self._check_rows += 1
+        try:
+            index = int(record.get("sample_index"))
+        except (TypeError, ValueError, OverflowError):
+            index = -1
+        self.check_next_index = max(self.check_next_index, self._check_rows, index + 1)
+
+    def configure(self, config, path, *, resume=False, check=False):
         from pathlib import Path
         from jarvishep2.management.delivery import bind
         from jarvishep2.management.archive_index import create
@@ -41,7 +53,8 @@ class ArchiveManager:
             raise RuntimeError("archive stopping")
         if not self.token:
             self.database = str(Path(path).resolve())
-            self.index = create(self.database, resume=resume)
+            self.index = create(self.database, resume=resume,
+                                observe=self._observe_check_row if check else None)
             meta = q.sample_pack_pressure()
             self.first_bucket = (
                 int(meta.get("current", 1))

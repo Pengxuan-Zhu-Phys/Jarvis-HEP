@@ -1148,7 +1148,8 @@ class _RuntimeSupervisor:
             # Verified built-in histories must enforce uniqueness across runs.
             allow_replay = (core._resume_policy == "resume"
                             and "_archive_boundary" not in payload)
-            archive.configure(archiver_config, resolved_db_path, resume=allow_replay)
+            archive.configure(archiver_config, resolved_db_path, resume=allow_replay,
+                              check=bool(core.config.get("_check_modules_sample_layout")))
         elif archiver_config.get("_archive_budget"):
             from jarvishep2.io.bucket_journal import configure
             configure(core.redis, archiver_config, resolved_db_path)
