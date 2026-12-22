@@ -11,6 +11,7 @@ from typing import Any
 from jarvishep2.queue.redis_queue import (
     CONTROL_LOCK,
     CONTROL_LOCK_TTL_SEC,
+    MONITOR_WANT,
     OP_COUNT,
     PROC_BOARD_TTL_SEC,
     PROC_CHILDREN,
@@ -264,8 +265,9 @@ class _ControlAndHeartbeat:
         worker_id: str,
         *,
         board_ttl_sec: int | None = None,
+        check_sample_monitor: bool = False,
         **fields: Any,
-    ) -> None:
+    ) -> bool:
         self._require_client()
         if "last_heartbeat" not in fields and "ts" in fields:
             fields["last_heartbeat"] = fields["ts"]
@@ -335,6 +337,16 @@ class _ControlAndHeartbeat:
             # Same TTL as the worker board so children cannot evaporate first.
             pipe.expire(children_key, ttl)
             pipe.incr(OP_COUNT.format(kind="worker"))
+            if check_sample_monitor:
+                # Sample the subscription in the claim heartbeat. Only this
+                # optional read may fail without failing the heartbeat.
+                pipe.hget(MONITOR_WANT, "ch:sample")
+                results = pipe.execute(raise_on_error=False)
+                wanted = results.pop()
+                for result in results:
+                    if isinstance(result, Exception):
+                        raise result
+                return wanted in ("1", b"1")
             pipe.execute()
         except Exception as exc:
             if not _is_redis_timeout(exc):
@@ -342,6 +354,7 @@ class _ControlAndHeartbeat:
             _warn_control_timeout("heartbeat", exc)
             self.touch_proc_board("worker", owner_id=wid, ttl_sec=ttl)
             self.touch_proc_board("children", owner_id=wid, ttl_sec=ttl)
+        return False
 
     def encode_task_for_heartbeat(self, task: Mapping[str, Any]) -> str:
         """Serialize an in-flight task for the Worker heartbeat hash."""

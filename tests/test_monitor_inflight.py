@@ -240,6 +240,34 @@ class SampleExecutorInflightTests(unittest.TestCase):
 
 
 class SampleOverlayTests(unittest.TestCase):
+    def test_worker_checks_subscription_in_busy_transaction_only(self):
+        queue = make_fakeredis_queue()
+        worker = Worker(3, {}, {"sample_config": {"store_samples": False}})
+        worker._redis = queue
+        task = {"uuid": "one", "u_coords": [0.5]}
+        ctrl = queue._ctrl()
+        with mock.patch.object(ctrl, "exists", wraps=ctrl.exists) as exists, \
+                mock.patch.object(ctrl, "hget", wraps=ctrl.hget) as hget, \
+                mock.patch.object(worker, "_publish_sample_overlay") as overlay:
+            worker.process_task(task)
+            overlay.assert_not_called()
+            exists.assert_not_called()
+            hget.assert_not_called()
+
+        seen = []
+
+        def observe(sample):
+            seen.append(queue.fetch_monitor_sample_running()["3"]["uuid"])
+            queue.clear_monitor_want()
+            worker._heartbeat()  # A periodic heartbeat must not suppress cleanup.
+            sample.set_status("Completed")
+
+        queue.set_monitor_want(ch_calc=False, ch_sample=True)
+        with mock.patch.object(worker._get_executor(), "process", side_effect=observe):
+            worker.process_task(task)
+        self.assertEqual(seen, ["one"])
+        self.assertEqual(queue.fetch_monitor_sample_running(), {})
+
     def test_overlay_writes_only_when_ch_sample(self) -> None:
         queue = make_fakeredis_queue()
         queue.publish_sample_overlay("3", {"uuid": "u", "step": "", "t0": 1})

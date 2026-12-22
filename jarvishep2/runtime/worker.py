@@ -144,6 +144,7 @@ class Worker(Process):
         self._observables_lock: threading.Lock | None = None
         self._is_running = True
         self._current_sample_uuid: str | None = None
+        self._sample_monitor = False
         self._current_task: dict[str, Any] | None = None
         # Created child-side in _init_redis: locks/events are not spawn-picklable.
         self._heartbeat_lock: threading.Lock | None = None
@@ -472,6 +473,7 @@ class Worker(Process):
                     "step": "",
                     "t0": time.time(),
                 },
+                subscribed=True,
             )
         except Exception as exc:
             try:
@@ -535,7 +537,12 @@ class Worker(Process):
             hb_fields["file_operation_pgid"] = self._file_operation_pgid()
             hb_fields["calc_pgids"] = self._calc_session_leader_pgids()
             hb_fields["children_updated_reason"] = "heartbeat"
-        self._redis.heartbeat(str(self.worker_id), **hb_fields)
+        if status == "busy":
+            self._sample_monitor = self._redis.heartbeat(
+                str(self.worker_id), check_sample_monitor=True, **hb_fields
+            ) is True
+        else:
+            self._redis.heartbeat(str(self.worker_id), **hb_fields)
 
     def _log_long_sample(self, now: float) -> None:
         """Diagnostic only. Long calculations and resource waits are both valid."""
@@ -801,7 +808,8 @@ class Worker(Process):
             self._current_sample_uuid = sample.uuid
         if self._claimed_task is None:  # The managed loop already published the claim.
             self._heartbeat("busy")
-        self._publish_sample_overlay("start")
+        if self._sample_monitor:
+            self._publish_sample_overlay("start")
         top = get_jarvis_logger(
             "worker",
             worker_id=self.worker_id,
@@ -871,7 +879,8 @@ class Worker(Process):
                     sample.cleanup_transient_directory()
                 except Exception as cleanup_exc:
                     top.error("sample scratch cleanup failed -> %s", cleanup_exc, exc_info=True)
-            self._publish_sample_overlay("end")
+            if self._sample_monitor:
+                self._publish_sample_overlay("end")
             with self._hb_lock():
                 self._current_sample_uuid = None
                 self._current_task = None

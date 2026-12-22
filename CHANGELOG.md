@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Read the Sample monitor subscription in the existing busy heartbeat. Unsubscribed Workers no longer send separate monitor queries per point.
 - Publish busy once at task claim while preserving periodic heartbeats and direct Worker calls.
 - Clear a dead Worker’s PID and birth time once its Calculator group exits. A reused process group ID no longer delays sibling recovery.
 - On Worker retry, move the previous @Sdir to a hidden .retry-* directory outside numbered buckets before using the same Sample UUID.

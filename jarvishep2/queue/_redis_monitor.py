@@ -197,6 +197,8 @@ class _MonitorTelemetry:
         self,
         worker_id: str,
         payload: Mapping[str, Any],
+        *,
+        subscribed: bool = False,
     ) -> None:
         """HSET hep:monitor:sample:running if ch:sample. No-op when want is off."""
         self._require_client()
@@ -207,9 +209,7 @@ class _MonitorTelemetry:
         if not owner:
             return
         ctrl = self._ctrl()
-        if int(ctrl.exists(MONITOR_WANT) or 0) != 1:
-            return
-        if _redis_text(ctrl.hget(MONITOR_WANT, "ch:sample") or "").strip() in {"", "0"}:
+        if not subscribed and ctrl.hget(MONITOR_WANT, "ch:sample") not in ("1", b"1"):
             return
         ctrl.hset(
             MONITOR_SAMPLE_RUNNING,
@@ -218,7 +218,7 @@ class _MonitorTelemetry:
         )
 
     def clear_sample_overlay(self, worker_id: str) -> None:
-        """HDEL overlay field if ch:sample. No-op when want is off."""
+        """Remove a published row even if the viewer left during this Sample."""
         self._require_client()
         try:
             owner = str(int(worker_id))
@@ -226,12 +226,7 @@ class _MonitorTelemetry:
             owner = str(worker_id or "").strip()
         if not owner:
             return
-        ctrl = self._ctrl()
-        if int(ctrl.exists(MONITOR_WANT) or 0) != 1:
-            return
-        if _redis_text(ctrl.hget(MONITOR_WANT, "ch:sample") or "").strip() in {"", "0"}:
-            return
-        ctrl.hdel(MONITOR_SAMPLE_RUNNING, owner)
+        self._ctrl().hdel(MONITOR_SAMPLE_RUNNING, owner)
 
     def fetch_monitor_calc_busy(self, name: str) -> dict[str, str]:
         """HGETALL hep:monitor:calc:busy:{name}. Missing → {}."""
