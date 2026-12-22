@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Verify legacy finite scan UUIDs against their ordered source, including selections and CSV identities.
 - Honor disabled checkpoints for SQLite and prevent implicit reuse of prior scan output.
 - Validate pending MCMC feedback across successive restarts against its verified archive prefix.
 - Drive SQLite snapshot requests from the manager and detect nonresponsive idle writers.

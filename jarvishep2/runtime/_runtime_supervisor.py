@@ -117,12 +117,13 @@ class _RuntimeSupervisor:
                 preflight_units(core, resume=True,
                                 check=bool(core.config.get("_check_modules_sample_layout")))
             from jarvishep2.sampling.sample_checkpoint import METHODS
-            from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
+            from jarvishep2.runtime.checkpoint_legacy import legacy_ids, reconcile_legacy
 
             payload = core._resume_checkpoint_payload
             method = str((core.config.get("Sampling") or {}).get("Method", "")).strip().lower()
             if payload and boundary is None and method in METHODS:
-                reconcile_legacy(os.path.dirname(db_path), payload, method)
+                reconcile_legacy(os.path.dirname(db_path), payload, method,
+                                 expected=legacy_ids(core.config, core.checkpoint_file(), payload["sampler_state"]))
             core._load_persisted_database_state(os.path.dirname(db_path))
         # Preflight remains before command setup, Redis, Workers, and Archiver,
         # while init_logger above ensures all outcomes reach core.log.

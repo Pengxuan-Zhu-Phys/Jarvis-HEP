@@ -684,3 +684,23 @@ def test_disabled_checkpoint_refuses_existing_output(tmp_path, name):
         core.prepare_resume()
     core.prepare_resume(fresh=True)
     assert path.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_legacy_uuid_matches_selected_source_and_rejects_foreign_row(tmp_path, method):
+    from jarvishep2.io.database import SimpleHDF5Writer
+    from jarvishep2.runtime.checkpoint_legacy import legacy_ids, reconcile_legacy
+
+    cfg = config(tmp_path, method, selection="x > 0.4")
+    sampler = make_sampler(cfg)
+    path = str(tmp_path / "runtime.pickle")
+    prepare_points(sampler, path)
+    a, b = sampler.propose_next(), sampler.propose_next()
+    sampler.accept_completion(terminal(a))
+    state = sampler.checkpoint_state()
+    assert list(legacy_ids(cfg, path, state)) == [a.uuid, b.uuid]
+    SimpleHDF5Writer(str(tmp_path / "samples.hdf5")).add_record(
+        dict(sample_index=0, uuid="foreign", status="Completed"))
+    with pytest.raises(ValueError, match="differs from source"):
+        reconcile_legacy(tmp_path, {"sampler_state": state}, method.lower(),
+                         expected=legacy_ids(cfg, path, state))

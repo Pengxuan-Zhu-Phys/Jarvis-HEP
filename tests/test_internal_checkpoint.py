@@ -122,13 +122,13 @@ def test_legacy_migration_only_replays_missing_work(tmp_path, damage):
     SimpleHDF5Writer(str(path)).add_records(rows)
     before = path.read_bytes()
     if damage == "none":
-        reconcile_legacy(tmp_path, payload, "random")
+        reconcile_legacy(tmp_path, payload, "random", expected=["a", "b", "c"])
         assert payload["_legacy_counts"] == {"rows": 2, "failed": 1}
         assert payload["sampler_state"]["unfinished"] == {2: {"uuid": "c"}}
         assert payload["sampler_state"]["failed_count"] == 1
     else:
         with pytest.raises(ValueError, match="legacy"):
-            reconcile_legacy(tmp_path, payload, "random")
+            reconcile_legacy(tmp_path, payload, "random", expected=["a", "b", "c"])
         assert payload == {"sampler_state": state}
     assert path.read_bytes() == before
 

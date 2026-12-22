@@ -20,7 +20,34 @@ def _records(directory):
                     yield json.loads(raw)
 
 
-def reconcile_legacy(directory, payload, method):
+def legacy_ids(config, path, state):
+    """Rebuild accepted UUIDs without running a workflow or filling the inflight map."""
+    from jarvishep2.distributor import Distributor
+    from jarvishep2.sampling.completion_sampler import PointSetSampler
+    from jarvishep2.cardload.task_config import sampling_method
+
+    sampler = Distributor.set_method(sampling_method(config))
+    sampler.set_config(config)
+    if isinstance(sampler, PointSetSampler):
+        sampler.prepare_resume_points(path, state)
+    for idx in range(state["next_sample_index"]):
+        if sampler.method.lower() == "random":
+            yield sampler._uuid_for_accepted_index(idx)
+        elif isinstance(sampler, PointSetSampler) and not sampler._selectionexp:
+            if idx >= len(sampler._P):
+                raise ValueError("legacy cursor beyond fixed point set")
+            yield sampler._point_uuid(idx)
+        else:
+            # Grid/Bridson selections skip source positions. CSV may supply UUIDs.
+            sample = sampler.propose_next()
+            if sample is None or sample.sample_index != idx:
+                raise ValueError("legacy checkpoint extends past the point source")
+            uid = sample.uuid
+            sampler.accept_completion(dict(uuid=uid, sample_index=idx, terminal_status="Completed"))
+            yield uid
+
+
+def reconcile_legacy(directory, payload, method, *, expected=None):
     """Reject ambiguous history before Redis reset. Only mutate a validated copy."""
     state = payload["sampler_state"]
     finite = method in COMPLETION_METHODS
@@ -57,6 +84,16 @@ def reconcile_legacy(directory, payload, method):
             idx = None if method in MCMC_METHODS else record.get("sample_index")
             if method not in MCMC_METHODS and (type(idx) is not int or not 0 <= idx < limit):
                 raise ValueError("legacy DATABASE row outside checkpoint")
+            if method in MCMC_METHODS and all(k in record for k in ("chain_id", "step", "stage")):
+                from jarvishep2.sampling.mcmc_sampler import mcmc_sample_uuid
+                if uid != mcmc_sample_uuid(method=progress["method"], seed=progress["seed"],
+                                            chain_id=record["chain_id"], step=record["step"],
+                                            stage=record["stage"]):
+                    raise ValueError("legacy MCMC identity mismatch")
+            if method == "adaptivebridson":
+                from jarvishep2.sampling.stateless_batch import deterministic_sampler_uuid
+                if uid != deterministic_sampler_uuid(prefix="abridson", seed=state["seed"], sample_index=idx):
+                    raise ValueError("legacy AdaptiveBridson identity mismatch")
             try:
                 db.execute("INSERT INTO seen VALUES (?,?)", (uid, idx))
             except sqlite3.IntegrityError as exc:
@@ -70,6 +107,17 @@ def reconcile_legacy(directory, payload, method):
                 raise ValueError("legacy MCMC pending feedback cannot be reconstructed")
             rows += 1
             failed += status == "Failed"
+        if finite:
+            if expected is None:
+                raise ValueError("legacy checkpoint requires a verified UUID source")
+            source = iter(expected)
+            stored = iter(db.execute("SELECT idx, uid FROM seen ORDER BY idx"))
+            for idx in range(limit):
+                uid = next(source, None)
+                if not uid or (idx in outstanding and outstanding[idx]["uuid"] != uid):
+                    raise ValueError("legacy pending UUID differs from source")
+                if idx not in outstanding and next(stored, None) != (idx, uid):
+                    raise ValueError("legacy DATABASE UUID differs from source")
 
     if rows != limit - (len(outstanding) if finite else 0):
         raise ValueError("legacy DATABASE count differs from checkpoint")
