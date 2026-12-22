@@ -88,6 +88,8 @@ def publish(path, payload, boundary, *, validate=None):
             os.link(staged, path)
             sync_dir(path.parent)
             return version
+    payload = dict(payload)
+    cloud = payload.pop("_cloud", None)
     data = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA synchronous=FULL")
@@ -102,6 +104,9 @@ def publish(path, payload, boundary, *, validate=None):
             version = db.execute(
                 "INSERT INTO snapshots(boundary,state,digest) VALUES (?,?,?)",
                 (meta, data, digest.digest())).lastrowid
+            if cloud is not None:
+                from jarvishep2.runtime.checkpoint_cloud import apply
+                apply(db, version, cloud, KEEP)
             db.execute("DELETE FROM snapshots WHERE version<=?", (version - KEEP,))
             if validate:
                 validate()
@@ -111,6 +116,7 @@ def publish(path, payload, boundary, *, validate=None):
 
 def load(path):
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
         row = db.execute("SELECT version,boundary,state,digest FROM snapshots ORDER BY version DESC LIMIT 1").fetchone()
         if row is None:
             raise ValueError("no committed checkpoint")
@@ -120,6 +126,9 @@ def load(path):
         if digest.digest() != expected:
             raise ValueError("invalid checkpoint digest")
         payload = pickle.loads(data)
+        if "cloud_sizes" in payload.get("sampler_state", {}):
+            from jarvishep2.runtime.checkpoint_cloud import hydrate
+            hydrate(db, payload["sampler_state"], version)
         payload["_archive_boundary"] = dict(json.loads(meta), version=version)
         return payload
 
@@ -127,6 +136,9 @@ def load(path):
 def check_window(payload, cut, db):
     """Results queued at the cut must agree with durable UUIDs at that cut."""
     state = payload["sampler_state"]
+    if payload.get("method") == "adaptivebridson" and (
+            state["next_sample_index"] != cut["rows"] or state.get("pending_uuids")):
+        raise ValueError("incomplete generation at checkpoint")
     pending = {v["uuid"]: i for i, v in state.get("unfinished", {}).items()}
     pending.update(state.get("pending", {}))
     feedback = {item["uuid"] for _, item in cut["feedback"]}

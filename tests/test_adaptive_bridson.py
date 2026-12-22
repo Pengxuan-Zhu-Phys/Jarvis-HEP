@@ -133,6 +133,18 @@ def _run_adaptive_resume_control(
     resume: bool,
     outcome_queue: Any,
 ) -> None:
+    if scan_name.endswith("-resume"):
+        from jarvishep2.runtime import checkpoint_policy
+        checkpoint_policy.START_AFTER = -1
+        if not resume:
+            submit = checkpoint_policy.CheckpointPolicy.submit
+
+            def pause_after_generation(self, payload):
+                assert submit(self, payload) and self.wait()
+                time.sleep(5)
+                return True
+
+            checkpoint_policy.CheckpointPolicy.submit = pause_after_generation
     config = _als_config(
         redis_config=redis_config,
         tmpdir=tmpdir,
@@ -1535,7 +1547,9 @@ class AdaptiveSyntheticRunTests(unittest.TestCase):
                     except OSError:
                         # The Archiver is extending the live shard; read again.
                         durable = set()
-                    if 4 <= len(durable) < int(baseline_levelset["n_unique_submitted"]):
+                    if (4 <= len(durable) < int(baseline_levelset["n_unique_submitted"])
+                            and os.path.isfile(os.path.join(resume_dir, "checkpoints", f"{scan_prefix}-resume",
+                                                            "AdaptiveBridson", "checkpoint.sqlite"))):
                         break
                     if not interrupted.is_alive():
                         self.fail("AdaptiveBridson finished before interruption")
@@ -1551,7 +1565,7 @@ class AdaptiveSyntheticRunTests(unittest.TestCase):
                     f"{scan_prefix}-resume",
                     "AdaptiveBridson",
                 )
-                checkpoint = os.path.join(checkpoint_dir, "runtime.pickle")
+                checkpoint = os.path.join(checkpoint_dir, "checkpoint.sqlite")
                 self.assertTrue(os.path.isfile(checkpoint))
                 self.assertFalse(os.path.isfile(os.path.join(checkpoint_dir, "state.pkl")))
                 resumed = ctx.Process(

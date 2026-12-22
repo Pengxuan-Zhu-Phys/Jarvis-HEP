@@ -562,3 +562,40 @@ def test_csv_multiline_checkpoint_counts_records(tmp_path):
     restored = make_sampler(cfg)
     restored.restore_checkpoint(sampler.checkpoint_state())
     assert restored.propose_next().uuid == "b"
+
+
+def test_cloud_delta_prune_rollback_and_rng(tmp_path):
+    from jarvishep2.runtime.checkpoint_cloud import CloudChanges, FIELDS
+    from jarvishep2.runtime.checkpoint_store import load, publish
+    from jarvishep2.sampling.adaptive_bridson import AdaptiveBridsonSampler, LevelSetPoint
+
+    sampler = AdaptiveBridsonSampler()
+    sampler.set_config(_adaptive_config(tmp_path))
+    sampler._points = [LevelSetPoint([u, u], {}, 0.05, str(i)) for i, u in enumerate([0.1, 0.8])]
+    sampler._submitted_u_keys = {sampler._u_key(p.u) for p in sampler._points}
+    sampler._accepted_index = 2
+    path = tmp_path / "checkpoint.sqlite"
+
+    def frozen():
+        state = sampler.export_runtime_state(compact=True)
+        state["cloud_sizes"] = {name: len(getattr(sampler, "_" + name)) for name in FIELDS}
+        return dict(sampler_state=state, _cloud=CloudChanges.freeze(sampler, sampler._cloud_changes))
+
+    publish(path, frozen(), {})
+    sampler._cloud_changes = CloudChanges()
+    sampler._prune_to_indices([1])
+    sampler._register_cores([0])
+    sampler._fill_pass += 1
+    delta = frozen()
+    assert not delta["_cloud"]["points"] and not delta["_cloud"]["submitted_u_keys"]
+    with pytest.raises(ZeroDivisionError):
+        publish(path, delta, {}, validate=lambda: 1 / 0)
+    assert len(load(path)["sampler_state"]["points"]) == 2
+    publish(path, delta, {})
+    restored = AdaptiveBridsonSampler()
+    restored.set_config(sampler.config)
+    restored.restore_checkpoint(load(path)["sampler_state"])
+    assert restored._points == sampler._points
+    assert restored._submitted_u_keys == sampler._submitted_u_keys
+    assert restored._accumulated_core_uuids == {"1"}
+    np.testing.assert_array_equal(restored._fill_rng(1).random(5), sampler._fill_rng(1).random(5))

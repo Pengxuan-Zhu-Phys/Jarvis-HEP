@@ -617,7 +617,7 @@ class _ResumeService:
                 from jarvishep2.sampling.sample_checkpoint import COMPLETION_METHODS, MCMC_METHODS
 
                 method = str(core.config["Sampling"]["Method"]).lower()
-                if (method in COMPLETION_METHODS | MCMC_METHODS and isinstance(core.factory, TaskFactory)
+                if (method in COMPLETION_METHODS | MCMC_METHODS | {"adaptivebridson"} and isinstance(core.factory, TaskFactory)
                         and core.factory.manager is not None):
                     path = os.path.join(os.path.dirname(core.checkpoint_file()), "checkpoint.sqlite")
 

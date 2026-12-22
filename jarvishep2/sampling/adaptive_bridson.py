@@ -337,6 +337,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         self._converged = False
         self._levelset: dict[str, Any] | None = None
         self._target_fn: CompiledExpression | None = None
+        self._cloud_changes = None
+        self._cloud_failures = 0
         self._failed_regions: list[dict[str, Any]] = []
         self._uuid_to_index: dict[str, int] = {}
         self._stop_reason = ""
@@ -944,6 +946,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         for i in cores:
             uuid = str(self._points[int(i)].uuid or "")
             if uuid:
+                if self._cloud_changes is not None and uuid not in self._accumulated_core_uuids:
+                    self._cloud_changes.accumulated_core_uuids.add(uuid)
                 self._accumulated_core_uuids.add(uuid)
 
     def _accumulated_core_indices(
@@ -967,6 +971,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             is_core_now = fi is not None and abs(fi - self._target_value) <= w + 1e-15
             was_core = bool(p.uuid and p.uuid in self._accumulated_core_uuids)
             if is_core_now and p.uuid:
+                if self._cloud_changes is not None and str(p.uuid) not in self._accumulated_core_uuids:
+                    self._cloud_changes.accumulated_core_uuids.add(str(p.uuid))
                 self._accumulated_core_uuids.add(str(p.uuid))
             if not (is_core_now or was_core):
                 continue
@@ -2313,6 +2319,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             if not uuid or uuid in self._solidified_core_uuids:
                 continue
             self._solidified_core_uuids.add(uuid)
+            if self._cloud_changes is not None:
+                self._cloud_changes.solidified_core_uuids.add(uuid)
             n_new += 1
         if n_new or cores:
             self._logger.debug(
@@ -2769,7 +2777,11 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             )
             self._uuid_to_index[uuid] = len(self._points)
             self._points.append(point)
-            self._submitted_u_keys.add(self._u_key(u))
+            key = self._u_key(u)
+            self._submitted_u_keys.add(key)
+            if self._cloud_changes is not None:
+                self._cloud_changes.points[uuid] = point
+                self._cloud_changes.submitted_u_keys.add(key)
             sample = self._build_sample(np.asarray(u, dtype=np.float64))
             sample.uuid = uuid
             samples.append(sample)
@@ -2804,11 +2816,18 @@ class AdaptiveBridsonSampler(FeedbackSampler):
                 point.f = self._eval_target(payload)
             if point.f is None:
                 self._failed_regions.append({"uuid": uuid, "u": list(point.u)})
+                if self._cloud_changes is not None:
+                    self._cloud_changes.failed_regions.append(self._failed_regions[-1])
 
     def _prune_to_indices(self, keep: Sequence[int]) -> None:
         """Keep only listed indices as the next generation's seed cloud."""
         keep_set = sorted(set(int(i) for i in keep if 0 <= int(i) < len(self._points)))
         new_points = [self._points[i] for i in keep_set]
+        if self._cloud_changes is not None:
+            kept = set(keep_set)
+            for index, point in enumerate(self._points):
+                if index not in kept:
+                    self._cloud_changes.prune(point.uuid)
         self._points = new_points
         self._uuid_to_index = {p.uuid: i for i, p in enumerate(self._points) if p.uuid}
 
@@ -3952,6 +3971,9 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         if not isinstance(state, Mapping):
             raise ValueError("AdaptiveBridson checkpoint has no state")
         self.import_runtime_state(state)
+        if state.get("cloud_restored"):
+            from jarvishep2.runtime.checkpoint_cloud import CloudChanges
+            self._cloud_changes = CloudChanges()
 
     def configure_checkpoint(self, *, checkpoint_file: str, writer: Any | None = None) -> None:
         """Attach the checkpoint process. The scan thread never writes the file."""
@@ -3986,13 +4008,32 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         The unrequested path is a flag read. Pickle and fsync run in the child.
         """
         writer = self._pickle_writer
+        policy = getattr(self, "_checkpoint_policy", None)
+        if policy is not None:
+            if self._pending_uuids:
+                return False
+            policy.observe(finished=self._converged)
+            force = force and policy.writer is not None
         if writer is None or (not force and not writer.requested()):
             return False
         if force:
             writer.wait()
         if not writer.available():
             return False
-        return writer.submit({
+        extra = {}
+        if policy is not None:
+            from jarvishep2.runtime.checkpoint_cloud import CloudChanges, FIELDS
+            failures = policy.writer._failures.value
+            # A failed transaction never becomes the base of another delta.
+            changes = self._cloud_changes if failures == self._cloud_failures else None
+            extra["_cloud"] = CloudChanges.freeze(self, changes)
+            state = deepcopy(self.export_runtime_state(compact=True))
+            state["next_sample_index"] = self._accepted_index
+            state["cloud_sizes"] = {name: len(getattr(self, "_" + name)) for name in FIELDS}
+        else:
+            state = self.checkpoint_state()
+        accepted = writer.submit({
+            **extra,
             "format": FORMAT,
             "version": VERSION,
             "method": self.method.lower(),
@@ -4002,8 +4043,12 @@ class AdaptiveBridsonSampler(FeedbackSampler):
                     "execution_identity"
                 ),
             },
-            "sampler_state": self.checkpoint_state(),
+            "sampler_state": state,
         })
+        if accepted and policy is not None:
+            self._cloud_changes = CloudChanges()
+            self._cloud_failures = failures
+        return accepted
 
     def shutdown_checkpointing(self) -> None:
         writer = self._pickle_writer
@@ -4031,18 +4076,18 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             requeued.append(uuid)
         return requeued
 
-    def export_runtime_state(self) -> dict[str, Any]:
+    def export_runtime_state(self, *, compact=False) -> dict[str, Any]:
         state = self._feedback_export_state()
         state.update(
             {
-                "points": [asdict(p) for p in self._points],
+                "points": None if compact else [asdict(p) for p in self._points],
                 "dim": self._dim,
                 "accepted_index": self._accepted_index,
                 "converged": self._converged,
                 "levelset": self._levelset,
-                "failed_regions": list(self._failed_regions),
+                "failed_regions": None if compact else list(self._failed_regions),
                 "stop_reason": self._stop_reason,
-                "uuid_to_index": dict(self._uuid_to_index),
+                "uuid_to_index": None if compact else dict(self._uuid_to_index),
                 "radius": self._radius,
                 "min_radius": self._min_radius,
                 "t_min": self._t_min,
@@ -4055,14 +4100,14 @@ class AdaptiveBridsonSampler(FeedbackSampler):
                 "open_brackets": self._open_brackets,
                 "bracket_support_indices": list(self._bracket_support_indices),
                 "virtual_core_anchors": list(self._virtual_core_anchors),
-                "solidified_core_uuids": sorted(self._solidified_core_uuids),
-                "accumulated_core_uuids": sorted(self._accumulated_core_uuids),
+                "solidified_core_uuids": None if compact else sorted(self._solidified_core_uuids),
+                "accumulated_core_uuids": None if compact else sorted(self._accumulated_core_uuids),
                 "n_radius_refines": self._n_radius_refines,
                 "fill_pass": self._fill_pass,
                 "max_fill_passes": self._max_fill_passes,
                 "last_densify_new": self._last_densify_new,
                 "last_densify_attempted": self._last_densify_attempted,
-                "submitted_u_keys": [
+                "submitted_u_keys": None if compact else [
                     list(key) for key in sorted(self._submitted_u_keys)
                 ],
                 "quiet_fill_passes": self._quiet_fill_passes,
@@ -4209,7 +4254,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             )
         # Feedback fields first (pending uuids, seed, …); then pin generation to
         # shrink count so SeedSequence.spawn(generation) matches the live scale.
-        self._feedback_import_state(state)
+        # The feedback mixin caches its argument. Keep the cloud only in the live sampler.
+        self._feedback_import_state({key: state[key] for key in self._feedback_export_state() if key in state})
         self._generation = int(self._n_radius_refines)
         if self._target_expression:
             self._compile_target()

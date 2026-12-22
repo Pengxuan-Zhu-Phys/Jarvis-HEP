@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Checkpoint AdaptiveBridson at feedback barriers with transactional site deltas and persistent historical exclusion keys.
 - Resume all eight MCMC methods at chain or exchange boundaries, replay durable feedback and verify the streamed history prefix.
 - Enable lazy checkpoints for Random, Grid, Bridson and CSV. Restore only missing work and persist fixed coordinates once.
 - Publish versioned SQLite checkpoints against sealed HDF5 shards and isolate uncommitted output on resume.
