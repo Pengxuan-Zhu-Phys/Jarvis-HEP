@@ -382,6 +382,34 @@ def commit_cut(path, payload, queue, owner, parent_pid):
     return version, boundary
 
 
+def _legacy_seal(source, directory, scan_id):
+    """No committed SQLite cut. Bind the actual final archive to its legacy input."""
+    from jarvishep2.io.database import discover_samples_hdf5_shards
+    from jarvishep2.runtime.checkpoint_legacy import _records
+
+    rows = failed = 0
+    for record in _records(directory):
+        status = record.get("status", "Completed")
+        if status not in ("Completed", "Failed"):
+            raise ValueError("nonterminal legacy archive record")
+        rows += 1
+        failed += status == "Failed"
+    files = [Path(item) for item in discover_samples_hdf5_shards(directory)]
+    history = Path(directory) / "chain_history.csv"
+    if history.exists():
+        files.append(history)
+    return dict(scan_id=scan_id, rows=rows, failed=failed, source=source.name,
+                input=file_fingerprint(str(source)),
+                files={p.name: file_fingerprint(str(p)) for p in files})
+
+
+def _completion_source(core):
+    path = Path(core.checkpoint_file())
+    if path.name != NAME and getattr(core, "_resume_checkpoint_source", None):
+        return Path(core._resume_checkpoint_source)
+    return path
+
+
 def record_completion(core, archive):
     """Seal successful output independently of the asynchronous sampler writer."""
     from jarvishep2.sampling.sample_checkpoint import atomic_write_bytes, METHODS
@@ -391,13 +419,19 @@ def record_completion(core, archive):
             or getattr(core.sampler, "_management_draining", False)
             or sampling_method(core.config).lower() not in METHODS):
         return
-    path = Path(core.checkpoint_file())
+    path = _completion_source(core)
     if not path.is_file():
         return  # No checkpoint for a short scan.
     if core.redis.get_control_lock_owner() != core._control_lock_owner:
         raise RuntimeError("lost scan ownership before completion")
     data = dict(task_id=core._checkpoint_task_id, scan_id=archive.manager.scan_id,
                 rows=archive.initial_results + archive.records)
+    if path.name != NAME:
+        data["legacy"] = _legacy_seal(path, core._resolve_database_dir(), data["scan_id"])
+        if data["legacy"]["rows"] != data["rows"]:
+            raise ValueError("legacy completion row count differs")
+        if core.redis.get_control_lock_owner() != core._control_lock_owner:
+            raise RuntimeError("lost scan ownership before legacy completion")
     atomic_write_bytes(str(path.with_name("completed.json")), json.dumps(data).encode())
 
 
@@ -411,11 +445,19 @@ def completed_outcome(core):
         return None
     data = json.loads(path.read_bytes())
     boundary = payload.get("_archive_boundary")
+    legacy = data.get("legacy")
+    if legacy and not boundary:
+        source = _completion_source(core)
+        if source.name == NAME or legacy != _legacy_seal(
+                source, core._resolve_database_dir(), data["scan_id"]):
+            raise ValueError("legacy completion evidence changed")
+        boundary = legacy
     if (not boundary or data["task_id"] != core._checkpoint_task_id
             or data["scan_id"] != logical_scan_id(boundary)
             or data["rows"] != boundary["rows"]):
         raise ValueError("scan already completed, refusing rollback to an older checkpoint")
-    verify_prefix(core._resolve_database_dir(), boundary)
+    if boundary is not legacy:
+        verify_prefix(core._resolve_database_dir(), boundary)
     core._logger.info("Scan already completed, verified %s archived rows", boundary["rows"])
     payload.pop("sampler_state", None)
     payload.pop("replay_feedback", None)

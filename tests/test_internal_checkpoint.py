@@ -260,3 +260,35 @@ def test_adaptive_legacy_accepts_only_exact_unordered_uuid_set(tmp_path, damage)
     else:
         reconcile_legacy(tmp_path, payload, "adaptivebridson")
         assert payload["_legacy_counts"] == {"rows": 3, "failed": 1}
+
+
+@pytest.mark.parametrize("source_name", ["runtime.pickle", "state.pkl"])
+def test_completed_legacy_without_sqlite_binds_source_and_final_files(tmp_path, source_name):
+    from types import SimpleNamespace
+    from jarvishep2.io.database import SimpleHDF5Writer
+    from jarvishep2.runtime.checkpoint_store import record_completion, completed_outcome
+
+    source = tmp_path / source_name
+    source.write_bytes(b"old checkpoint")
+    core = Mock(config={"Sampling": {"Method": "Random"}}, _scan_completed=True,
+                _interrupt_requested=False, _control_lock_owner="owner", _checkpoint_task_id="task",
+                _resume_checkpoint_source=str(source), _resume_checkpoint_payload={"sampler_state": {}},
+                sampler=SimpleNamespace())
+    core.redis.get_control_lock_owner.return_value = "owner"
+    core.checkpoint_file.return_value = str(tmp_path / "runtime.pickle")
+    core._resolve_database_dir.return_value = str(tmp_path)
+    writer = SimpleHDF5Writer(str(tmp_path / "samples.hdf5"))
+    writer.add_record(dict(uuid="first"))
+    writer.add_record(dict(uuid="last", status="Failed"))
+    archive = Mock(initial_results=1, records=1, manager=Mock(scan_id="id"))
+    record_completion(core, archive)
+    outcome = completed_outcome(core)
+    assert (outcome.archived, outcome.completed, outcome.failed) == (2, 1, 1)
+    assert outcome.extras["already_completed"]
+    source.write_bytes(b"other checkpoint")
+    with pytest.raises(ValueError, match="evidence changed"):
+        completed_outcome(core)
+    source.write_bytes(b"old checkpoint")
+    writer.add_record(dict(uuid="extra"))
+    with pytest.raises(ValueError, match="evidence changed"):
+        completed_outcome(core)
