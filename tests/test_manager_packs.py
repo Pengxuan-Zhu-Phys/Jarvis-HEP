@@ -121,7 +121,8 @@ def test_repeated_orphan_recovery_is_scoped_to_opera_scan(server, monkeypatch):
 
 
 @pytest.mark.parametrize("redis_lost", [False, True])
-def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_lost):
+@pytest.mark.parametrize("shadow", [False, True])
+def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_lost, shadow):
     import json
     import os
     import pickle
@@ -139,6 +140,12 @@ def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_
     directory = tmp_path / "writers"
     config = dict(control_lock_owner=owner, _calculator_fence=str(directory),
                   calculator_modules=[dict(name="X", path=str(tmp_path / "@PackID"), make_parallel=1)])
+    from jarvishep2.calculators.runtime_preparer import install_stamp_path
+    if shadow:
+        config["calculator_modules"][0].update(clone_shadow=True, source=str(tmp_path / "src"))
+    stamp = tmp_path / install_stamp_path(str(tmp_path / "001"))
+    stamp.parent.mkdir()
+    stamp.write_text("old")
     server.set(CONTROL_LOCK, owner)
     first = TaskFactory()
     first.redis = RedisQueue(client=server)
@@ -148,7 +155,9 @@ def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_
     cm.register()
     key = cm.pools["X"].key
     server.hset(key, "slot/001", '{"state":"held","instance":"orphan"}')
-    marker = next(tmp_path.glob(".*.jarvis-owner"))
+    if shadow:
+        server.hset(key, "slot/001", '{"state":"free","mode":"","rebuild":true}')
+    marker = tmp_path / ".001.jarvis-owner"
     original = marker.read_bytes()
     if redis_lost:
         server.flushdb()
@@ -174,7 +183,9 @@ def test_resume_calculator_requires_quiescent_same_scan(tmp_path, server, redis_
         assert marker.read_bytes() == original
         assert bool(server.exists(BOARD)) != redis_lost
     slots[1] = 0
+    assert stamp.exists()
     second.reserve_calculators(config)
+    assert stamp.exists() == (not shadow)
     new, pools, new_guard = second._reservation
     assert new.epoch != manager.epoch and new.scan_id == manager.scan_id
     assert json.loads(marker.read_text())["epoch"] == new.epoch

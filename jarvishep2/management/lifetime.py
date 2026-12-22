@@ -65,6 +65,25 @@ class DirectoryGuard:
             if path.read_text(encoding="utf8") != payload:
                 raise RuntimeError(f"directory ownership changed: {path}")
 
+    def _unclean_shadows(self, epoch):
+        """Collect before retiring the board. Only act after verified takeover."""
+        from dataclasses import replace
+        from jarvishep2.calculator_modes import mode_info
+        from jarvishep2.calculators.runtime_preparer import install_stamp_path
+
+        cm = self.calculators
+        names = {(mode_info(mod) or (mod["name"],))[0]
+                 for mod in cm.modules if mod.get("clone_shadow")}
+        for name in names:
+            pool = cm.pools[name]
+            rows = (cm.client.hmget(replace(pool, epoch=epoch).key,
+                                    ["slot/" + pack for pack in pool.paths])
+                    if epoch else [None] * len(pool.paths))
+            for path, raw in zip(pool.paths.values(), rows):
+                slot = json.loads(raw) if raw else {}
+                if slot.get("state") != "free" or slot.get("rebuild"):
+                    yield Path(install_stamp_path(path))
+
     def acquire(self):
         if self._owned or self._sealed:
             raise RuntimeError("guard already used")
@@ -95,14 +114,23 @@ class DirectoryGuard:
 
             if self.fence:
                 self.fence.check_previous()
+            invalidate = []
             if self.resume and self.calculators.client.exists(BOARD):
                 from jarvishep2.runtime.checkpoint_store import retire_epoch
                 if len(epochs) != 1 or not all(old for old, _ in pending.values()):
                     raise RuntimeError("incomplete Calculator ownership evidence")
+                invalidate = list(self._unclean_shadows(next(iter(epochs))))
                 retire_epoch(self.calculators.client, manager.owner, manager.scan_id,
                              guarded_epoch=epochs.pop(), guarded_pools=self.calculators.pools)
                 if self.calculators.client.exists(BOARD):
                     raise RuntimeError("Calculator reservation unavailable")
+            elif self.resume and epochs:
+                # No board survives to prove any previously reserved pack clean.
+                invalidate = list(self._unclean_shadows(None))
+            for stamp in invalidate:
+                if stamp.exists():
+                    stamp.unlink()
+                    _sync(stamp.parent)
             for marker, (previous, payload) in pending.items():
                 if previous is None:
                     with marker.open("x", encoding="utf8") as stream:

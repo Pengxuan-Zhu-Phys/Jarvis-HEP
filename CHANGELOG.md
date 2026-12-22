@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Invalidate stale Shadow installs on verified takeover of interrupted or rebuild-pending Packs, including after Redis loss.
 - Clear proven Calculator exec failures and keep uncertain writers quarantined without stopping unrelated recovery.
 - Resume Calculator scans under a new PackID pool after local controller, Worker and subprocess checks. Preserve sampler state and published results, and release Pack reservations before recording scan completion.
 - Skip the extra full CSV parsing pass for sources without explicit UUIDs.
