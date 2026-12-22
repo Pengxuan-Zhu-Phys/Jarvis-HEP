@@ -272,7 +272,6 @@ def check_products(handle, root, *, sync=False):
     from functools import lru_cache
     import tarfile
 
-    @lru_cache(maxsize=4)
     def packed(archive):
         if archive.is_symlink():
             raise ValueError("unsafe checkpoint archive path")
@@ -289,6 +288,8 @@ def check_products(handle, root, *, sync=False):
                     top = "/".join(parts[:3])
                     name = item.name.split("/", 2)[2]
                     if len(parts) == 3:
+                        if top in products:
+                            raise ValueError("duplicate packed checkpoint product")
                         products[top] = sha256()
                     if top not in products:
                         raise ValueError("missing packed product directory")
@@ -306,28 +307,64 @@ def check_products(handle, root, *, sync=False):
                         _product_entry(digest, name, "special")
         return {key: digest.digest() for key, digest in products.items()}
 
-    @lru_cache(maxsize=4)
-    def collisions(bucket):
+    @lru_cache(maxsize=1)
+    def numbered(directory_mtime):
+        # Only retain collision paths. Scan the directory once per generation,
+        # not once per bucket in a large shard.
         import re
-        return tuple(path for path in root.glob(bucket + "__*.tar.gz")
-                     if re.fullmatch(bucket + r"__[0-9]{4,5}\.tar\.gz", path.name))
+        suffix = re.compile(r"([0-9]+)__[0-9]{4,5}\.tar\.gz")
+        result = {}
+        with os.scandir(root) as entries:
+            for entry in entries:
+                match = suffix.fullmatch(entry.name)
+                if match:
+                    result.setdefault(match[1], []).append(root / entry.name)
+        return result
+
+    @lru_cache(maxsize=4)
+    def archives(bucket, directory_mtime):
+        base = root / (bucket + ".tar.gz")
+        paths = [base] if base.exists() else []
+        paths.extend(numbered(directory_mtime).get(bucket, ()))
+        return tuple(paths)
+
+    @lru_cache(maxsize=4)
+    def inventory(paths):
+        # Index by UUID directory. Avoid re-reading N archives for every row
+        # when a bucket has more collisions than the cache has entries.
+        by_folder = {}
+        for path in paths:
+            current = {}
+            for key, value in packed(path).items():
+                folder, name = key.rsplit("/", 1)
+                current.setdefault(folder, {})[name] = value
+            for folder, products in current.items():
+                by_folder.setdefault(folder, []).append(products)
+        return by_folder
 
     def archived(bucket, uid, names):
-        keys = [f"{bucket}/{uid}/{name}" for name in names]
-        base = root / (bucket + ".tar.gz")
-        if base.exists():
-            try:
-                products = packed(base)
-                if all(key in products for key in keys):
-                    return [products[key] for key in keys]
-            except (tarfile.TarError, EOFError):
-                if not collisions(bucket):
-                    raise
-        # The packer publishes before pruning. Never mix products from two tars.
-        for path in collisions(bucket):
-            products = packed(path)
-            if all(key in products for key in keys):
-                return [products[key] for key in keys]
+        paths = archives(bucket, root.stat().st_mtime_ns)
+        matches = inventory(paths).get(f"{bucket}/{uid}", ())
+        result = None
+        for products in matches:
+            if not all(name in products for name in names):
+                raise ValueError("missing packed checkpoint product")
+            values = [products[name] for name in names]
+            if result is not None and values != result:
+                raise ValueError("conflicting checkpoint product copies")
+            result = values
+        return result
+
+    def local(folder, names):
+        try:
+            if folder.is_dir():
+                values = [_disk_product(folder / name, sync=sync) for name in names]
+                if sync:
+                    sync_dir(folder)
+                    sync_dir(folder.parent)
+                return values
+        except FileNotFoundError:
+            pass  # The packer may have pruned this directory during traversal.
         return None
 
     digest = sha256()
@@ -346,19 +383,17 @@ def check_products(handle, root, *, sync=False):
                 raise ValueError("unsafe checkpoint product path")
             if parent.is_symlink() or folder.is_symlink():
                 raise ValueError("unsafe checkpoint product directory")
-            values = None
-            try:
-                if folder.is_dir():
-                    values = [_disk_product(folder / name, sync=sync) for name in names]
-                    if sync:
-                        sync_dir(folder)
-                        sync_dir(parent)
-            except FileNotFoundError:
-                values = None
-            if bucket and (values is None or (root / (bucket + ".tar.gz")).exists()):
-                # A concurrent prune can leave a directory looking empty.
-                # Prefer its already-published archive in that window.
-                values = archived(bucket, uid, names) or values
+            values = local(folder, names)
+            if bucket:
+                other = archived(bucket, uid, names)
+                if other is not None:
+                    if values != other and folder.is_dir():
+                        # Publication precedes pruning. Recheck a possibly
+                        # transient partial tree, never prefer a stale tar.
+                        values = local(folder, names)
+                        if values != other and folder.is_dir():
+                            raise ValueError("conflicting checkpoint product copies")
+                    values = other
             if values is None:
                 if not bucket or not (root / (bucket + ".tar.gz")).exists():
                     raise FileNotFoundError(folder)

@@ -138,6 +138,58 @@ def test_packed_products_resolve_numbered_collisions(tmp_path):
         check_products({"records": records}, tmp_path)
 
 
+@pytest.mark.parametrize("numbered", [False, True])
+@pytest.mark.parametrize("same", [False, True])
+def test_duplicate_product_copies_must_agree(tmp_path, numbered, same):
+    import json
+    import os
+    from jarvishep2.io.sample_bucket import pack_bucket_dir
+    from jarvishep2.runtime.checkpoint_store import check_products
+
+    bucket = tmp_path / "000001"
+    folder = bucket / "abc"
+    folder.mkdir(parents=True)
+    handle = {"records": [json.dumps(dict(uuid="abc", bucket_dir=str(bucket), product_list=["a", "b"]))]}
+    (folder / "a").write_bytes(b"complete")
+    os.link(folder / "a", folder / "b")
+    original = check_products(handle, tmp_path)
+    pack_bucket_dir(str(bucket), prune=False)
+    if not same:
+        (folder / "a").write_bytes(b"x")
+    if numbered:
+        pack_bucket_dir(str(bucket))
+    if same:
+        assert check_products(handle, tmp_path, sync=True) == original
+    else:
+        with pytest.raises(ValueError, match="conflicting checkpoint product"):
+            check_products(handle, tmp_path, sync=True)
+
+
+def test_checkpoint_discovers_archive_published_between_rows(tmp_path):
+    import json
+    from jarvishep2.io.sample_bucket import pack_bucket_dir
+    from jarvishep2.runtime.checkpoint_store import check_products
+
+    bucket = tmp_path / "000001"
+
+    def publish(uid):
+        (bucket / uid).mkdir(parents=True)
+        (bucket / uid / "out").write_bytes(b"ok")
+        pack_bucket_dir(str(bucket))
+        return json.dumps(dict(uuid=uid, bucket_dir=str(bucket), product_list=["out"]))
+
+    class Rows:
+        def __len__(self):
+            return 2
+
+        def __getitem__(self, key):
+            assert isinstance(key, slice)
+            yield publish("a")
+            yield publish("b")
+
+    check_products({"records": Rows()}, tmp_path)
+
+
 def test_packed_checkpoint_keeps_directory_products(tmp_path):
     import json
     from jarvishep2.archive_handoff import list_product_names
