@@ -360,14 +360,20 @@ def test_missing_or_damaged_all_pickle_refuses_resume(tmp_path, damage):
 def test_csv_changed_source_is_rejected_without_overwriting_runtime(tmp_path):
     cfg = config(tmp_path, "CSV")
     sampler = make_sampler(cfg)
-    path = tmp_path / "runtime.pickle"
+    core = Jarvis2Core(cfg)
+    path = Path(core.checkpoint_file())
     sampler.configure_checkpoint(checkpoint_file=str(path))
     sampler.shutdown_checkpointing()
     original = path.read_bytes()
     source = Path(cfg["Sampling"]["Bounds"]["path"])
     source.write_text(source.read_text().replace("0.5", "0.6"))
     with pytest.raises(ValueError, match="CSV source file changed"):
-        make_sampler(cfg).restore_checkpoint(read_pickle(str(path))["sampler_state"])
+        core.prepare_resume(resume=True)
+        core._import_sampler_checkpoint_state(make_sampler(cfg))
+    assert core._resume_policy == "resume"
+    core.prompt_resume_from_checkpoint = lambda _: False
+    with pytest.raises(ValueError, match="preserved"):
+        core.prepare_resume()
     assert path.read_bytes() == original
 
 

@@ -30,7 +30,7 @@ THROUGHPUT_CORE_FORMAT = "jarvis-hep.v2"
 
 CHECKPOINT_HEARTBEAT_SEC = 30.0
 RESUME_PROMPT = (
-    "Detected checkpoint file. Re-run from scratch? [y/N] (default: resume in 30s): "
+    "Detected checkpoint file. Stop and keep it for later? [y/N] (default: resume in 30s): "
 )
 
 REFUSAL_MESSAGES = {

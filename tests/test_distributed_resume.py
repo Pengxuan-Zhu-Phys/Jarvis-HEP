@@ -594,7 +594,7 @@ class DistributedResumeTests(unittest.TestCase):
     def test_resume_prompt_and_heartbeat_contract_frozen(self) -> None:
         self.assertEqual(
             RESUME_PROMPT,
-            "Detected checkpoint file. Re-run from scratch? [y/N] (default: resume in 30s): ",
+            "Detected checkpoint file. Stop and keep it for later? [y/N] (default: resume in 30s): ",
         )
         self.assertEqual(CHECKPOINT_HEARTBEAT_SEC, 30.0)
 

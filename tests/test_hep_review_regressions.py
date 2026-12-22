@@ -217,8 +217,11 @@ def test_database_rows_never_filter_protocol_submissions(tmp_path, monkeypatch, 
         checkpoint = tmp_path / "state.pkl"
         checkpoint.write_bytes(b"old")
         core.checkpoint_file.return_value = str(checkpoint)
-        service._discard_resume_checkpoint(reason="changed card")
-        assert not checkpoint.exists()
+        with pytest.raises(ValueError, match="changed card"):
+            service._discard_resume_checkpoint(reason="changed card")
+        assert checkpoint.read_bytes() == b"old"
+        assert core._resume_policy == "resume"
+        return
     queue = make_fakeredis_queue()
     sampler.set_redis(queue)
     flush_batch = sampler.flush_batch

@@ -638,7 +638,7 @@ class Jarvis2Core:
                     self._resume_checkpoint_payload = load_checkpoint(path)
                 except ValueError as exc:
                     self._logger.warning(
-                        "Late checkpoint load rejected (starting fresh) → %s",
+                        "Late checkpoint load rejected → %s",
                         exc,
                     )
                     self._discard_resume_checkpoint(
@@ -1392,19 +1392,11 @@ class Jarvis2Core:
         reason: str,
         level: str = "error",
     ) -> None:
-        """Drop a rejected resume snapshot and force a fresh sampling start."""
+        """Stop startup and preserve the rejected snapshot."""
         return self._get_resume()._discard_resume_checkpoint(reason=reason, level=level)
 
     def _import_sampler_checkpoint_state(self, sampler: Any | None = None) -> bool:
-        """Import sampler_state from the preloaded checkpoint, or start fresh.
-
-        Shared by ``set_sampler``, late Method resolution, and bootstrap.
-        On Bounds/shape mismatch (``ValueError``)
-        the stale checkpoint is discarded so a finished or drifted snapshot
-        cannot silently yield ``submitted=0`` under a new card.
-
-        Returns True when import succeeded.
-        """
+        """Import preloaded state. Incompatible snapshots abort startup."""
         return self._get_resume()._import_sampler_checkpoint_state(sampler)
 
     def set_sampler(self, sampler: Any) -> None:

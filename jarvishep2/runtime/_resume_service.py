@@ -187,10 +187,7 @@ class _ResumeService:
                 raise FileNotFoundError(f"sampler checkpoint missing: {path}")
             return
         if not resume and not core.prompt_resume_from_checkpoint(path):
-            if path.endswith("checkpoint.sqlite"):
-                raise ValueError("existing checkpoint preserved, choose a fresh scan name")
-            os.remove(path)
-            return
+            raise ValueError("existing checkpoint preserved, choose a fresh scan name")
         if legacy:
             payload = load_checkpoint(path)
             if (payload.get("integrity") or {}).get("unit_execution"):
@@ -262,7 +259,7 @@ class _ResumeService:
         protocol = uses_checkpoint_resume_protocol(core.config)
         if protocol and not get_checkpoint_config(core.config)["enabled"]:
             if resume:
-                core._logger.warning("Resume requested with checkpoint.enabled: false; starting fresh")
+                raise ValueError("cannot resume with checkpoint.enabled=false")
             core._resume_policy = "fresh"
             core._resume_checkpoint_payload = None
             return
@@ -270,63 +267,25 @@ class _ResumeService:
         path = core.checkpoint_file()
         if not os.path.exists(path):
             if resume and protocol:
-                core._logger.warning("Resume requested without state.pkl; starting fresh")
+                raise FileNotFoundError(f"sampler checkpoint missing: {path}")
             core._resume_policy = "fresh" if protocol else ("resume" if resume else "fresh")
             core._resume_checkpoint_payload = None
             return
 
-        if not resume:
-            if not core.prompt_resume_from_checkpoint(path):
-                core._resume_policy = "fresh"
-                core._resume_checkpoint_payload = None
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
-                core._logger.warning(
-                    "Starting a fresh run from user confirmation; existing checkpoint was discarded."
-                )
-                return
-        core._resume_policy = "resume"
-        try:
-            payload = load_checkpoint(path)
-        except (ValueError, OSError, EOFError, pickle.UnpicklingError) as exc:
-            core._logger.warning("Checkpoint rejected -> %s", exc)
-            core._resume_checkpoint_payload = None
-            core._resume_policy = "fresh"
-            return
-        # D22.5: refuse resume when Sampling.Mapper / Variables fingerprint drifts.
-        ok_mapper, mapper_reason = check_mapper_fingerprint(payload, core.config)
-        if not ok_mapper:
-            core._logger.error("Checkpoint rejected (starting fresh) -> %s", mapper_reason)
-            core._resume_checkpoint_payload = None
-            core._resume_policy = "fresh"
-            # Drop the stale checkpoint so a subsequent auto-resume cannot
-            # silently rebind uuid → coordinates under a changed Mapper.
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-            return
-        ok_sampling, sampling_reason = check_sampling_fingerprint(payload, core.config)
-        if protocol and not ok_sampling:
-            core._logger.error("Checkpoint rejected (starting fresh) -> %s", sampling_reason)
-            core._resume_checkpoint_payload = None
-            core._resume_policy = "fresh"
-            return
-        # D23.8: refuse when Operas constant values drifted (outside the card).
-        # D23.13: if Operas is merely unavailable, skip with WARNING — never treat
-        # that as drift (would delete a good checkpoint and re-run from index 0).
+        if not resume and not core.prompt_resume_from_checkpoint(path):
+            raise ValueError("existing checkpoint preserved, choose a fresh scan name")
+        payload = load_checkpoint(path)
+        checks = [check_mapper_fingerprint]
+        if protocol:
+            checks.append(check_sampling_fingerprint)
+        for check in checks:
+            ok, reason = check(payload, core.config)
+            if not ok:
+                raise ValueError(reason)
         ok_consts, consts_reason = check_operas_constants_fingerprint(payload)
         if not ok_consts:
-            core._logger.error("Checkpoint rejected (starting fresh) -> %s", consts_reason)
-            core._resume_checkpoint_payload = None
-            core._resume_policy = "fresh"
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-            return
+            raise ValueError(consts_reason)
+        core._resume_policy = "resume"
         if str(consts_reason).startswith("skip:"):
             core._logger.warning("%s", consts_reason)
         core._resume_checkpoint_payload = payload
@@ -521,39 +480,11 @@ class _ResumeService:
         reason: str,
         level: str = "error",
     ) -> None:
-        """Drop a rejected resume snapshot and force a fresh sampling start."""
-        core = self._core
-
-        if core.checkpoint_file().endswith("checkpoint.sqlite"):
-            raise ValueError(f"checkpoint preserved: {reason}")
-        log = core._logger.error if level == "error" else core._logger.warning
-        log("Checkpoint sampler state rejected (starting fresh) -> %s", reason)
-        core._resume_policy = "fresh"
-        core._resume_checkpoint_payload = None
-        core._persisted_index_prefix = 0
-        core._persisted_pending_indices = set()
-        core._persisted_uuids = set()
-        core._persisted_records_count = 0
-        core._persisted_failed_count = 0
-        if core.sampler is not None and hasattr(core.sampler, "set_resume_mode"):
-            core.sampler.set_resume_mode(False)
-        path = core.checkpoint_file()
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
+        """Refuse incompatible state without modifying the original scan."""
+        raise ValueError(f"checkpoint preserved: {reason}")
 
     def _import_sampler_checkpoint_state(self, sampler: Any | None = None) -> bool:
-        """Import sampler_state from the preloaded checkpoint, or start fresh.
-
-        Shared by ``set_sampler``, late Method resolution, and bootstrap.
-        On Bounds/shape mismatch (``ValueError``)
-        the stale checkpoint is discarded so a finished or drifted snapshot
-        cannot silently yield ``submitted=0`` under a new card.
-
-        Returns True when import succeeded.
-        """
+        """Import preloaded state. Incompatible snapshots abort startup."""
         core = self._core
 
         target = sampler if sampler is not None else core.sampler
