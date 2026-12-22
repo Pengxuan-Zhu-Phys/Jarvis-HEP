@@ -973,3 +973,40 @@ class CoreDRAMIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize("method", ["ToyMCMC", "MCMC", "AMMCMC", "DRAM", "EnsembleMCMC",
+                                    "DEMCMC", "PTMCMC", "PTEnsemble"])
+def test_sqlite_chain_next_proposal(tmp_path, method):
+    from jarvishep2.runtime.checkpoint_store import load, publish
+    cfg = _mcmc_config(method=method, tmpdir=str(tmp_path))
+    original = Distributor.set_method(method)
+    original.set_config(cfg)
+    path = tmp_path / "checkpoint.sqlite"
+    publish(path, {"sampler_state": original.checkpoint_state()}, {})
+    restored = Distributor.set_method(method)
+    restored.set_config(cfg)
+    restored.restore_checkpoint(load(path)["sampler_state"])
+    left, right = original.propose_generation(), restored.propose_generation()
+    assert [s.uuid for s in left] == [s.uuid for s in right]
+    for a, b in zip(left, right):
+        np.testing.assert_array_equal(a.u_coords, b.u_coords)
+    if not original._uses_async_chain_pipeline():
+        with pytest.raises(ValueError):
+            original._validate_checkpoint_boundary()
+
+
+def test_checkpoint_feedback_is_not_dispatched_again(tmp_path):
+    sampler = Distributor.set_method("ToyMCMC")
+    sampler.set_config(_mcmc_config(method="ToyMCMC", tmpdir=str(tmp_path)))
+    samples = sampler.propose_generation()
+    uid = samples[0].uuid
+    sampler._pending_uuids = {s.uuid for s in samples}
+    key = sampler._feedback_queue_for_chain(samples[0].chain_id)
+    record = {"uuid": uid, "logL": -1.0}
+    sampler._checkpoint_feedback = [(key, record)]
+    sampler.redis = Mock()
+    sampler._submit = Mock()
+    assert set(sampler.repropose_unfinished()) == {s.uuid for s in samples[1:]}
+    sampler.redis.publish_feedback.assert_called_once_with(record, queue=key)
+    assert sampler._submit.call_count == len(samples) - 1

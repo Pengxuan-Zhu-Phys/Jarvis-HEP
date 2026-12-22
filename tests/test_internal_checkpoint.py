@@ -63,3 +63,18 @@ def test_sqlite_rollback_and_retention(tmp_path):
     assert load(path)["n"] == 4
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM snapshots").fetchone()[0] == 3
+
+
+def test_chain_history_prefix(tmp_path):
+    from jarvishep2.runtime.checkpoint_store import history_digest, isolate_tail, verify_prefix
+    history = tmp_path / "chain_history.csv"
+    history.write_bytes(b"first-second-tail")
+    boundary = dict(rows=0, shards=[], history=[(6, history_digest(tmp_path, 0, 6)),
+                                               (13, history_digest(tmp_path, 6, 13))])
+    verify_prefix(tmp_path, boundary)
+    isolate_tail(tmp_path, boundary)
+    isolate_tail(tmp_path, boundary)
+    assert history.read_bytes() == b"first-second-"
+    history.write_bytes(b"wrong-second-")
+    with pytest.raises(ValueError):
+        verify_prefix(tmp_path, boundary)

@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Resume all eight MCMC methods at chain or exchange boundaries, replay durable feedback and verify the streamed history prefix.
 - Enable lazy checkpoints for Random, Grid, Bridson and CSV. Restore only missing work and persist fixed coordinates once.
 - Publish versioned SQLite checkpoints against sealed HDF5 shards and isolate uncommitted output on resume.
 - Add the built-in checkpoint activation policy and a single lazy writer.

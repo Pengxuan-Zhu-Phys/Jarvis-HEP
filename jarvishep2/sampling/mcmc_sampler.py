@@ -612,13 +612,25 @@ class MCMCBaseSampler(FeedbackSampler):
     def save_checkpoint(self, *, force: bool = False) -> bool:
         """Submit a detached snapshot from a completed sampler transition."""
         writer = self._pickle_writer
+        policy = getattr(self, "_checkpoint_policy", None)
+        if policy is not None:
+            if policy.enabled is None:
+                policy.observe(self._progress_done(), self._progress_total(), self._finished)
+            force = force and policy.writer is not None
         if writer is None or (not force and not writer.requested()):
             return False
         if force and not writer.wait():
             return False
         if not writer.available():
             return False
+        history = {}
+        if policy is not None:
+            self._validate_checkpoint_boundary()
+            self._flush_history_csv()
+            path = self._history_csv_path()
+            history["_history_end"] = os.path.getsize(path) if path and os.path.isfile(path) else 0
         return writer.submit({
+            **history,
             "format": FORMAT,
             "version": VERSION,
             "method": self.method.lower(),
@@ -1423,7 +1435,15 @@ class MCMCBaseSampler(FeedbackSampler):
             return []
         registry = self._ensure_registry()
         requeued: list[str] = []
-        for uuid in sorted(self._pending_uuids):
+        replayed = set()
+        for key, record in getattr(self, "_checkpoint_feedback", ()):
+            uid = record["uuid"]
+            if uid not in self._pending_uuids or uid in replayed:
+                raise ValueError("invalid pending checkpoint feedback")
+            self.redis.publish_feedback(record, queue=key)
+            replayed.add(uid)
+        self._checkpoint_feedback = ()
+        for uuid in sorted(self._pending_uuids - replayed):
             meta = self._uuid_to_meta[uuid]
             chain = registry.get(int(meta["chain_id"]))
             stage = int(meta["stage"])

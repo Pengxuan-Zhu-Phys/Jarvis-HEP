@@ -564,6 +564,7 @@ class _ResumeService:
                 target.restore_checkpoint(
                     state, legacy=core._resume_checkpoint_payload.get("format") != SAMPLE_CHECKPOINT_FORMAT,
                 )
+                target._checkpoint_feedback = core._resume_checkpoint_payload.get("replay_feedback", ())
                 return True
             prepare_points = getattr(target, "prepare_resume_points", None)
             try:
@@ -613,10 +614,10 @@ class _ResumeService:
 
                 from jarvishep2.runtime.factory import TaskFactory
                 from jarvishep2.runtime import checkpoint_policy
-                from jarvishep2.sampling.sample_checkpoint import COMPLETION_METHODS
+                from jarvishep2.sampling.sample_checkpoint import COMPLETION_METHODS, MCMC_METHODS
 
                 method = str(core.config["Sampling"]["Method"]).lower()
-                if (method in COMPLETION_METHODS and isinstance(core.factory, TaskFactory)
+                if (method in COMPLETION_METHODS | MCMC_METHODS and isinstance(core.factory, TaskFactory)
                         and core.factory.manager is not None):
                     path = os.path.join(os.path.dirname(core.checkpoint_file()), "checkpoint.sqlite")
 

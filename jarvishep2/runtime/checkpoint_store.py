@@ -188,6 +188,23 @@ def check_products(handle, root, *, sync=False):
         sync_dir(root)
 
 
+def history_digest(directory, start, end, *, sync=False):
+    digest = sha256()
+    if end < start:
+        raise ValueError("chain history regressed")
+    with (directory / "chain_history.csv").open("rb") as stream:
+        stream.seek(start)
+        while stream.tell() < end:
+            block = stream.read(min(end - stream.tell(), 1024 * 1024))
+            if not block:
+                raise ValueError("truncated chain history")
+            digest.update(block)
+        if sync:
+            os.fsync(stream.fileno())
+            sync_dir(directory)
+    return digest.hexdigest()
+
+
 def commit_cut(path, payload, queue, owner, parent_pid):
     """Child process only. Nothing on the scan thread waits for HDF5 or fsync."""
     from jarvishep2.management.general import BOARD
@@ -238,6 +255,13 @@ def commit_cut(path, payload, queue, owner, parent_pid):
     boundary = dict(rows=cut["rows"], failed=cut["failed"], shards=shards, marker=marker,
                     requested=cut["requested"], captured=cut["captured"], committed=time.time())
     state = payload["sampler_state"]
+    if "_history_end" in payload:
+        end = payload.pop("_history_end")
+        chunks = previous.get("history", [])
+        start = chunks[-1][0] if chunks else 0
+        if end != start:
+            chunks.append((end, history_digest(directory, start, end, sync=True)))
+        boundary["history"] = chunks
     if state.get("fixed_points"):
         from jarvishep2.sampling.sample_checkpoint import atomic_pickle
         identity = state["dataset_id"]
@@ -260,6 +284,11 @@ def commit_cut(path, payload, queue, owner, parent_pid):
 
 def verify_prefix(directory, boundary):
     directory = Path(directory)
+    start = 0
+    for end, digest in boundary.get("history", ()):
+        if history_digest(directory, start, end) != digest:
+            raise ValueError("chain history prefix changed")
+        start = end
     for n, shard in enumerate(boundary["shards"], 1):
         file = _shard(directory, n)
         if file_fingerprint(str(file))["sha256"] != shard["sha256"]:
@@ -284,6 +313,19 @@ def isolate_tail(directory, boundary):
         if match and (match[1] is None or int(match[1]) > high):
             tail.mkdir(exist_ok=True)
             file.rename(tail / file.name)
+    history = directory / "chain_history.csv"
+    if "history" in boundary and history.exists():
+        import shutil
+        end = boundary["history"][-1][0] if boundary["history"] else 0
+        if history.stat().st_size > end:
+            tail.mkdir(exist_ok=True)
+            with history.open("r+b") as stream, (tail / history.name).open("xb") as suffix:
+                stream.seek(end)
+                shutil.copyfileobj(stream, suffix)
+                suffix.flush()
+                os.fsync(suffix.fileno())
+                stream.truncate(end)
+                os.fsync(stream.fileno())
     if tail.exists():
         sync_dir(tail)
         sync_dir(directory)

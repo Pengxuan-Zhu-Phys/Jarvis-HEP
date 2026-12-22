@@ -339,25 +339,33 @@ def test_real_unit_shared_checkpoint_interrupt_resume(tmp_path, method):
     database = SimpleHDF5Writer(str(directory / "samples.hdf5"))
     process, result = _run(tmp_path, path, env, "interrupt")
     assert process.returncode == 130, result
-    before = read_pickle(str(checkpoint))
+    internal = method in {"ToyMCMC", "PTEnsemble"}
+    reader = read_pickle
+    if internal:
+        from jarvishep2.runtime.checkpoint_store import load as reader
+        checkpoint = checkpoint.with_name("checkpoint.sqlite")
+    before = reader(str(checkpoint))
     if "progress" in before["sampler_state"]:
         assert 2 <= before["sampler_state"]["progress"]["generation"] < 7
     else:
         assert before["sampler_state"]["next_sample_index"] > 0
     if method in {"Dynesty", "MultiNest"}:
         assert not before["sampler_state"]["finished"]
-    rows_before = database.read_records()
+    rows_before = (_records(directory)[:before["_archive_boundary"]["rows"]]
+                   if internal else database.read_records())
     assert rows_before
 
     cfg["EnvReqs"]["V2"]["workers"] = 1
     path.write_text(yaml.safe_dump(cfg))
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
-    after = read_pickle(str(checkpoint))
+    after = reader(str(checkpoint))
     manifest = json.loads((directory / "unit_execution.json").read_text())
     identity = manifest["execution_identity"]
     assert before["integrity"]["unit_execution"] == after["integrity"]["unit_execution"] == identity
-    rows = database.read_records()
+    rows = _records(directory) if internal else database.read_records()
+    if internal:
+        assert len(rows) == len({row["uuid"] for row in rows})
     assert rows[:len(rows_before)] == rows_before
     assert len(rows) > len(rows_before)
     assert all(row[DATABASE_KEY]["execution_identity"] == identity for row in rows)
