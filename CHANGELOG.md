@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- After confirmed Worker death, time isolated Calculator groups independently. Verify ownership and process identity before TERM and KILL, then require writer exit before rebuilding and retrying.
 - Gate managed Calculator shell commands on PID publication. Record the session leader birth time in the existing writer slots so recovery can reject a recycled PID.
 - Record elapsed shadow installation time per physical Pack and compute recovery waits from the last successful install.
 - Preserve unarchived SAMPLE/test directories on retries and synchronize replacement UUIDs with sample metadata.

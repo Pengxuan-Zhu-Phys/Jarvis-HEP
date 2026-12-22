@@ -290,11 +290,14 @@ class ManagerTeam:
         if ident not in self._inspections:
             if worker.is_alive() or not self.staff.revoke(ident):
                 return False
+            detected = time.monotonic()
             result = Future()
 
             def inspect():
                 try:
-                    result.set_result(self.recovery.inspect_revoked(ident))
+                    held = self.recovery.inspect_revoked(ident)
+                    groups = self.recovery.plan_orphans(worker, held, detected)
+                    result.set_result((held, groups))
                 except BaseException as exc:
                     result.set_exception(exc)
 
@@ -310,7 +313,7 @@ class ManagerTeam:
                 raise RuntimeError(f"Worker {ident.worker_id} isolation stalled")
             return None
         del self._inspections[ident]
-        held = result.result()
+        held, worker._orphan_groups = result.result()
         parked = self.staff.park(worker)
         self._parked[ident] = (worker, parked, held)
         self._logger.warning(
@@ -325,11 +328,11 @@ class ManagerTeam:
                 continue
             try:
                 finished = self.recovery.finish_parked(worker, parked, held)
-            except UnknownWriter:
+            except UnknownWriter as exc:
                 # Keep its tasks and packs isolated. Other workers can still drain.
                 self._unknown_writers.add(ident)
-                self._logger.error("Worker %s writer unknown, keeping packs %s quarantined "
-                                   "until verified restart", ident.instance, held)
+                self._logger.error("Worker %s writer unknown (%s), keeping packs %s quarantined "
+                                   "until verified restart", ident.instance, exc, held)
                 # Only permanently unknown writers count. Busy packs and known
                 # live groups remain waitable for as long as their jobs take.
                 for claim in held:

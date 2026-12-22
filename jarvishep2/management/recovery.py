@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import signal
+import time
 
-from jarvishep2.management.general import BOARD
+from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.claims import _WAIT
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue.redis_queue import CONTROL_LOCK
@@ -49,7 +51,12 @@ if action=='isolate' then
   if dirty=='0' then redis.call('HSET',key,'dirty',0) end
   return 1
 end
-if action~='restore' or slot.state~='quarantined' then return 0 end
+if slot.state~='quarantined' then return 0 end
+if action=='signal' then
+  if redis.call('GET',KEYS[4])~=epoch then return 0 end
+  return 1
+end
+if action~='restore' then return 0 end
 local dirty=redis.call('HGET',key,'dirty')
 redis.call('LLEN',key..':free:')
 req.state='done'
@@ -70,7 +77,80 @@ class Occupant:
 
 
 class UnknownWriter(RuntimeError):
-    """The worker died before recording whether exec succeeded."""
+    """The original writer's identity cannot be verified."""
+
+
+@dataclass
+class OrphanGroup:
+    """Created only for a dead Worker. Each physical pool has one command slot."""
+
+    pgid: int
+    birth: float
+    deadline: float
+    sent: int = 0
+    witnesses: tuple = ()
+
+    def verify(self):
+        # The shell can exit on TERM while a child ignores it. Only use a
+        # surviving member we actually saw in the original session.
+        import psutil
+
+        for pid, birth in ((self.pgid, self.birth), *self.witnesses):
+            try:
+                process = psutil.Process(pid)
+                if (birth > 0 and process.create_time() == birth
+                        and os.getpgid(pid) == os.getsid(pid) == self.pgid):
+                    return process
+            except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
+                continue
+        raise UnknownWriter(f"unverified Calculator group {self.pgid}")
+
+    def advance(self, authorize, logger, claim):
+        """Never sleep in the management loop. Only absence proves exit."""
+        import psutil
+
+        if self.pgid <= 1 or self.pgid == os.getpgrp():
+            raise UnknownWriter("invalid Calculator group")
+        try:
+            os.killpg(self.pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            # macOS can report EPERM while the signalled group is exiting.
+            if time.monotonic() < self.deadline:
+                return False
+            raise UnknownWriter(f"cannot inspect Calculator group {self.pgid}") from None
+        if time.monotonic() < self.deadline:
+            return False
+        if self.sent == signal.SIGKILL:
+            raise UnknownWriter(f"Calculator group {self.pgid} still present after SIGKILL")
+        sig = signal.SIGKILL if self.sent else signal.SIGTERM
+        try:
+            if not self.sent:
+                leader = self.verify()
+                try:
+                    self.witnesses = tuple(
+                        (p.pid, p.create_time()) for p in leader.children(recursive=True)
+                        if os.getpgid(p.pid) == os.getsid(p.pid) == self.pgid
+                    )
+                except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
+                    pass
+            if not authorize():
+                raise RuntimeError("Calculator recovery ownership changed before signal")
+            self.verify()
+            os.killpg(self.pgid, sig)
+        except (UnknownWriter, ProcessLookupError):
+            # Natural completion can race with either identity check.
+            try:
+                os.killpg(self.pgid, 0)
+            except ProcessLookupError:
+                return True
+            raise
+        self.sent = sig
+        self.deadline = time.monotonic() + 5.0
+        logger.warning("Worker %s exited, sent %s to Calculator %s/%s group %d",
+                       claim.identity.instance, sig.name, claim.pool, claim.pack, self.pgid)
+        return False
 
 
 class Recovery:
@@ -84,7 +164,7 @@ class Recovery:
         cm = self.calculators
         return bool(
             self.script(
-                keys=[CONTROL_LOCK, BOARD, cm.pools[name].key],
+                keys=[CONTROL_LOCK, BOARD, cm.pools[name].key, PERMIT],
                 args=[
                     cm.manager.owner,
                     identity.epoch,
@@ -118,6 +198,22 @@ class Recovery:
                 held.add(Occupant(identity, name, pack, row["seq"]))
         return held
 
+    def plan_orphans(self, worker, held, detected):
+        """Run on the isolation thread, including any install-stamp I/O."""
+        slots = worker._writer_pids
+        if not hasattr(slots, "births"):
+            return {}
+        groups = {}
+        for index, name in enumerate(worker.management_pools, 1):
+            if slots[index] <= 0:
+                continue
+            for claim in held:
+                if claim.pool == name:
+                    wait = self.calculators.recovery_timeout(name, claim.pack)
+                    groups[claim] = OrphanGroup(slots[index], slots.births[index], detected + wait)
+                    break
+        return groups
+
     @staticmethod
     def writers_stopped(worker):
         """Observe only after exit. Never signal a PID or release on a timeout."""
@@ -126,9 +222,22 @@ class Recovery:
         return writer_pids_stopped(worker._writer_pids)
 
     def finish_parked(self, worker, parked, held):
-        if not self.writers_stopped(worker):
+        if worker.is_alive():
             return False
         ident = worker.management_identity
+        groups = getattr(worker, "_orphan_groups", None)
+        if groups:
+            for claim, group in list(groups.items()):
+                def authorize():
+                    return self._change(ident, claim.pool, "signal", claim.pack,
+                                        claim.seq, parked=parked)
+
+                if group.advance(authorize, self.workers.factory._logger, claim):
+                    del groups[claim]
+            if groups:
+                return False
+        if not self.writers_stopped(worker):
+            return False
         for slot in held:
             if not self._change(ident, slot.pool, "restore", slot.pack, slot.seq, parked=parked):
                 raise RuntimeError("Calculator recovery ownership changed")

@@ -164,6 +164,49 @@ def test_dead_worker_with_pending_subprocess_preserves_evidence(tmp_path):
         f.finish_management(clean=True)
 
 
+def test_orphan_timeout_reinstalls_only_after_exit_and_retries_once(tmp_path):
+    from unittest.mock import Mock
+
+    config = physical_config(tmp_path)
+    module, = config["calculator_modules"]
+    pack = tmp_path / "pack"
+    marker = pack / "first.pid"
+    installs = pack / "installs"
+    module.update(clone_shadow=True, installation=[f"echo installed >> {installs}"])
+    script = tmp_path / "calc.py"
+    script.write_text(
+        "import sys, os, time, json\n"
+        "from pathlib import Path\n"
+        f"marker = Path({str(marker)!r})\n"
+        "if not marker.exists():\n"
+        "    marker.write_text(str(os.getpid()))\n"
+        "    time.sleep(15)\n"
+        "    raise AssertionError('orphan survived')\n"
+        "try: os.kill(int(marker.read_text()), 0)\n"
+        "except ProcessLookupError: pass\n"
+        "else: raise AssertionError('concurrent pack writers')\n"
+        "Path(sys.argv[1]).write_text(json.dumps({'a':1}))\n"
+    )
+    with running(config) as (f, q):
+        # Only compress the waiting time. Use the actual shell, group, Redis,
+        # Worker replacement, install stamp and retry path.
+        wait = f.calculators.recovery_timeout = Mock(return_value=.2)
+        q.push_task(physical_task("stranded"))
+        _wait_until(marker.exists, timeout=8)
+        old = f.workers[0]
+        old.kill()
+        result = q.pull_result(timeout=12)
+        f.manager.check_progress()
+        assert result and result["status"] == "Completed" and result["uuid"] == "stranded"
+        assert f._respawn_count == 1 and not f._parked
+        assert f.calculators.summary("Physical")["free"] == 1
+        assert installs.read_text().splitlines() == ["installed", "installed"]
+        wait.assert_called_once_with("Physical", "001")
+        assert q.get_queue_lengths()["archive_queue_length"] == 0
+        assert f.quiesce_workers()
+        f.finish_management(clean=True)
+
+
 def test_team_long_job_survives_one_second_watchdog(tmp_path):
     with running(physical_config(tmp_path, pause=3.0)) as (f, q):
         before = f.inspections

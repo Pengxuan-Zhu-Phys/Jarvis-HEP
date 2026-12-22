@@ -1176,6 +1176,97 @@ def test_pre_spawn_setup_clears_only_its_own_invocation(tmp_path, monkeypatch, f
     assert invocation.close()
 
 
+@pytest.mark.parametrize("fault", ["natural", "term", "kill", "owner", "pid_reused"])
+def test_dead_worker_pack_timeout_preserves_exclusion(rig, tmp_path, fault):
+    import signal
+    import subprocess
+    import sys
+    import psutil
+    from jarvishep2.management.recovery import Recovery, UnknownWriter
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.management.workers import WorkerManager
+    from jarvishep2.management.writer_fence import WriterSlots
+
+    q, m = rig
+    cm, (caller, other, _) = callers(rig, tmp_path)
+    factory = TaskFactory()
+    factory.redis, factory.manager, factory.calculators = q, m, cm
+    factory.guard = SimpleNamespace(fence=None)
+    slots = WriterSlots(None, "worker", 2)
+    worker = SimpleNamespace(worker_id=0, management_identity=caller.identity,
+                             management_pools=cm.pools, _writer_pids=slots,
+                             is_alive=Mock(return_value=False), close_startup_report=Mock())
+    factory.workers = [worker]
+    factory.staff = WorkerManager(factory, m, 1, {})
+    factory.recovery = Recovery(factory.staff, TaskManager(q, {}, 1), cm)
+    task = dict(uuid="orphan", u_coords=[0.2])
+    q.push_task(task)
+    assert q.pull_task_to_inflight("0") == task
+    claim = caller.acquire(1)
+    script = ("import signal,sys; "
+              + ("signal.signal(signal.SIGTERM, signal.SIG_IGN); " if fault == "kill" else "")
+              + "print('ready', flush=True); sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-c", script], start_new_session=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            assert child.stdout.readline() == b"ready\n"
+            slots.births[1] = psutil.Process(child.pid).create_time()
+            slots[1] = child.pid
+            detected = time.monotonic()
+            assert factory._recover_worker(worker) is None
+            factory._inspections[caller.identity][1].result(timeout=2)
+            assert factory._recover_worker(worker)
+            _, parked, held = factory._parked[caller.identity]
+            group, = worker._orphan_groups.values()
+            assert detected + 60 <= group.deadline <= time.monotonic() + 60
+            factory._recover_parked()
+            assert not group.sent and child.poll() is None
+            assert cm.snapshot("X")[claim.pack]["state"] == "quarantined"
+            assert q.inflight_tasks(parked.worker_id) == [task]
+            if fault == "natural":
+                child.stdin.close()
+                assert child.wait(timeout=3) == 0
+            else:
+                group.deadline = time.monotonic() - 1
+                worker.is_alive.return_value = True
+                assert not factory.recovery.finish_parked(worker, parked, held)
+                worker.is_alive.return_value = False
+                assert not group.sent
+                if fault == "owner":
+                    q.r.set(CONTROL_LOCK, "new-controller")
+                    with pytest.raises(RuntimeError, match="ownership changed"):
+                        factory._recover_parked()
+                elif fault == "pid_reused":
+                    group.birth -= 1
+                    with pytest.raises(UnknownWriter):
+                        factory.recovery.finish_parked(worker, parked, held)
+                if fault in ("owner", "pid_reused"):
+                    assert child.poll() is None and not group.sent
+                    assert cm.snapshot("X")[claim.pack]["state"] == "quarantined"
+                    return
+                factory._recover_parked()
+                assert group.sent == signal.SIGTERM
+                assert cm.snapshot("X")[claim.pack]["state"] == "quarantined"
+                if fault == "kill":
+                    assert child.poll() is None
+                    factory._recover_parked()
+                    assert group.sent == signal.SIGTERM
+                    group.deadline = time.monotonic() - 1
+                    factory._recover_parked()
+                    assert group.sent == signal.SIGKILL
+                assert child.wait(timeout=3) == -group.sent
+            factory._recover_parked()
+            assert not factory._parked and not q.inflight_tasks(parked.worker_id)
+            assert q.pull_task_to_inflight("1") == dict(task, _retry_count=1)
+            new = other.acquire(1)
+            assert new.pack == claim.pack and new.rebuild
+            assert caller.finish(claim) == "stale"
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=3)
+
+
 def test_unknown_writer_with_task_stops_even_with_spare_pack(rig, tmp_path):
     from jarvishep2.management.recovery import Recovery
     from jarvishep2.management.tasks import TaskManager
