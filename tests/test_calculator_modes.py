@@ -573,15 +573,18 @@ class CalculatorModesTests(unittest.TestCase):
         )
         self.assertEqual(ran, ["Prep.full", "Prep.fast"])
         self.assertEqual(worker._redis.parent, "Prep")
+        self.assertEqual(worker._redis.modes, ["fast", "full"])
 
     def test_worker_spreads_cold_builds_across_modes_in_use(self) -> None:
         modules = expand_calculator_modes([_mode_card()["Calculators"]["Modules"][0]])
 
         class ColdCounts:
             def shared_mode_free_counts(self, parent, modes):
+                self.free_modes = list(modes)
                 return {mode: 0 for mode in modes}
 
             def shared_mode_busy_counts(self, parent, modes):
+                self.busy_modes = list(modes)
                 return {"fast": 1, "full": 0}
 
         worker = Worker(0, {"host": "127.0.0.1", "port": 6379}, {})
@@ -604,6 +607,8 @@ class CalculatorModesTests(unittest.TestCase):
             Sample(uuid="cold-balance", u_coords=np.array([0.0])),
         )
         self.assertEqual(ran, ["Prep.full", "Prep.fast"])
+        self.assertEqual(worker._redis.free_modes, ["fast", "full"])
+        self.assertEqual(worker._redis.busy_modes, ["fast", "full"])
 
     def test_selection_skips_mode_before_redis_acquire_and_greedy_ordering(self) -> None:
         modules = expand_calculator_modes([_mode_card()["Calculators"]["Modules"][0]])
@@ -642,7 +647,7 @@ class CalculatorModesTests(unittest.TestCase):
             Sample(uuid="selection", u_coords=np.array([0.0])),
         )
         self.assertEqual(ran, [("Prep.full", True)])
-        self.assertEqual(worker._redis.queries, [["full"]])
+        self.assertEqual(worker._redis.queries, [])
 
     def test_selection_false_step_never_calls_redis_acquire(self) -> None:
         class RedisMustNotBeUsed:

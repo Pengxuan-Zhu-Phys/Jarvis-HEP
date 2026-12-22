@@ -186,56 +186,27 @@ class SampleExecutor:
         """Run one parent's modes serially, greedily preferring a warm mode."""
         worker = self._worker
     
-        pending = [
-            step
-            for step in steps
-            if step.name in worker._calculators
-            and worker._calculators[step.name].should_run(sample.info)
-        ]
+        pending = []
+        for step in steps:
+            module = worker._calculators.get(step.name)
+            if module is not None and module.should_run(sample.info):
+                pending.append((step, mode_info(module.config)))
+
         while pending:
-            first = worker._calculators.get(pending[0].name)
-            info = mode_info(first.config) if first is not None else None
-            if info is None or worker._redis is None:
-                selected = pending.pop(0)
-            else:
+            index = 0
+            info = pending[0][1]
+            if len(pending) > 1 and info is not None and worker._redis is not None:
                 parent, _ = info
-                pending_modes = [
-                    mode_info(worker._calculators[step.name].config)[1]
-                    for step in pending
-                    if step.name in worker._calculators
-                    and mode_info(worker._calculators[step.name].config) is not None
-                ]
-                counts = worker._redis.shared_mode_free_counts(
-                    parent,
-                    pending_modes,
-                )
-                if any(counts.values()):
-                    selected = max(
-                        pending,
-                        key=lambda step: (
-                            counts.get(
-                                (mode_info(worker._calculators[step.name].config) or ("", ""))[1],
-                                0,
-                            ),
-                            -pending.index(step),
-                        ),
-                    )
+                modes = [mode[1] if mode else "" for _, mode in pending]
+                free = worker._redis.shared_mode_free_counts(parent, modes)
+                # min/max keep YAML order on ties.
+                if any(free.values()):
+                    index = max(range(len(modes)), key=lambda i: free.get(modes[i], 0))
                 else:
-                    # No warm pack exists yet. Spread the initial builds across
-                    # modes already claimed by peer Workers rather than sending
-                    # every cold Worker into the first YAML mode.
-                    busy = worker._redis.shared_mode_busy_counts(parent, pending_modes)
-                    selected = min(
-                        pending,
-                        key=lambda step: (
-                            busy.get(
-                                (mode_info(worker._calculators[step.name].config) or ("", ""))[1],
-                                0,
-                            ),
-                            pending.index(step),
-                        ),
-                    )
-                pending.remove(selected)
+                    # Spread cold builds across modes already in use by peers.
+                    busy = worker._redis.shared_mode_busy_counts(parent, modes)
+                    index = min(range(len(modes)), key=lambda i: busy.get(modes[i], 0))
+            selected, _ = pending.pop(index)
             worker._run_calculator_step(
                 selected.name, sample, selection_checked=True,
             )
