@@ -447,6 +447,8 @@ class _ScanDriver:
 
         archive = getattr(core.factory, "archive_manager", None)
         path = getattr(archive, "index", None)
+        sample_root = self._resolve_sample_root()
+        persisted = core._persisted_uuids or ()
         occupied = set()
         out = []
         next_index = max(0, start_from)
@@ -459,14 +461,18 @@ class _ScanDriver:
                     index = int(sample.sample_index)
                 except (TypeError, ValueError, OverflowError):
                     index = -1
-                if (index < next_index or not uid or uid in occupied
-                        or uid in (core._persisted_uuids or ())
-                        or (db and db.execute("SELECT 1 FROM expected WHERE uid=?", (uid,)).fetchone())):
-                    sample.uuid = str(uuid4())
+                # A failed check may have created SAMPLE/test/<uuid> before
+                # the Archiver wrote a row. Preserve those files as evidence.
+                while (index < next_index or not uid or uid in occupied or uid in persisted
+                       or os.path.lexists(os.path.join(sample_root, uid))
+                       or (db and db.execute("SELECT 1 FROM expected WHERE uid=?", (uid,)).fetchone())):
+                    uid = str(uuid4())
                     index = next_index
+                if uid != sample.uuid:
+                    sample.update_uuid(uid)
                 sample.sample_index = index
                 next_index = index + 1
-                occupied.add(sample.uuid)
+                occupied.add(uid)
                 out.append(sample)
         return out
 

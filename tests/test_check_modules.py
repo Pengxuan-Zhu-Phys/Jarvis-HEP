@@ -323,6 +323,20 @@ class CheckModulesIdentityContinuationTests(unittest.TestCase):
         self.assertEqual(out[0].uuid, "bridson-10")
         self.assertEqual(out[1].uuid, "bridson-11")
 
+    def test_check_keeps_unarchived_sample_directory_after_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            core = Jarvis2Core()
+            core.info.update(task_result_dir=root, check_modules=True)
+            leftover = os.path.join(root, "SAMPLE", "test", "unfinished")
+            os.makedirs(leftover)
+            point = Sample(uuid="unfinished", sample_index=0)
+            row, = core._get_scan()._ensure_unique_check_identities([point], 0)
+            self.assertNotEqual(row.uuid, "unfinished")
+            self.assertEqual(row.sample_index, 0)
+            self.assertEqual(row.observables["uuid"], row.uuid)
+            self.assertEqual(row.info["uuid"], row.uuid)
+            self.assertTrue(os.path.isdir(leftover))
+
     def test_sparse_history_and_repeated_source_uuid(self) -> None:
         from jarvishep2.io.database import SimpleHDF5Writer
         from jarvishep2.management.archive import ArchiveManager
