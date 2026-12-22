@@ -1198,6 +1198,7 @@ def test_independent_pack_deadlines_and_file_operation_barrier(rig, tmp_path, mo
     factory.redis, factory.manager = q, m
     slots = WriterSlots(None, ident.instance, 3)
     slots[0], slots[1], slots[2] = 100, 101, 102
+    slots.births[1], slots.births[2] = 1, 2
     worker = SimpleNamespace(worker_id=0, management_identity=ident, management_pools=cm.pools,
                              _writer_pids=slots, is_alive=lambda: False, close_startup_report=Mock())
     factory.workers = [worker]
@@ -1220,11 +1221,13 @@ def test_independent_pack_deadlines_and_file_operation_barrier(rig, tmp_path, mo
     monkeypatch.setattr("os.killpg", probe)
     assert not recovery.finish_parked(worker, parked, held)
     assert len(held) == 2  # FileOperation still active
+    assert list(slots) == [100, 0, 102] and list(slots.births) == [0, 0, 2]
     running.remove(100)
     assert not recovery.finish_parked(worker, parked, held)
     assert cm.summary("A")["free"] == cm.summary("B")["quarantined"] == 1
     assert {slot.pool for slot in held} == {"B"}
-    running.clear()
+    running.remove(102)
+    running.add(101)  # The OS reused A's former group ID.
     assert recovery.finish_parked(worker, parked, held)
     assert cm.summary("B")["free"] == 1
 

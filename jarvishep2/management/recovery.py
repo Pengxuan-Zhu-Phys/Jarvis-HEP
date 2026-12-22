@@ -87,6 +87,7 @@ class OrphanGroup:
     pgid: int
     birth: float
     deadline: float
+    slot: int
     sent: int = 0
     witnesses: tuple = ()
 
@@ -209,7 +210,7 @@ class Recovery:
             claim = by_pool.get(name)
             if claim is not None and slots[index] > 0:
                 wait = self.calculators.recovery_timeout(name, claim.pack)
-                groups[claim] = OrphanGroup(slots[index], slots.births[index], detected + wait)
+                groups[claim] = OrphanGroup(slots[index], slots.births[index], detected + wait, index)
         return groups
 
     @staticmethod
@@ -231,12 +232,16 @@ class Recovery:
                                         claim.seq, parked=parked)
 
                 if group.advance(authorize, self.workers.factory._logger, claim):
+                    # This Worker is dead and the group is gone. Do not probe a
+                    # recycled PGID while slower siblings are still draining.
+                    worker._writer_pids[group.slot] = 0
+                    worker._writer_pids.births[group.slot] = 0
                     del groups[claim]
         if groups:
             # Never release a sibling while FileOperation or an untracked
             # writer might still touch it. Exclude only known active groups.
-            active = {group.pgid for group in groups.values()}
-            others = [0 if i and pid in active else pid
+            active = {group.slot for group in groups.values()}
+            others = [0 if i in active else pid
                       for i, pid in enumerate(worker._writer_pids)]
             if not writer_pids_stopped(others):
                 return False
