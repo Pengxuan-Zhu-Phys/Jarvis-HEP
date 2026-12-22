@@ -470,6 +470,7 @@ class Worker(Process):
                 wid,
                 {
                     "uuid": str(self._current_sample_uuid or ""),
+                    "pid": os.getpid(),
                     "step": "",
                     "t0": time.time(),
                 },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import unittest
 from types import SimpleNamespace
@@ -240,6 +241,25 @@ class SampleExecutorInflightTests(unittest.TestCase):
 
 
 class SampleOverlayTests(unittest.TestCase):
+    def test_detail_only_uses_overlay_for_the_current_sample_and_worker(self):
+        try:
+            from jarvishep2.monitor.inflight import SamplesPane
+        except ImportError:
+            self.skipTest("textual is not installed")
+        pane = SamplesPane()
+        for wid, uuid, pid, show in (("0", "old", 42, False), ("0", "new", 41, False), (0, "new", 42, True)):
+            with self.subTest(uuid=uuid, pid=pid):
+                pane.frame.workers = [dict(worker_id=wid, current_uuid="new", pid="42", status="busy")]
+                pane.frame.sample_running = {"0": dict(uuid=uuid, pid=pid, step="DemoCalc", t0=123)}
+                left, right = mock.Mock(), mock.Mock()
+                with mock.patch.object(pane, "query_one", side_effect=[left, right]):
+                    pane.paint()
+                detail = right.update.call_args.args[0]
+                self.assertIn("new", detail)
+                self.assertIn("worker-00", detail)
+                self.assertEqual("DemoCalc" in detail, show)
+                self.assertEqual("started" in detail, show)
+
     def test_worker_checks_subscription_in_busy_transaction_only(self):
         queue = make_fakeredis_queue()
         worker = Worker(3, {}, {"sample_config": {"store_samples": False}})
@@ -257,7 +277,8 @@ class SampleOverlayTests(unittest.TestCase):
         seen = []
 
         def observe(sample):
-            seen.append(queue.fetch_monitor_sample_running()["3"]["uuid"])
+            overlay = queue.fetch_monitor_sample_running()["3"]
+            seen.append((overlay["uuid"], overlay["pid"]))
             queue.clear_monitor_want()
             worker._heartbeat()  # A periodic heartbeat must not suppress cleanup.
             sample.set_status("Completed")
@@ -265,7 +286,7 @@ class SampleOverlayTests(unittest.TestCase):
         queue.set_monitor_want(ch_calc=False, ch_sample=True)
         with mock.patch.object(worker._get_executor(), "process", side_effect=observe):
             worker.process_task(task)
-        self.assertEqual(seen, ["one"])
+        self.assertEqual(seen, [("one", os.getpid())])
         self.assertEqual(queue.fetch_monitor_sample_running(), {})
 
     def test_overlay_writes_only_when_ch_sample(self) -> None:

@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Match Sample monitor details to the current UUID and Worker PID so a task
+  switch or a retry on a replacement Worker cannot show a stale step or start time.
 - Show quarantined PackIDs separately from free and busy slots in the monitor
   overview and Calculator details using the existing pool snapshot.
 - Retire a dead Worker's FileOperation PID once the service has exited.

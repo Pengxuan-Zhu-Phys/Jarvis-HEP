@@ -133,7 +133,7 @@ class SamplesPane(Horizontal):
         ]
         if active:
             for row in active:
-                worker = str(row.get("worker_id") or "?")
+                worker = str(row.get("worker_id", "?"))
                 uuid = str(row.get("current_uuid") or "")
                 status = str(row.get("status") or "unknown")
                 pid = str(row.get("pid") or "—")
@@ -146,8 +146,13 @@ class SamplesPane(Horizontal):
         if selected is None:
             right.update("RUNNING SAMPLE\n\nNo running Worker is visible on the process boards.")
             return
-        worker_id = str(selected.get("worker_id") or "")
+        worker_id = str(selected.get("worker_id", ""))
         overlay = self.frame.sample_running.get(worker_id) or {}
+        # The board and overlay are read separately. A retry can reuse the UUID.
+        if overlay.get("uuid") != selected["current_uuid"] or (
+            "pid" in overlay and str(overlay["pid"]) != str(selected.get("pid"))
+        ):
+            overlay = {}
         step = str(overlay.get("step") or "").strip()
         detail = [
             "RUNNING SAMPLE",
