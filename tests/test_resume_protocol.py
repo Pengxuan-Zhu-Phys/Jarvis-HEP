@@ -16,8 +16,13 @@ import yaml
 
 from jarvishep2.database import SimpleHDF5Writer
 from jarvishep2.distributor import Distributor
-from jarvishep2.sampling.runtime_checkpoint import load_checkpoint
+from jarvishep2.runtime.checkpoint_store import load
 from jarvishep2.task_config import load_task_yaml
+
+
+def _rows(database):
+    return [row for file in sorted(database.parent.glob("samples*.hdf5"))
+            for row in SimpleHDF5Writer(str(file)).read_records()]
 
 
 DRIVER = r'''
@@ -27,6 +32,8 @@ from jarvishep2.runtime.core import Jarvis2Core
 from jarvishep2.distributor import Distributor
 
 card, output, phase, timing = sys.argv[1:]
+from jarvishep2.runtime import checkpoint_policy
+checkpoint_policy.START_AFTER = -1
 core = Jarvis2Core()
 core.load_task_yaml(card)
 core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
@@ -41,7 +48,10 @@ if phase == "interrupt":
     def propose(self):
         if self._accepted_index >= 5:
             if timing == "after":
-                self.save_checkpoint(force=True)
+                assert self._pickle_writer.wait()
+                self._pickle_writer.writer.request_snapshot()
+                assert self.save_checkpoint()
+            assert self._pickle_writer.wait()
             raise KeyboardInterrupt
         return original(self)
     klass.propose_next = propose
@@ -85,7 +95,6 @@ def _card(tmp_path: Path, method: str, *, count: int = 16) -> tuple[Path, dict]:
 @pytest.mark.parametrize("method", ["Grid", "Random", "Bridson", "CSV"])
 @pytest.mark.parametrize("timing", ["before", "after"])
 def test_fresh_interrupt_resume_recalculates_only_snapshot_unfinished_and_new_points(tmp_path, method, timing):
-    from jarvishep2.sampling.sample_checkpoint import read_pickle
 
     source, card = _card(tmp_path, method)
     sampler = Distributor.set_method(method)
@@ -97,7 +106,6 @@ def test_fresh_interrupt_resume_recalculates_only_snapshot_unfinished_and_new_po
     total = len(stale)
     assert total > 5
     database = tmp_path / f"outputs/{card['Scan']['name']}/DATABASE/samples.hdf5"
-    SimpleHDF5Writer(str(database)).add_records(stale)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                JARVIS_SCAN_REF_REGISTRY=str(tmp_path / "scan-refs.json"),
                JARVIS_OPERAS_CURVE_CACHE_ROOT=str(tmp_path / "curve-cache"),
@@ -110,20 +118,24 @@ def test_fresh_interrupt_resume_recalculates_only_snapshot_unfinished_and_new_po
         assert output.exists(), result.stdout + result.stderr
         if phase == "interrupt":
             assert result.returncode == 130, result.stdout + result.stderr
-            checkpoint = tmp_path / f"checkpoints/{card['Scan']['name']}/{method}/runtime.pickle"
-            state = read_pickle(str(checkpoint))["sampler_state"]
+            checkpoint = tmp_path / f"checkpoints/{card['Scan']['name']}/{method}/checkpoint.sqlite"
+            state = load(str(checkpoint))["sampler_state"]
             assert (state["next_sample_index"] > 0) == (timing == "after")
             redo = set(state["unfinished"]) | set(range(state["next_sample_index"], total))
-            rows_at_interrupt = len(SimpleHDF5Writer(str(database)).read_records())
+            # Simulate an unrelated or torn suffix after the committed marker.
+            rows_at_interrupt = load(checkpoint)["_archive_boundary"]["rows"]
+            SimpleHDF5Writer(str(database)).add_records(stale)
         else:
             assert result.returncode == 0, result.stdout + result.stderr
-    rows = SimpleHDF5Writer(str(database)).read_records()
-    assert rows[:total] == stale
-    assert {int(row["sample_index"]) for row in rows[total:]} == set(range(total))
+    rows = _rows(database)
+    isolated = next(database.parent.glob(".after-checkpoint-*/samples.hdf5"))
+    assert SimpleHDF5Writer(str(isolated)).read_records()[-total:] == stale
+    assert len(rows) == total
+    assert {int(row["sample_index"]) for row in rows} == set(range(total))
     assert {int(row["sample_index"]) for row in rows[rows_at_interrupt:]} == redo
-    assert all(float(row["z"]) != -999 for row in rows[total:])
+    assert all(float(row["z"]) != -999 for row in rows)
     assert not checkpoint.with_name("state.pkl").exists()
-    assert checkpoint.with_name("all.pickle").exists() == (method in {"Grid", "Bridson"})
+    assert bool(list(checkpoint.parent.glob("points-*.pickle"))) == (method in {"Grid", "Bridson"})
 
 
 NESTED_DRIVER = r"""
@@ -131,9 +143,11 @@ import json, os, sys, time
 from pathlib import Path
 from jarvishep2.runtime.core import Jarvis2Core
 from jarvishep2.sampling.dynesty_sampler import DynestySampler
-from jarvishep2.sampling.sample_checkpoint import read_pickle
+from jarvishep2.runtime.checkpoint_store import load
 
 card, output, phase = sys.argv[1:]
+from jarvishep2.runtime import checkpoint_policy
+checkpoint_policy.START_AFTER = -1
 core = Jarvis2Core()
 core.load_task_yaml(card)
 core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
@@ -157,7 +171,7 @@ if phase == "interrupt":
         while time.monotonic() < deadline:
             path = core.checkpoint_file()
             if os.path.isfile(path):
-                state = read_pickle(path)["sampler_state"]
+                state = load(path)["sampler_state"]
                 cursor = int(state.get("checkpoint_index", 0))
                 if cursor > 0:
                     landed = cursor
@@ -179,6 +193,8 @@ from jarvishep2.runtime.core import Jarvis2Core
 from jarvishep2.sampling.mcmc_sampler import MCMCBaseSampler
 
 card, output, phase = sys.argv[1:]
+from jarvishep2.runtime import checkpoint_policy
+checkpoint_policy.START_AFTER = -1
 core = Jarvis2Core()
 core.load_task_yaml(card)
 core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
@@ -205,7 +221,6 @@ raise SystemExit(outcome.exit_code)
 @pytest.mark.skipif(shutil.which("redis-server") is None, reason="real Redis required")
 @pytest.mark.parametrize("method", ["ToyMCMC", "PTEnsemble"])
 def test_mcmc_runtime_interrupt_and_resume(tmp_path, method):
-    from jarvishep2.sampling.sample_checkpoint import read_pickle
 
     source, card = _card(tmp_path, "Random")
     card["Sampling"]["Method"] = method
@@ -217,35 +232,35 @@ def test_mcmc_runtime_interrupt_and_resume(tmp_path, method):
                JARVIS_SCAN_REF_REGISTRY=str(tmp_path / "scan-refs.json"),
                JARVIS_OPERAS_CURVE_CACHE_ROOT=str(tmp_path / "curve-cache"),
                JARVIS_SAMPLERS_HOME=str(tmp_path / "registry"))
-    checkpoint = tmp_path / f"checkpoints/{card['Scan']['name']}/{method}/runtime.pickle"
+    checkpoint = tmp_path / f"checkpoints/{card['Scan']['name']}/{method}/checkpoint.sqlite"
     database = tmp_path / f"outputs/{card['Scan']['name']}/DATABASE/samples.hdf5"
     for phase, exit_code in (("interrupt", 130), ("resume", 0)):
         output = tmp_path / f"{phase}.json"
         result = subprocess.run([sys.executable, "-c", MCMC_DRIVER, str(source), str(output), phase],
                                 cwd=tmp_path, env=env, text=True, capture_output=True, timeout=90)
         assert result.returncode == exit_code, result.stdout + result.stderr
-        state = read_pickle(str(checkpoint))["sampler_state"]
+        state = load(str(checkpoint))["sampler_state"]
         assert not checkpoint.with_name("state.pkl").exists()
         if phase == "interrupt":
             assert 2 <= state["progress"]["generation"] < 7
             assert bool(state["pending"]) == (method == "ToyMCMC")
             pending = set(state["pending"])
-            rows_at_interrupt = SimpleHDF5Writer(str(database)).read_records()
+            rows_at_interrupt = _rows(database)[:load(checkpoint)["_archive_boundary"]["rows"]]
         else:
             assert state["progress"]["finished"]
             assert [c["iter"] for c in state["chains"]] == [7] * 4
             assert not state["pending"]
-    rows = SimpleHDF5Writer(str(database)).read_records()
+    rows = _rows(database)
     assert rows[:len(rows_at_interrupt)] == rows_at_interrupt
-    assert pending <= {row["uuid"] for row in rows[len(rows_at_interrupt):]}
+    assert pending <= {row["uuid"] for row in rows}
+    assert len(rows) == len({row["uuid"] for row in rows})
 
 
 @pytest.mark.slow
 @pytest.mark.skipif(shutil.which("redis-server") is None, reason="real Redis required")
 @pytest.mark.parametrize("method", ["Dynesty", "MultiNest"])
 def test_nested_interrupt_resume_covers_every_index_once_past_the_redo_window(tmp_path, method):
-    from jarvishep2.sampling.Source.Dynesty.py.dynesty.utils import restore_sampler
-    from jarvishep2.sampling.sample_checkpoint import read_pickle
+    import pickle
 
     source, card = _card(tmp_path, "Random")
     card["Sampling"]["Method"] = method
@@ -257,7 +272,7 @@ def test_nested_interrupt_resume_covers_every_index_once_past_the_redo_window(tm
                JARVIS_SCAN_REF_REGISTRY=str(tmp_path / "scan-refs.json"),
                JARVIS_OPERAS_CURVE_CACHE_ROOT=str(tmp_path / "curve-cache"),
                JARVIS_SAMPLERS_HOME=str(tmp_path / "registry"))
-    checkpoint = tmp_path / f"checkpoints/{card['Scan']['name']}/{method}/runtime.pickle"
+    checkpoint = tmp_path / f"checkpoints/{card['Scan']['name']}/{method}/checkpoint.sqlite"
     database = tmp_path / f"outputs/{card['Scan']['name']}/DATABASE"
     for phase in ("interrupt", "resume"):
         output = tmp_path / f"{phase}.json"
@@ -268,13 +283,13 @@ def test_nested_interrupt_resume_covers_every_index_once_past_the_redo_window(tm
         if phase == "interrupt":
             assert result.returncode == 130, result.stdout + result.stderr
             assert not checkpoint.with_name("state.pkl").exists()
-            payload = read_pickle(str(checkpoint))
+            payload = load(str(checkpoint))
             assert payload["format"] == "jarvis-hep.sampler-pickle"
             cursor = int(payload["sampler_state"]["checkpoint_index"])
             tail = int(output.with_suffix(".tail").read_text())
             # The interrupt keeps the landed snapshot, not the live engine.
             assert 0 < cursor < tail
-            engine = restore_sampler(str(checkpoint.with_name("nested_engine.pkl")))
+            engine = pickle.loads(payload["sampler_state"]["native_sampler_blob"])["sampler"]
             assert int(engine.ncall) > 0
         else:
             assert result.returncode == 0, result.stdout + result.stderr
@@ -282,17 +297,11 @@ def test_nested_interrupt_resume_covers_every_index_once_past_the_redo_window(tm
     for shard in sorted(database.glob("*.hdf5")):
         rows.extend(SimpleHDF5Writer(str(shard)).read_records())
     counts = Counter(int(row["sample_index"]) for row in rows)
-    final = read_pickle(str(checkpoint))["sampler_state"]
+    final = load(str(checkpoint))["sampler_state"]
     assert final["finished"] is True
     final_cursor = int(final["checkpoint_index"])
     assert final_cursor > tail
-    # Resume continues from the landed cursor. Indices before it are not
-    # redone. Indices at or after the interrupt tail are new. The open
-    # interval is the only place a row can appear twice.
-    assert set(range(cursor, final_cursor)).issubset(set(counts))
-    assert {index for index, n in counts.items() if n > 1} <= set(range(cursor, tail))
-    assert max(counts.values()) <= 2
-    assert all(counts[index] == 1 for index in range(tail, final_cursor))
+    assert counts == Counter(range(final_cursor))
 
 
 @pytest.mark.parametrize("method", ["Dynesty", "MultiNest"])

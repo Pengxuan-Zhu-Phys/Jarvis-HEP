@@ -327,7 +327,7 @@ def test_interrupt_during_gate_pause_resumes_queued_checkpoint(tmp_path):
     import sys
 
     from jarvishep2.database import SimpleHDF5Writer
-    from jarvishep2.sampling.sample_checkpoint import read_pickle
+    from jarvishep2.runtime.checkpoint_store import load
     from test_resume_protocol import _card
 
     source, card = _card(tmp_path, "Random", count=16)
@@ -349,6 +349,7 @@ if not resume:
         assert self.redis.set_archive_admission('close', lease_sec=30)
         original(self, batch)
         assert self.redis.fetch_sample_stats()['running'] == 0
+        self._checkpoint_policy.enabled = True
         assert self.save_checkpoint(force=True)
         assert self._pickle_writer.wait()
         raise KeyboardInterrupt
@@ -364,8 +365,8 @@ raise SystemExit(outcome.exit_code)
         )
         assert result.returncode == code, (result.stdout + result.stderr)[-8000:]
         if phase == "interrupt":
-            checkpoint = tmp_path / f"checkpoints/{name}/Random/runtime.pickle"
-            state = read_pickle(str(checkpoint))["sampler_state"]
+            checkpoint = tmp_path / f"checkpoints/{name}/Random/checkpoint.sqlite"
+            state = load(str(checkpoint))["sampler_state"]
             assert len(state["unfinished"]) == 1
             queued = next(iter(state["unfinished"].values()))["uuid"]
     rows = SimpleHDF5Writer(str(tmp_path / f"outputs/{name}/DATABASE/samples.hdf5")).read_records()

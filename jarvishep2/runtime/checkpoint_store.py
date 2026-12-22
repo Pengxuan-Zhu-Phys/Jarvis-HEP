@@ -136,6 +136,11 @@ def load(path):
 def check_window(payload, cut, db):
     """Results queued at the cut must agree with durable UUIDs at that cut."""
     state = payload["sampler_state"]
+    if payload.get("method") in ("dynesty", "multinest"):
+        if (state.get("pending_uuids") or not state.get("native_sampler_blob") or any(
+                state.get(key) != cut["rows"] for key in ("pool_call_index", "next_sample_index", "checkpoint_index"))):
+            raise ValueError("nested checkpoint has outstanding evaluations")
+        state["verified_cursor"] = cut["rows"]
     if payload.get("method") == "adaptivebridson" and (
             state["next_sample_index"] != cut["rows"] or state.get("pending_uuids")):
         raise ValueError("incomplete generation at checkpoint")

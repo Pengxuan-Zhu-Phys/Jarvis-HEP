@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Save Dynesty and MultiNest only at idle engine barriers with matching engine, pool and archive cursors. Keep legacy snapshot readers.
 - Checkpoint AdaptiveBridson at feedback barriers with transactional site deltas and persistent historical exclusion keys.
 - Resume all eight MCMC methods at chain or exchange boundaries, replay durable feedback and verify the streamed history prefix.
 - Enable lazy checkpoints for Random, Grid, Bridson and CSV. Restore only missing work and persist fixed coordinates once.

@@ -339,7 +339,7 @@ def test_real_unit_shared_checkpoint_interrupt_resume(tmp_path, method):
     database = SimpleHDF5Writer(str(directory / "samples.hdf5"))
     process, result = _run(tmp_path, path, env, "interrupt")
     assert process.returncode == 130, result
-    internal = method in {"ToyMCMC", "PTEnsemble", "AdaptiveBridson"}
+    internal = method in {"ToyMCMC", "PTEnsemble", "AdaptiveBridson", "Dynesty", "MultiNest"}
     reader = read_pickle
     if internal:
         from jarvishep2.runtime.checkpoint_store import load as reader

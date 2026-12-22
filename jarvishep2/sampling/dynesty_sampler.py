@@ -925,6 +925,7 @@ class DynestySampler(CheckpointedSampler):
             return pickle.dumps(
                 {
                     "sampler": target,
+                    "jarvis_cursor": self._accepted_index,
                     "version": DYNESTY_VERSION,
                     "format_version": _DYNESTY_SAVE_FORMAT_VERSION,
                 },
@@ -1060,7 +1061,7 @@ class DynestySampler(CheckpointedSampler):
             return
         if not checkpoint_file:
             raise ValueError("sampler checkpoint path is required")
-        if not self._resume_engine_requested:
+        if not self._resume_engine_requested and getattr(self, "_checkpoint_policy", None) is None:
             self.prepare_fresh_points(checkpoint_file)
         if not self._config_id:
             self._config_id = config_identity(self.config)
@@ -1078,6 +1079,11 @@ class DynestySampler(CheckpointedSampler):
                 return
             writer.start()
         self._pickle_writer = writer
+        if getattr(self, "_checkpoint_policy", None) is not None:
+            # Dynesty checks the clock between iterations. The policy coalesces
+            # these cheap polls and gates native serialization.
+            self._checkpoint_every_sec = min(self._checkpoint_every_sec, 1.0)
+            return
         self._logger.info(
             "%s checkpoint: engine snapshot every %.0fs (dynesty); "
             "the checkpoint process writes runtime.pickle",
@@ -1095,6 +1101,17 @@ class DynestySampler(CheckpointedSampler):
         writer = self._pickle_writer
         if writer is None:
             return False
+        policy = getattr(self, "_checkpoint_policy", None)
+        if policy is not None:
+            if self._sampler is None or self._pending_uuids:
+                return False
+            if self._finished and policy.writer is None:
+                return False
+            policy.observe(finished=self._finished)
+            if not (force and policy.writer is not None) and not policy.requested():
+                return False
+            if self._pool is not None and self._pool.checkpoint_cursor() != self._accepted_index:
+                return False
         if force and not writer.wait(timeout=600.0):
             self._logger.warning(
                 "%s: checkpoint process was still busy; the snapshot was not submitted",
@@ -1103,10 +1120,20 @@ class DynestySampler(CheckpointedSampler):
             return False
         if not writer.available():
             return False
+        import time
+        started = time.monotonic()
         state = self.checkpoint_state()
         if state is None:
             return False
-        return writer.submit(self._checkpoint_envelope(state))
+        payload = self._checkpoint_envelope(state)
+        if policy is not None:
+            if self._pool is not None and self._pool.checkpoint_cursor() != state["pool_call_index"]:
+                return False
+            payload.pop("sidecars", None)
+            self._logger.info("Checkpoint engine capture %.3fs, %d bytes, cursor=%d",
+                              time.monotonic() - started, len(state["native_sampler_blob"]),
+                              state["pool_call_index"])
+        return writer.submit(payload)
 
     def shutdown_checkpointing(self) -> None:
         writer = self._pickle_writer
@@ -1117,7 +1144,7 @@ class DynestySampler(CheckpointedSampler):
         if writer is not None and owns:
             writer.finish()
 
-    def _load_native_from_blob(self, blob: bytes) -> Any:
+    def _load_native_from_blob(self, blob: bytes, *, expected_cursor=None) -> Any:
         """Return the engine in a ``dynesty_save_v1`` blob; ValueError if unreadable."""
         try:
             saved = pickle.loads(blob)
@@ -1131,6 +1158,10 @@ class DynestySampler(CheckpointedSampler):
             raise ValueError(f"{self.method} engine snapshot has an unknown layout")
         from jarvishep2.sampling.Source.Dynesty.py.dynesty.utils import DYNESTY_VERSION
 
+        if expected_cursor is not None and saved.get("jarvis_cursor") != expected_cursor:
+            raise ValueError("native engine checkpoint cursor mismatch")
+        if expected_cursor is not None and saved.get("version") != DYNESTY_VERSION:
+            raise ValueError("native engine checkpoint version mismatch")
         if saved.get("version") != DYNESTY_VERSION:
             self._logger.warning(
                 "%s: engine snapshot comes from dynesty %s; this release has %s",
@@ -1711,9 +1742,13 @@ class DynestySampler(CheckpointedSampler):
                 f"{self.method} checkpoint engine format "
                 f"{state.get('native_sampler_format')!r} comes from an earlier release"
             )
-        if state.get("finished"):
+        cursor = state.get("verified_cursor")
+        if cursor is not None and (state.get("pending_uuids") or any(
+                state.get(key) != cursor for key in ("pool_call_index", "next_sample_index", "checkpoint_index"))):
+            raise ValueError("nested checkpoint cursor mismatch")
+        if state.get("finished") and cursor is None:
             return None
-        engine = self._load_native_from_blob(bytes(blob))
+        engine = self._load_native_from_blob(bytes(blob), expected_cursor=cursor)
         if not self._engine_matches_method(engine):
             expected = "DynamicNestedSampler" if self.default_dynamic else "static NestedSampler"
             raise ValueError(

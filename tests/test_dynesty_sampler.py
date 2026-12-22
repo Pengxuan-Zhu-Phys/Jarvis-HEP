@@ -1354,6 +1354,28 @@ class NestedSnapshotTests(unittest.TestCase):
         sampler.set_config(cfg)
         return sampler
 
+    def test_managed_engine_requires_idle_pool_and_serializable_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = self._sampler(tmp)
+            writer = _IdleWriter()
+            writer.writer = writer
+            writer.observe = lambda **kw: None
+            writer.requested = lambda: True
+            sampler._checkpoint_policy = sampler._pickle_writer = writer
+            sampler._pool = types.SimpleNamespace(_call_index=8, checkpoint_cursor=lambda: None)
+            sampler._sampler = types.SimpleNamespace(it=3)
+            self.assertFalse(sampler.save_checkpoint())
+            sampler._pool.checkpoint_cursor = lambda: 8
+            sampler._sampler.invalid = lambda: None
+            self.assertFalse(sampler.save_checkpoint())
+            self.assertFalse(writer.payloads)
+            del sampler._sampler.invalid
+            self.assertTrue(sampler.save_checkpoint())
+            blob = writer.payloads[0]["sampler_state"]["native_sampler_blob"]
+            with self.assertRaisesRegex(ValueError, "cursor mismatch"):
+                sampler._load_native_from_blob(blob, expected_cursor=9)
+            self.assertEqual(sampler._load_native_from_blob(blob, expected_cursor=8).it, 3)
+
     def test_snapshot_submits_the_live_cursor_without_archive_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sampler = self._sampler(tmp)

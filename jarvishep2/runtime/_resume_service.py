@@ -160,9 +160,7 @@ class _ResumeService:
         core._resume_checkpoint_payload = None
         core._resume_checkpoint_source = None
         sqlite_resume = core.checkpoint_file().endswith("checkpoint.sqlite")
-        if fresh:
-            if sqlite_resume:
-                raise ValueError("existing checkpoint preserved, choose a fresh scan name")
+        if fresh:  # Jarvis check uses a separate output layout.
             return
         if not get_checkpoint_config(core.config)["enabled"] and not sqlite_resume:
             if resume:
@@ -516,6 +514,8 @@ class _ResumeService:
         """Drop a rejected resume snapshot and force a fresh sampling start."""
         core = self._core
 
+        if core.checkpoint_file().endswith("checkpoint.sqlite"):
+            raise ValueError(f"checkpoint preserved: {reason}")
         log = core._logger.error if level == "error" else core._logger.warning
         log("Checkpoint sampler state rejected (starting fresh) -> %s", reason)
         core._resume_policy = "fresh"
@@ -614,10 +614,10 @@ class _ResumeService:
 
                 from jarvishep2.runtime.factory import TaskFactory
                 from jarvishep2.runtime import checkpoint_policy
-                from jarvishep2.sampling.sample_checkpoint import COMPLETION_METHODS, MCMC_METHODS
+                from jarvishep2.sampling.sample_checkpoint import METHODS
 
                 method = str(core.config["Sampling"]["Method"]).lower()
-                if (method in COMPLETION_METHODS | MCMC_METHODS | {"adaptivebridson"} and isinstance(core.factory, TaskFactory)
+                if (method in METHODS and isinstance(core.factory, TaskFactory)
                         and core.factory.manager is not None):
                     path = os.path.join(os.path.dirname(core.checkpoint_file()), "checkpoint.sqlite")
 

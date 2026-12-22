@@ -115,6 +115,11 @@ class RedisEvaluationPool:
     def size(self) -> int:
         return self.njobs
 
+    def checkpoint_cursor(self) -> int | None:
+        """Only called at a synchronous engine barrier, after all maps have joined."""
+        with self._waiters_lock:
+            return None if self._waiters else self._call_index
+
     def map(self, func: Callable, iterable: Iterable) -> list[Any]:
         """Map *func* over *iterable*.
 
