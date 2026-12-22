@@ -70,6 +70,29 @@ def _normalize_cmd_for_exec(raw: str | Iterable[str]) -> list[str]:
     return [str(x) for x in raw]
 
 
+def _confirmed_spawn_failure(exc, cwd, target):
+    """Only trust a failure *inside* POSIX Popen, never a later transport error.
+
+    CPython allocates pipes before creating a child. On other implementations
+    or when traceback evidence is absent, leave the writer quarantined.
+    """
+    constructor = getattr(subprocess.Popen.__init__, "__code__", None)
+    for frame, _ in traceback.walk_tb(exc.__traceback__):
+        if frame.f_code is not constructor:
+            continue
+        child = frame.f_locals.get("self")
+        if (getattr(child, "_child_created", None) is False
+                and getattr(child, "pid", None) is None):
+            return True
+        # A chdir/exec error is reported after reaping the failed child.
+        return (getattr(child, "returncode", None) is not None
+                and isinstance(exc, OSError) and exc.filename is not None
+                and exc.filename in (cwd, target)
+                and exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EACCES,
+                                  errno.ENOEXEC, errno.EPERM, errno.E2BIG))
+    return False
+
+
 def _best_effort_fd_count() -> int | None:
     # Linux
     for p in ("/proc/self/fd", "/dev/fd"):
@@ -480,6 +503,16 @@ class AsyncSubprocessScheduler:
         if mode not in {"logger", "file", "quiet", "tee-limited"}:
             mode = "logger"
 
+        if job.shell:
+            cmd_display = _normalize_cmd_for_shell(job.cmd)
+        else:
+            exec_cmd = _normalize_cmd_for_exec(job.cmd)
+            if not exec_cmd:
+                if job.invocation is not None:
+                    job.invocation.not_started(job.task_id)
+                raise SubprocessExecutionError("empty executable command")
+            cmd_display = " ".join(exec_cmd)
+
         stdout_path = None
         stderr_path = None
         stdout_fh = None
@@ -505,11 +538,6 @@ class AsyncSubprocessScheduler:
         timed_out = False
         stdout_bytes = 0
         stderr_bytes = 0
-
-        if job.shell:
-            cmd_display = _normalize_cmd_for_shell(job.cmd)
-        else:
-            cmd_display = " ".join(_normalize_cmd_for_exec(job.cmd))
 
         job_logger = self.logger
         if job_logger is not None:
@@ -555,7 +583,7 @@ class AsyncSubprocessScheduler:
         try:
             if job.shell:
                 process = await asyncio.create_subprocess_shell(
-                    _normalize_cmd_for_shell(job.cmd),
+                    cmd_display,
                     cwd=job.cwd,
                     env=env,
                     stdout=asyncio.subprocess.PIPE,
@@ -563,7 +591,6 @@ class AsyncSubprocessScheduler:
                     start_new_session=True,
                 )
             else:
-                exec_cmd = _normalize_cmd_for_exec(job.cmd)
                 process = await asyncio.create_subprocess_exec(
                     *exec_cmd,
                     cwd=job.cwd,
@@ -574,21 +601,18 @@ class AsyncSubprocessScheduler:
                 )
             if slot is not None:
                 self._writer_pids[slot] = process.pid
-        except OSError as exc:
-            # POSIX Popen reports the failed chdir/exec target after reaping
-            # the failed child. Pipe/transport errors without that evidence
-            # can happen after exec and must leave the sentinel intact.
+        except (OSError, ValueError) as exc:
+            for stream in (stdout_fh, stderr_fh):
+                if stream is not None:
+                    stream.close()
             target = "/bin/sh" if job.shell else exec_cmd[0]
-            if (job.invocation is not None and exc.filename is not None
-                    and exc.filename in (job.cwd, target)
-                    and exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EACCES,
-                                      errno.ENOEXEC, errno.EPERM, errno.E2BIG)):
+            if job.invocation is not None and _confirmed_spawn_failure(exc, job.cwd, target):
                 job.invocation.not_started(job.task_id)
                 if slot is not None:
                     self._writer_pids[slot] = 0
             fd_hint = (
                 "Likely file-descriptor pressure. Check 'ulimit -n' and lower max_concurrency."
-                if exc.errno in {23, 24}
+                if getattr(exc, "errno", None) in {errno.ENFILE, errno.EMFILE}
                 else ""
             )
             raise SubprocessExecutionError(

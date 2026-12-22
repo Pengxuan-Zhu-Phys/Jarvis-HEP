@@ -1066,7 +1066,7 @@ def test_unpublished_reservation_requires_intact_ownership(server, tmp_path, cha
     assert marker.read_bytes() == expected
 
 
-@pytest.mark.parametrize("failure", ["cwd", "executable", "unknown"])
+@pytest.mark.parametrize("failure", ["cwd", "executable", "unknown", "pipes", "late_fd", "late_path"])
 def test_calculator_spawn_failure_tracks_only_uncertain_writers(tmp_path, monkeypatch, failure):
     import asyncio
     from jarvishep2.async_subprocess import (
@@ -1081,14 +1081,25 @@ def test_calculator_spawn_failure_tracks_only_uncertain_writers(tmp_path, monkey
     job = SubprocessJob(cmd=missing if failure == "executable" else "true",
                         cwd=missing if failure == "cwd" else None,
                         shell=failure != "executable", invocation=inv)
-    if failure == "unknown":
+    import errno
+    import os
+    uncertain_result = failure in {"unknown", "late_fd", "late_path"}
+    if failure == "pipes":
+        def exhausted():
+            raise OSError(errno.EMFILE, "test pipe exhaustion")
+        monkeypatch.setattr(os, "pipe", exhausted)
+    elif uncertain_result:
         async def uncertain(*args, **kwargs):
+            if failure == "late_fd":
+                raise OSError(errno.EMFILE, "transport failed")
+            if failure == "late_path":
+                raise FileNotFoundError(errno.ENOENT, "transport failed", "/bin/sh")
             raise OSError("transport failed")
         monkeypatch.setattr(asyncio, "create_subprocess_shell", uncertain)
     with pytest.raises(SubprocessExecutionError):
         asyncio.run(scheduler._run_job(job))
-    assert slots == [0, -1 if failure == "unknown" else 0]
-    assert inv.close() == (failure != "unknown")
+    assert slots == [0, -1 if uncertain_result else 0]
+    assert inv.close() == (not uncertain_result)
 
 
 def test_unknown_writer_does_not_block_unrelated_retirement():
