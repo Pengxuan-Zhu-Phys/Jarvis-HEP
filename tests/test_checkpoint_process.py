@@ -370,3 +370,39 @@ if __name__ == "__main__":
     finally:
         if not stopped():
             psutil.Process(pid).kill()
+
+
+def test_policy_recovers_dead_and_stalled_writers(tmp_path):
+    from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
+
+    now = [0]
+    path = str(tmp_path / "resume.pickle")
+    log = logging.getLogger("supervise")
+    policy = CheckpointPolicy(lambda: CheckpointProcess(path, log), log,
+                              resumed=True, clock=lambda: now[0])
+    policy.begin()
+    try:
+        assert policy.requested()
+        first = policy.writer
+        assert policy.submit({"crash": KilledChildWrite()})
+        until(lambda: not first.is_alive())
+        policy.tick()
+        assert not policy.requested()
+        now[0] += 2
+        assert policy.requested() and policy.writer is not first
+        second = policy.writer
+        assert policy.submit({"stall": PausedChildWrite(tmp_path)})
+        until((tmp_path / "started").exists)
+        policy.tick()
+        now[0] += 601
+        policy.tick()
+        until(lambda: not second.is_alive())
+        now[0] += 1
+        policy.tick()
+        now[0] += 3
+        assert policy.requested()
+        assert policy.submit({"ok": True}) and policy.wait()
+        assert read_pickle(path) == {"ok": True}
+        assert policy.restarts == 2
+    finally:
+        policy.finish(1)

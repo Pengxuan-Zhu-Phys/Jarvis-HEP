@@ -37,13 +37,27 @@ class CheckpointPolicy:
         self.closed = False
         self.requested_at = None
         self._retry_after = 0.0
+        self._next_check = 0.0
+        self._dead = False
+        self.restarts = 0
 
     def begin(self):
         if self.started is None:
             self.started = self.clock()
 
     def tick(self, user_paused=False):
-        if self.started is None or self.enabled is not None or self.closed:
+        if self.started is None or self.closed or self.enabled is False:
+            return
+        if self.enabled:
+            now = self.clock()
+            if self.writer is not None and not self._dead and now >= self._next_check:
+                with self._lock:
+                    self._next_check = now + 1
+                    if not self.closed and self.writer is not None and not self.writer.supervise(now):
+                        self._dead = True
+                        self._retry_after = now + min(30, 2 ** min(5, self.restarts))
+                        self.logger.warning("Checkpoint writer exited, retry in %.1fs",
+                                            self._retry_after - now)
             return
         with self._lock:
             if self.enabled is not None:
@@ -73,9 +87,19 @@ class CheckpointPolicy:
     def requested(self):
         if self.closed or self.started is None or not self.enabled:
             return False
-        if self.writer is None:
+        if self._retry_after:
             if self.clock() < self._retry_after:
                 return False
+            self._retry_after = 0.0
+        if self._dead:
+            with self._lock:
+                if self.closed or not self.writer.finish(timeout=0):
+                    return False
+                self.writer = None
+                self._dead = False
+                self.restarts += 1
+                self.requested_at = None
+        if self.writer is None:
             try:
                 writer = self.create()
                 if not writer.start():
@@ -106,6 +130,7 @@ class CheckpointPolicy:
             try:
                 capture(self.core, payload, self.requested_at)
             except Exception as exc:
+                self._retry_after = self.clock() + 30
                 self.logger.warning("Checkpoint capture failed: %s", exc)
                 return False
         if self.writer.submit(payload):
@@ -114,5 +139,6 @@ class CheckpointPolicy:
         return False
 
     def finish(self, timeout=120.0):
-        self.closed = True
+        with self._lock:
+            self.closed = True
         return self.writer is None or self.writer.finish(timeout)

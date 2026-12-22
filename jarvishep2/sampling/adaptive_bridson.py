@@ -4025,7 +4025,9 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             from jarvishep2.runtime.checkpoint_cloud import CloudChanges, FIELDS
             failures = policy.writer._failures.value
             # A failed transaction never becomes the base of another delta.
-            changes = self._cloud_changes if failures == self._cloud_failures else None
+            # A replacement writer cannot assume its predecessor committed.
+            same_writer = getattr(self, "_cloud_restarts", 0) == policy.restarts
+            changes = self._cloud_changes if same_writer and failures == self._cloud_failures else None
             extra["_cloud"] = CloudChanges.freeze(self, changes)
             state = deepcopy(self.export_runtime_state(compact=True))
             state["next_sample_index"] = self._accepted_index
@@ -4048,6 +4050,7 @@ class AdaptiveBridsonSampler(FeedbackSampler):
         if accepted and policy is not None:
             self._cloud_changes = CloudChanges()
             self._cloud_failures = failures
+            self._cloud_restarts = policy.restarts
         return accepted
 
     def shutdown_checkpointing(self) -> None:

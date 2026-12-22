@@ -112,6 +112,9 @@ def _run_checkpoint(
 
     try:
         logger.info("Checkpoint process started pid=%d parent=%d", os.getpid(), parent_pid)
+        if redis is None and os.path.basename(path) == "checkpoint.sqlite":
+            logger.warning("Checkpoint writer needs Redis for the archive barrier")
+            return
         while os.getppid() == parent_pid:
             now = time.monotonic()
             if now >= next_board:
@@ -161,7 +164,7 @@ def _run_checkpoint(
                 logger.warning("Checkpoint write failed -> %s", exc)
             finally:
                 idle.value = 1
-            next_request = time.monotonic() + interval
+            next_request = time.monotonic() + (min(30, interval) if last_error else interval)
             publish("error" if last_error else "idle")
             if stop.value:
                 break
@@ -209,6 +212,7 @@ class CheckpointProcess:
         self._started = False
         self._closed = False
         self._reported_dead = False
+        self._busy_since = None
         self.pid: int | None = None
 
     def start(self) -> bool:
@@ -224,6 +228,24 @@ class CheckpointProcess:
 
     def is_alive(self) -> bool:
         return self._started and not self._closed and self._process.is_alive()
+
+    def supervise(self, now: float) -> bool:
+        """Controller tick. Never join, open files or wait for the child here."""
+        if not self.is_alive():
+            return False
+        if self._idle.value:
+            self._busy_since = None
+        elif self._busy_since is None:
+            self._busy_since = now
+        elif now - self._busy_since >= 600:
+            # Includes a failed IPC feeder, which cannot release the idle flag.
+            self._logger.warning("Stalled checkpoint writer pid=%s", self.pid)
+            try:
+                self._process.kill()
+            except OSError as exc:
+                self._logger.warning("Cannot stop checkpoint writer: %s", exc)
+            self._busy_since = now
+        return True
 
     def requested(self) -> bool:
         return bool(self._requested.value)
@@ -266,6 +288,7 @@ class CheckpointProcess:
             if retained:
                 progress += f" retained={retained} chain_bytes={state['trajectory_offset']}"
             pending_log = (self._written.value, state["next_sample_index"], progress)
+        self._busy_since = None
         self._idle.value = 0
         try:
             self._inbox.put_nowait(payload)
@@ -304,6 +327,8 @@ class CheckpointProcess:
             if self._process.is_alive():
                 self._logger.warning("Checkpoint process did not stop pid=%s", self.pid)
                 return False
+        # Release a blocked feeder when its reader died during a large send.
+        self._inbox._reader.close()
         self._inbox.close()
         self._process.close()
         self._closed = True
