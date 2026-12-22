@@ -59,21 +59,14 @@ _ACK = (
     + """
 local meta,ready=KEYS[4],KEYS[5]
 local token,prefix,counts,marker,publish=ARGV[4],ARGV[5],cjson.decode(ARGV[6]),ARGV[7],ARGV[8]
-local indexed=ARGV[10]=='1'
-local n=(#ARGV-10)/2
+local n=(#ARGV-9)/2
 if redis.call('HGET',KEYS[2],'receipt')==token then return 1 end
 if redis.call('LLEN',KEYS[3])<n or n<1 then return 0 end
 local head=redis.call('LRANGE',KEYS[3],0,n-1)
-for i=1,n do if head[i]~=ARGV[10+n+i] then return 0 end end
+for i=1,n do if head[i]~=ARGV[9+n+i] then return 0 end end
 """
     + _ENQUEUE_BUCKET
     + """
-if marker=='' and not indexed then
-  for i=11,10+n,512 do
-    local matches=redis.call('SMISMEMBER',KEYS[7],unpack(ARGV,i,math.min(i+511,10+n)))
-    for _,match in ipairs(matches) do if match==1 then return 0 end end
-  end
-end
 if marker=='' then
   for bucket,count in pairs(counts) do
     local state=prefix..bucket
@@ -83,13 +76,9 @@ if marker=='' then
 end
 redis.call('HSET',KEYS[2],'publishing',token)
 if marker=='' then
-  release(KEYS[8],n,tonumber(ARGV[9]))
-  if indexed then
-    redis.call('HINCRBY',KEYS[2],'archive_rows',n)
-    redis.call('HSET',KEYS[2],'archive_token',token)
-  else
-    for i=11,10+n,512 do redis.call('SADD',KEYS[7],unpack(ARGV,i,math.min(i+511,10+n))) end
-  end
+  release(KEYS[7],n,tonumber(ARGV[9]))
+  redis.call('HINCRBY',KEYS[2],'archive_rows',n)
+  redis.call('HSET',KEYS[2],'archive_token',token)
   for bucket,count in pairs(counts) do
     local state=prefix..bucket
     redis.call('HINCRBY',state,'archived',count)
@@ -98,7 +87,7 @@ if marker=='' then
   end
 end
 if publish=='1' then
-  for i=11,10+n,512 do redis.call('SADD',KEYS[6],unpack(ARGV,i,math.min(i+511,10+n))) end
+  for i=10,9+n,512 do redis.call('SADD',KEYS[6],unpack(ARGV,i,math.min(i+511,9+n))) end
 end
 redis.call('LTRIM',KEYS[3],n,-1)
 redis.call('HSET',KEYS[2],'receipt',token)
@@ -131,13 +120,13 @@ def bind(queue, manager, previous=""):
 
 
 class Delivery:
-    def __init__(self, queue, scan, owner, epoch, writer, *, prefetch=64, index=None, publish=True):
+    def __init__(self, queue, scan, owner, epoch, writer, *, index, prefetch=64, publish=True):
         self.index, self.publish = index, publish
         self.token = None
         self.queue_scan = scan
         self.queue = queue
         self.client = queue.r
-        pending, committed = keys(epoch)
+        pending, _ = keys(epoch)
         self.guard = [CONTROL_LOCK, BOARD, pending]
         self.args = [owner, epoch, writer]
         self.pull_args = [*self.args, prefetch]
@@ -146,7 +135,6 @@ class Delivery:
             BUCKET_META,
             BUCKET_READY_QUEUE,
             ARCHIVED_UUIDS.format(scan=scan),
-            committed,
             BUDGET,
         ]
         self.pull_script = self.client.register_script(_PULL)
@@ -214,7 +202,7 @@ class Delivery:
             raise RuntimeError("archive FIFO mismatch")
         counts = Counter(str(int(b)) for _, b, _ in batch if b is not None)
         wires = list(islice(self.wires, len(ids)))
-        if self.index and not marker:
+        if not marker:
             token = self.token
             archive_index.durable(self.index, token)
         else:
@@ -227,7 +215,6 @@ class Delivery:
             marker,
             int(publish),
             sum(map(wire_size, wires)),
-            int(bool(self.index)),
             *ids,
             *wires,
         ]

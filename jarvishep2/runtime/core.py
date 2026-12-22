@@ -1328,14 +1328,6 @@ class Jarvis2Core:
     def init_archiver(self, db_path: str | None = None) -> SimpleArchiver | ArchiverProcess:
         return self._get_runtime().init_archiver(db_path)
 
-    def _restore_archiver_persistence(self) -> None:
-        """Compatibility hook; DATABASE seeding now happens in SimpleArchiver.
-
-        Never promote checkpoint/Redis acknowledgements into completion truth:
-        only UUIDs actually read from HDF5 may seed the deduplication set.
-        """
-        return self._get_runtime()._restore_archiver_persistence()
-
     def _archiver_records_written(self) -> int:
         return self._get_runtime()._archiver_records_written()
 

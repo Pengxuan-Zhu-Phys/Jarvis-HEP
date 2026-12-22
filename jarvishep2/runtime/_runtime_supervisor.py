@@ -1201,16 +1201,7 @@ class _RuntimeSupervisor:
                 archive.start(core)
             else:
                 archive.attach(core)
-        core._restore_archiver_persistence()
         return core.archiver
-
-    def _restore_archiver_persistence(self) -> None:
-        """Compatibility hook; DATABASE seeding now happens in SimpleArchiver.
-
-        Never promote checkpoint/Redis acknowledgements into completion truth:
-        only UUIDs actually read from HDF5 may seed the deduplication set.
-        """
-        return
 
     def _archiver_records_written(self) -> int:
         core = self._core

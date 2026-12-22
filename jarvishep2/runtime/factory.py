@@ -221,8 +221,6 @@ class _Watchdog:
 
     def __init__(self, factory: TaskFactory) -> None:
         self._factory = factory
-        self._thread: threading.Thread | None = None
-        self._running = False
         self.stale_sec = float(WATCHDOG_DEFAULTS["stale_sec"])
         self.poll_interval_sec = float(WATCHDOG_DEFAULTS["poll_interval_sec"])
         self.max_sample_retries = 3
@@ -243,13 +241,6 @@ class _Watchdog:
             except (TypeError, ValueError):
                 continue
         return 0.0
-
-    def worker_heartbeat(self, worker_id: int) -> dict[str, Any]:
-        redis = self._factory.redis
-        if redis is None:
-            return {}
-        rows = redis.fetch_worker_status([str(worker_id)])
-        return dict(rows.get(str(worker_id)) or {})
 
     def inspect_workers(self, *, report, healthy=None) -> None:
         """Report observations only. A heartbeat never authorizes a retry."""
@@ -587,68 +578,6 @@ class TaskFactory(ManagerTeam):
         """Return an in-memory deepcopy of the latest monitor snapshot."""
         return self._monitor.get_snapshot()
 
-    # Compatibility aliases for pre-D9.4 tests that poked private fields.
-    @property
-    def _snapshot(self) -> dict[str, Any]:
-        return self._monitor._snapshot
-
-    @_snapshot.setter
-    def _snapshot(self, value: dict[str, Any]) -> None:
-        self._monitor._snapshot = value
-
-    @property
-    def _updater_thread(self) -> threading.Thread | None:
-        return self._monitor._thread
-
-    @property
-    def _running(self) -> bool:
-        return self._monitor._running
-
-    @property
-    def _watchdog_thread(self) -> threading.Thread | None:
-        return self._watchdog._thread
-
-    @property
-    def _watchdog_running(self) -> bool:
-        return self._watchdog._running
-
-    @property
-    def _watchdog_stale_sec(self) -> float:
-        return self._watchdog.stale_sec
-
-    @_watchdog_stale_sec.setter
-    def _watchdog_stale_sec(self, value: float) -> None:
-        self._watchdog.stale_sec = float(value)
-
-    @property
-    def _watchdog_poll_interval_sec(self) -> float:
-        return self._watchdog.poll_interval_sec
-
-    @_watchdog_poll_interval_sec.setter
-    def _watchdog_poll_interval_sec(self, value: float) -> None:
-        self._watchdog.poll_interval_sec = float(value)
-
-    @property
-    def _max_sample_retries(self) -> int:
-        return self._watchdog.max_sample_retries
-
-    @_max_sample_retries.setter
-    def _max_sample_retries(self, value: int) -> None:
-        self._watchdog.max_sample_retries = int(value)
-
-    # --- thin facades kept for tests / call sites that reach into private methods ---
-    def _collect_latest_status(self) -> dict[str, Any]:
-        return self._monitor.collect_latest_status()
-
-    def _worker_status(self) -> list[dict[str, Any]]:
-        return self._monitor._worker_status()
-
-    def _fetch_workers_redis(self) -> dict[str, dict[str, Any]]:
-        return self._monitor._fetch_workers_redis()
-
-    def _start_snapshot_updater(self, *, update_hz: float = 120.0) -> None:
-        self._monitor.start(update_hz=update_hz)
-
     def start_monitor(self, *, update_hz: float = 2.0) -> None:
         """Launch the background snapshot updater thread."""
         self._monitor.start(update_hz=update_hz)
@@ -684,16 +613,6 @@ class TaskFactory(ManagerTeam):
         self._watchdog.max_sample_retries = max(0, int(max_sample_retries))
         if self.manager:
             self.tasks.retries = self._watchdog.max_sample_retries
-
-    @staticmethod
-    def _heartbeat_timestamp(heartbeat: dict[str, Any]) -> float:
-        return _Watchdog.heartbeat_timestamp(heartbeat)
-
-    def _worker_heartbeat(self, worker_id: int) -> dict[str, Any]:
-        watchdog = getattr(self, "_watchdog", None)
-        if watchdog is not None:
-            return watchdog.worker_heartbeat(worker_id)
-        return {}
 
     def _float_attr(self, name: str, default: float) -> float:
         if not hasattr(self, name):

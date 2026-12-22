@@ -6,13 +6,20 @@ import pytest
 from jarvishep2.io.archiver import SimpleArchiver
 from jarvishep2.management.archive import ArchiveManager
 from jarvishep2.management.delivery import bind, keys
-from jarvishep2.management.seal import persisted, verify
+from jarvishep2.management.archive_index import rows
+from jarvishep2.management.seal import verify
 import test_management as fixtures
 
 server = fixtures.server
 archive_rig = fixtures.rig
 
 pytestmark = pytest.mark.slow
+
+
+def persisted(database):
+    ids = list(rows(database))
+    assert len(ids) == len(set(ids))
+    return set(ids)
 
 
 def setup_writer(rig, tmp_path, **options):
@@ -107,26 +114,6 @@ def test_closed_shards_are_verified(archive_rig, tmp_path):
         verify(a)
 
 
-def test_missing_attachment_or_failed_packer_refuses_seal(archive_rig, tmp_path):
-    from collections import Counter
-    from jarvishep2.management.seal import verify_buckets
-    from jarvishep2.queue.redis_queue import BUCKET_META
-
-    q, _ = archive_rig
-    q.init_sample_buckets(sample_root=str(tmp_path), pack=True)
-    q.allocate_sample_bucket()
-    q.finish_sample_bucket(1)
-    q.note_sample_archived(1)
-    q.seal_current_sample_bucket()
-    q.pull_ready_bucket()
-    q.mark_bucket_packed(1)
-    with pytest.raises(RuntimeError, match="missing SAMPLE"):
-        verify_buckets(q, 1, Counter({1: 1}))
-    q.r.hset(BUCKET_META, "failed_buckets", 1)
-    with pytest.raises(RuntimeError, match="unfinished"):
-        verify_buckets(q, 1, Counter({1: 1}))
-
-
 def test_process_replacement_after_confirmed_batch(tmp_path):
     from jarvishep2.archiver import ArchiverProcess
     from jarvishep2.management.general import GeneralManager
@@ -203,21 +190,26 @@ def test_local_packing_does_not_prefetch_extra_results(archive_rig, tmp_path):
         writer.stop(drain=False)
 
 
-def test_large_receipt_is_bounded_and_exact(archive_rig):
+def test_large_receipt_is_bounded_and_exact(archive_rig, tmp_path):
+    from jarvishep2.management.archive_index import create
     from jarvishep2.management.delivery import Delivery
+    from jarvishep2.management.general import BOARD
 
     q, m = archive_rig
-    w = Delivery(q, "scan", m.owner, m.epoch, bind(q, m))
+    index = create(str(tmp_path / "samples.hdf5"))
+    w = Delivery(q, "scan", m.owner, m.epoch, bind(q, m), index=index)
     ids = [f"uid-{idx}" for idx in range(1025)]
     from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE
     import json
 
     q.r.rpush(ARCHIVE_QUEUE, *(json.dumps(dict(uuid=uid)) for uid in ids))
     batch = [w.pull(0, block=False) for _ in ids]
+    w.prepare(batch)
     w.commit(batch)
     assert not q.missing_archived_uuids("scan", ids)
     pending, committed = keys(m.epoch)
-    assert not q.r.llen(pending) and q.r.scard(committed) == len(ids)
+    assert not q.r.llen(pending) and not q.r.exists(committed)
+    assert int(q.r.hget(BOARD, "archive_rows")) == len(ids)
 
 
 def test_checkpoint_cut_survives_later_results(archive_rig, tmp_path):

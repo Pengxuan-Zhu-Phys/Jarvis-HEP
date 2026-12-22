@@ -248,7 +248,7 @@ class ManagerTeam:
             worker.join(timeout=max(0.0, deadline - time.monotonic()))
             if worker.is_alive() or self.redis.inflight_tasks(str(worker.worker_id)):
                 continue
-            self.recovery.complete(worker)
+            self.recovery.retire_empty(worker)
         self._recover_parked()
         if self._parked or self.workers or (
             not interrupted and self.redis.get_queue_lengths()["task_queue_length"]

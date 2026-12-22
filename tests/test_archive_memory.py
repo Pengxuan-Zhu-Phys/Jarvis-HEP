@@ -77,7 +77,7 @@ def test_reconciliation_checks_identity_not_counts(rig, tmp_path, monkeypatch, c
 def test_resume_replays_history_but_rejects_a_second_current_write(tmp_path, monkeypatch):
     from jarvishep2.management import archive_index
 
-    monkeypatch.setattr(archive_index, "rows", lambda _: iter(["a", "b", "a"]))
+    monkeypatch.setattr(archive_index, "rows", lambda database, observe=None: iter(["a", "b", "a"]))
     path = archive_index.create(str(tmp_path / "samples.hdf5"), resume=True)
     args = (path, "token", "writer", [{"uuid": "a"}], ["wire"], "scan", False)
     archive_index.prepare(*args)
@@ -90,7 +90,7 @@ def test_resume_replays_history_but_rejects_a_second_current_write(tmp_path, mon
 def test_index_rejects_duplicate_historical_ids(tmp_path, monkeypatch):
     from jarvishep2.management import archive_index
 
-    monkeypatch.setattr(archive_index, "rows", lambda _: iter(["a", "b", "a"]))
+    monkeypatch.setattr(archive_index, "rows", lambda database, observe=None: iter(["a", "b", "a"]))
     with pytest.raises(RuntimeError, match="duplicate"):
         archive_index.create(str(tmp_path / "samples.hdf5"))
     assert not list(tmp_path.iterdir())
@@ -295,6 +295,12 @@ def test_bucket_retirement_and_product_proof(rig, tmp_path, managed, pack):
     if managed:
         assert verify(a) == 11
         if pack:
+            from jarvishep2.queue.redis_queue import BUCKET_META
+
+            q.r.hset(BUCKET_META, "failed_buckets", 1)
+            with pytest.raises(RuntimeError, match="unfinished SAMPLE packing"):
+                verify(a)
+            q.r.hset(BUCKET_META, "failed_buckets", 0)
             next(root.glob("*.tar.gz")).rename(tmp_path / "missing")
         else:
             (root / "000001").rename(tmp_path / "missing")

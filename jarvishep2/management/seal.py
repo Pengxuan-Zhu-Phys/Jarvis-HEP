@@ -2,88 +2,10 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-from jarvishep2.management.archive_index import reconcile, rows
-from jarvishep2.io.sample_bucket import archive_manifest_path, format_bucket_name
+from jarvishep2.management.archive_index import reconcile
 from jarvishep2.management.delivery import keys
 from jarvishep2.management.general import BOARD
 from jarvishep2.queue.redis_queue import ARCHIVE_QUEUE, BUCKET_READY_QUEUE, _redis_text
-
-
-def persisted(database):
-    """Read closed shards in chunks and reject duplicate or malformed UUIDs."""
-    # Small diagnostic callers only. Production reconciliation streams rows.
-    seen = set()
-    for uid in rows(database):
-        if uid in seen:
-            raise RuntimeError(f"duplicate DATABASE UUID {uid}")
-        seen.add(uid)
-    return seen
-
-
-def verify_buckets(q, first, counts, journal=None):
-    meta = q.sample_pack_pressure()
-    if not first:
-        if counts:
-            raise RuntimeError("unexpected SAMPLE receipts")
-        return
-    if any(
-        int(meta.get(k, 0))
-        for k in ("failed_buckets", "active_buckets", "ready_buckets")
-    ) or q.r.llen(BUCKET_READY_QUEUE):
-        raise RuntimeError("unfinished SAMPLE packing")
-    if journal:
-        from jarvishep2.io.bucket_journal import verify_journal
-        return verify_journal(q, meta, first, journal)
-    root = Path(meta["sample_root"]).resolve()
-    packing = meta["pack"] == "1"
-    files = {}
-    manifest = Path(archive_manifest_path(str(root)))
-    if packing and manifest.exists():
-        with manifest.open(encoding="utf8") as stream:
-            for line in stream:
-                info = json.loads(line)
-                if int(info["bucket"]) >= first:
-                    files[info["bucket"]] = Path(info["archive_path"]).resolve()
-    for bid in range(first, int(meta["current"]) + 1):
-        state = q.get_bucket_state(bid)
-        expected = counts.pop(bid, 0)
-        if (
-            not state
-            and not expected
-            and bid == int(meta["current"])
-            and meta["count"] == "0"
-        ):
-            continue
-        if (
-            not expected
-            or any(
-                state.get(key) != expected
-                for key in ("assigned", "completed", "archived")
-            )
-            or state.get("active")
-            or state.get("packing")
-            or not state.get("sealed")
-        ):
-            raise RuntimeError(f"unsealed SAMPLE bucket {bid}")
-        name = format_bucket_name(bid, width=int(meta["width"]))
-        if packing:
-            file = files.get(name)
-            if (
-                not state.get("packed")
-                or not file
-                or file.parent != root
-                or file.name.split("__")[0].removesuffix(".tar.gz") != name
-                or not file.is_file()
-                or not file.stat().st_size
-            ):
-                raise RuntimeError(f"missing SAMPLE archive {bid}")
-        elif not (root / name).is_dir():
-            raise RuntimeError(f"missing SAMPLE directory {bid}")
-    if counts:
-        raise RuntimeError("unexpected SAMPLE bucket")
 
 
 def verify(archive):
@@ -102,9 +24,18 @@ def verify(archive):
     # Sampler checkpoint counts can lag append-only DATABASE history.
     # Verify this epoch's results independently of the historical prefix.
     count = reconcile(archive, committed, total - archive.initial_results)
-    if archive.first_bucket and not archive.journal:
-        raise RuntimeError("missing SAMPLE journal")
-    if not archive.journal and next(q.r.hscan_iter(BOARD, match="bucket/*", count=256), None):
+    if archive.first_bucket:
+        from jarvishep2.io.bucket_journal import verify_journal
+
+        if not archive.journal:
+            raise RuntimeError("missing SAMPLE journal")
+        meta = q.sample_pack_pressure()
+        if any(
+            int(meta.get(k, 0))
+            for k in ("failed_buckets", "active_buckets", "ready_buckets")
+        ) or q.r.llen(BUCKET_READY_QUEUE):
+            raise RuntimeError("unfinished SAMPLE packing")
+        verify_journal(q, meta, archive.first_bucket, archive.journal)
+    elif not archive.journal and next(q.r.hscan_iter(BOARD, match="bucket/*", count=256), None):
         raise RuntimeError("unexpected SAMPLE receipts")
-    verify_buckets(q, archive.first_bucket, None, archive.journal)
     return count

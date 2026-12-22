@@ -260,28 +260,15 @@ class Recovery:
             raise RuntimeError("revoked task recovery failed")
         return True
 
-    def complete(self, worker, *, verified=frozenset()):
-        """verified contains only claims with independent writer and directory clearance.
-
-        The shutdown path supplies no clearance. A dead parent alone does not
-        establish that descendants, FileOperation or remote writers are done.
-        """
+    def retire_empty(self, worker):
+        """Shutdown only. Pack restoration and retries belong to finish_parked."""
         held = self.isolate(worker)
-        if held is None or not held.issubset(verified):
+        if held is None or held:
             return False
-        identity = worker.management_identity
-        for claim in held:
-            if not self._change(identity, claim.pool, "restore", claim.pack, claim.seq):
-                return False
-        return self.finish_empty(worker)
-
-    def finish_empty(self, worker):
         identity = worker.management_identity
         for name in self.calculators.pools:
             if not self._change(identity, name, "forget"):
                 return False
-        if not self.tasks.recover(identity, writers_stopped=True):
-            return False
         return self.workers.retire(worker)
 
 

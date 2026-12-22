@@ -682,13 +682,12 @@ class WorkerMVPTests(unittest.TestCase):
             factory.init_redis()
             factory.start_monitor(update_hz=20.0)
             time.sleep(0.1)
-            self.assertIsNotNone(factory._updater_thread)
-            assert factory._updater_thread is not None
-            self.assertTrue(factory._updater_thread.is_alive())
+            thread = factory._monitor._thread
+            self.assertTrue(thread and thread.is_alive())
 
             factory.shutdown()
-            self.assertFalse(factory._running)
-            self.assertIsNone(factory._updater_thread)
+            self.assertFalse(thread.is_alive())
+            self.assertIsNone(factory._monitor._thread)
             self.assertIsNone(factory.redis)
         finally:
             server.shutdown()

@@ -587,6 +587,7 @@ def test_recovery_after_crash_is_guarded_and_repeatable(rig, tmp_path, shared):
         management_identity=a.identity,
         is_alive=Mock(return_value=True),
         close_startup_report=Mock(),
+        _writer_pids=[0, 0],
     )
     f.workers = [worker]
     workers = WorkerManager(f, m, 1, {})
@@ -600,18 +601,22 @@ def test_recovery_after_crash_is_guarded_and_repeatable(rig, tmp_path, shared):
     held = r.isolate(worker)
     (claim,) = held
     assert a.finish(first) == "stale"
-    assert not r.complete(worker)
-    assert not r.complete(worker, verified={replace(claim, seq=2)})
+    assert not r.retire_empty(worker)
     assert cm.summary("X")["quarantined"] == 1
     if shared:
         assert int(cm.client.hget(cm.pools["X"].key + ":busy", "a")) == 0
     assert q.inflight_tasks("0") == [task]
+    parked = workers.park(worker)
     # Discard the coordinator's memory, retain the authoritative Redis state.
     r = Recovery(workers, tasks, cm)
-    assert r.complete(worker, verified=held)
+    with pytest.raises(RuntimeError, match="ownership changed"):
+        r.finish_parked(worker, parked, {replace(claim, seq=claim.seq + 1)})
+    assert cm.summary("X")["quarantined"] == 1
+    assert r.finish_parked(worker, parked, held)
     assert q.pull_task_to_inflight("1") == dict(task, _retry_count=1)
     assert b.acquire(1, mode="b" if shared else "").pack == first.pack
-    assert not r.complete(worker, verified=held)
+    with pytest.raises(RuntimeError, match="ownership changed"):
+        r.finish_parked(worker, parked, {claim})
     assert cm.snapshot("X")[first.pack]["instance"] == b.identity.instance
     assert q.get_queue_lengths()["task_queue_length"] == 0
 

@@ -206,7 +206,6 @@ def _archiver_config_for(sampler, method, tmp_path, policy="fresh"):
         _resume_policy=policy, _resume_checkpoint_payload=None, _control_lock_owner=None,
         _resolve_database_dir=mock.Mock(return_value=str(tmp_path / "DATABASE")),
         _resolve_sample_root=mock.Mock(return_value=str(tmp_path / "SAMPLE")),
-        _restore_archiver_persistence=mock.Mock(),
     )
     core.redis.connection_config.return_value = {}
     module = "jarvishep2.runtime._runtime_supervisor"

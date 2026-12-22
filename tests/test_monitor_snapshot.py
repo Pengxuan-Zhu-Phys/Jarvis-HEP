@@ -78,7 +78,7 @@ class MonitorSnapshotTests(unittest.TestCase):
         factory.redis = queue
         assert queue.r is not None
 
-        factory._monitor._snapshot = factory._collect_latest_status()
+        factory._monitor._snapshot = factory._monitor.collect_latest_status()
         hgetall = queue.r.hgetall
         calls = {"count": 0}
 
@@ -87,7 +87,7 @@ class MonitorSnapshotTests(unittest.TestCase):
             return hgetall(*args, **kwargs)
 
         queue.r.hgetall = _counting_hgetall  # type: ignore[method-assign]
-        factory._collect_latest_status()
+        factory._monitor.collect_latest_status()
         self.assertEqual(calls["count"], 0)
 
     def test_collect_latest_status_refreshes_sample_stats_on_op_count_bump(self) -> None:
@@ -95,9 +95,9 @@ class MonitorSnapshotTests(unittest.TestCase):
         queue = make_fakeredis_queue()
         factory.redis = queue
 
-        factory._monitor._snapshot = factory._collect_latest_status()
+        factory._monitor._snapshot = factory._monitor.collect_latest_status()
         queue.submit_result({"uuid": "sample-1", "status": "Completed"})
-        updated = factory._collect_latest_status()
+        updated = factory._monitor.collect_latest_status()
 
         self.assertEqual(updated["sample_stats"].get("completed"), 1)
         self.assertGreaterEqual(updated["op_counts"]["sample"], 1)
@@ -106,7 +106,7 @@ class MonitorSnapshotTests(unittest.TestCase):
         factory = self.factory
         queue = make_fakeredis_queue()
         factory.redis = queue
-        factory._monitor._snapshot = factory._collect_latest_status()
+        factory._monitor._snapshot = factory._monitor.collect_latest_status()
         assert queue.r is not None
 
         write_methods = (
@@ -135,7 +135,7 @@ class MonitorSnapshotTests(unittest.TestCase):
             setattr(queue.r, method_name, _guard(method_name, originals[method_name]))
 
         for _ in range(5):
-            factory._monitor._snapshot = factory._collect_latest_status()
+            factory._monitor._snapshot = factory._monitor.collect_latest_status()
         self.assertEqual(writes["count"], 0)
 
     def test_get_run_metrics_projects_sample_stats(self) -> None:
@@ -328,7 +328,7 @@ class MonitorSnapshotTests(unittest.TestCase):
             u_coords="[0.1]",
             execution_plan="[]",
         )
-        rows = factory._fetch_workers_redis()
+        rows = factory._monitor._fetch_workers_redis()
         self.assertEqual(rows["0"]["status"], "busy")
         self.assertEqual(rows["0"]["current_uuid"], "u1")
         self.assertNotIn("current_task", rows["0"])

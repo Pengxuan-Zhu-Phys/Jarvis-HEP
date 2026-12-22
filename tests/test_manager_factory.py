@@ -33,7 +33,7 @@ def running(config, count=1):
                 stale_sec=1, poll_interval_sec=0.1, respawn_cooldown_sec_base=0
             )
             factory.wait_for_worker_startup(timeout=20)
-            assert not factory._watchdog._running
+            assert factory.manager._thread.is_alive()
             yield factory, q
             if factory.closed:
                 assert not client.exists(BOARD)

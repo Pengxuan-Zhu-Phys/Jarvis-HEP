@@ -411,7 +411,7 @@ class SimpleArchiver:
                           and cfg.get("pack_buckets"))
             self._delivery = Delivery(
                 self.redis, self.scan_name, *cfg["_managed_archive"],
-                prefetch=1 if local_pack else 64, index=cfg.get("_archive_index"),
+                prefetch=1 if local_pack else 64, index=cfg["_archive_index"],
                 publish=bool(cfg.get("publish_uuid_receipts", True)),
             )
             self._pull = self._delivery.pull
@@ -448,7 +448,7 @@ class SimpleArchiver:
             logger=self._logger,
             recover_stale=True,
         )
-        if self._delivery and self._delivery.index:
+        if self._delivery:
             writer.before_commit = self._delivery.prepare
         self.processor = ArchiveProcessor.from_config(
             writer,
