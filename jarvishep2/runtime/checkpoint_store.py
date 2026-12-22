@@ -375,6 +375,48 @@ def commit_cut(path, payload, queue, owner, parent_pid):
     return version, boundary
 
 
+def record_completion(core, archive):
+    """Seal successful output independently of the asynchronous sampler writer."""
+    from jarvishep2.sampling.sample_checkpoint import atomic_write_bytes, METHODS
+    from jarvishep2.cardload.task_config import sampling_method
+
+    if (not getattr(core, "_scan_completed", False) or core._interrupt_requested
+            or getattr(core.sampler, "_management_draining", False)
+            or sampling_method(core.config).lower() not in METHODS):
+        return
+    path = Path(core.checkpoint_file())
+    if not path.is_file():
+        return  # No checkpoint for a short scan.
+    if core.redis.get_control_lock_owner() != core._control_lock_owner:
+        raise RuntimeError("lost scan ownership before completion")
+    data = dict(task_id=core._checkpoint_task_id, scan_id=archive.manager.scan_id,
+                rows=archive.initial_results + archive.records)
+    atomic_write_bytes(str(path.with_name("completed.json")), json.dumps(data).encode())
+
+
+def completed_outcome(core):
+    """Never isolate successful output behind an older snapshot."""
+    from jarvishep2.run_outcome import RunOutcome
+
+    payload = core._resume_checkpoint_payload or {}
+    path = Path(core.checkpoint_file()).with_name("completed.json")
+    if not path.exists():
+        return None
+    data = json.loads(path.read_bytes())
+    boundary = payload.get("_archive_boundary")
+    if (not boundary or data["task_id"] != core._checkpoint_task_id
+            or data["scan_id"] != logical_scan_id(boundary)
+            or data["rows"] != boundary["rows"]):
+        raise ValueError("scan already completed, refusing rollback to an older checkpoint")
+    verify_prefix(core._resolve_database_dir(), boundary)
+    core._logger.info("Scan already completed, verified %s archived rows", boundary["rows"])
+    payload.pop("sampler_state", None)
+    payload.pop("replay_feedback", None)
+    return RunOutcome(archived=boundary["rows"], failed=boundary["failed"],
+                      completed=boundary["rows"] - boundary["failed"],
+                      extras={"already_completed": True})
+
+
 def verify_prefix(directory, boundary):
     directory = Path(directory)
     start = 0

@@ -185,3 +185,27 @@ def test_packed_checkpoint_keeps_directory_products(tmp_path):
     row["product_list"].append("absent")
     with pytest.raises(ValueError, match="missing packed"):
         check_products({"records": [json.dumps(row)]}, tmp_path)
+
+
+def test_archive_completion_protects_against_stale_final_snapshot(tmp_path):
+    from types import SimpleNamespace
+    from jarvishep2.runtime.checkpoint_store import record_completion, completed_outcome
+
+    path = tmp_path / "checkpoint.sqlite"
+    path.touch()
+    core = Mock(config={"Sampling": {"Method": "Random"}}, _scan_completed=True,
+                _interrupt_requested=False, _control_lock_owner="owner", _checkpoint_task_id="task")
+    core.redis.get_control_lock_owner.return_value = "owner"
+    core.checkpoint_file.return_value = str(path)
+    core._resolve_database_dir.return_value = str(tmp_path)
+    core.sampler = SimpleNamespace(_management_draining=True)
+    boundary = dict(rows=0, failed=0, scan_id="id", shards=[])
+    core._resume_checkpoint_payload = {"_archive_boundary": boundary}
+    archive = Mock(initial_results=3, records=29, manager=Mock(scan_id="id"))
+    record_completion(core, archive)
+    assert completed_outcome(core) is None
+    core.sampler._management_draining = False
+    record_completion(core, archive)
+    with pytest.raises(ValueError, match="already completed"):
+        completed_outcome(core)
+    assert path.exists()

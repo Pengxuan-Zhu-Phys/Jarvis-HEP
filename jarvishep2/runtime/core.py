@@ -972,6 +972,11 @@ class Jarvis2Core:
             resume=False if is_check else resume,
             fresh=is_check,
         )
+        if not is_check and self._resume_policy == "resume" and getattr(self, "_checkpoint_task_id", None):
+            from jarvishep2.runtime.checkpoint_store import completed_outcome
+            completed = completed_outcome(self)
+            if completed is not None:
+                return completed
         self._install_control_signal_handlers()
         submitted = 0
         outcome: RunOutcome | None = None

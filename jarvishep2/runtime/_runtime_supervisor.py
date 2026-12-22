@@ -1488,6 +1488,14 @@ class _RuntimeSupervisor:
                     core._final_archived_records = archive.seal()
                 except Exception as exc:
                     failed("archive seal", exc)
+            completion_error = None
+            if archive is not None and archive.sealed and not errors:
+                try:
+                    from jarvishep2.runtime.checkpoint_store import record_completion
+                    record_completion(core, archive)
+                except Exception as exc:
+                    # Do not strand Calculator reservations on a marker write failure.
+                    completion_error = exc
             if write_run_summary and core.factory is not None and (archive is None or archive.sealed):
                 try:
                     core.write_run_summary()
@@ -1510,6 +1518,8 @@ class _RuntimeSupervisor:
                     )
                 except Exception as exc:
                     failed("managed shutdown", exc)
+            if completion_error is not None:
+                failed("checkpoint completion", completion_error)
             try:
                 core._release_redis_control_lock()
             except Exception as exc:
