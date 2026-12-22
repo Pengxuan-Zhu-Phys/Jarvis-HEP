@@ -145,6 +145,9 @@ class ManagerTeam:
         if self._own_lease and not self.redis.refresh_control_lock(self._own_lease):
             raise RuntimeError("TaskFactory lost its control lease")
         self.archive_manager.check()
+        policy = getattr(m, "checkpoint_policy", None)
+        if policy is not None:
+            policy.tick("user" in m.state.reasons)
         if self._scan_mode == "stopping":
             # Quiescence now owns retirement. Keep permits for active calls.
             return

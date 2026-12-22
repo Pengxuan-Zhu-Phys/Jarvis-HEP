@@ -1,0 +1,110 @@
+"""Lazy checkpoint handle shared by built-in scans. No child before activation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import threading
+import time
+from typing import Callable
+
+START_AFTER = 600.0
+INTERVAL = 300.0
+
+
+@dataclass(frozen=True)
+class Progress:
+    done: int = 0
+    total: int | None = None
+    finished: bool = False
+
+    def needs_checkpoint(self):
+        return not self.finished and (self.total is None or 2 * self.done < self.total)
+
+
+class CheckpointPolicy:
+    """The controller decides once. Only the sampler touches the writer."""
+
+    def __init__(self, create: Callable, logger, *, resumed=False, clock=time.monotonic):
+        self.create = create
+        self.logger = logger
+        self.clock = clock
+        self.writer = None
+        self.enabled = True if resumed else None
+        self.progress = Progress()
+        self.started = self.paused = None
+        self._lock = threading.Lock()
+        self.closed = False
+        self.requested_at = None
+        self._retry_after = 0.0
+
+    def begin(self):
+        if self.started is None:
+            self.started = self.clock()
+
+    def tick(self, user_paused=False):
+        if self.started is None or self.enabled is not None or self.closed:
+            return
+        with self._lock:
+            if self.enabled is not None:
+                return
+            now = self.clock()
+            if user_paused:
+                if self.paused is None:
+                    self.paused = now
+                return
+            if self.paused is not None:
+                self.started += now - self.paused
+                self.paused = None
+            if now - self.started > START_AFTER:
+                progress = self.progress
+                self.enabled = progress.needs_checkpoint()
+                self.logger.info("Checkpoint %s at %.1fs, progress=%s/%s",
+                                 "enabled" if self.enabled else "skipped", now - self.started,
+                                 progress.done, progress.total if progress.total is not None else "unknown")
+
+    def observe(self, done=0, total=None, finished=False):
+        if self.enabled is None:
+            # Preserve the last completed transition across a long generation.
+            if self.started is not None and self.paused is None and self.clock() - self.started > START_AFTER:
+                self.tick()
+            self.progress = Progress(done, total, finished)
+
+    def requested(self):
+        if self.closed or self.started is None or not self.enabled:
+            return False
+        if self.writer is None:
+            if self.clock() < self._retry_after:
+                return False
+            try:
+                writer = self.create()
+                if not writer.start():
+                    raise RuntimeError("checkpoint writer unavailable")
+                self.writer = writer
+                writer.request_snapshot()
+            except Exception as exc:
+                self._retry_after = self.clock() + 30
+                self.logger.warning("Cannot start checkpoint writer: %s", exc)
+                return False
+        if self.writer.requested():
+            if self.requested_at is None:
+                self.requested_at = time.time()
+            return True
+        return False
+
+    def available(self):
+        return not self.closed and self.writer is not None and self.writer.available()
+
+    def wait(self, timeout=10.0):
+        return self.writer is not None and self.writer.wait(timeout)
+
+    def submit(self, payload):
+        if not self.available():
+            return False
+        if self.writer.submit(payload):
+            self.requested_at = None
+            return True
+        return False
+
+    def finish(self, timeout=10.0):
+        self.closed = True
+        return self.writer is None or self.writer.finish(timeout)

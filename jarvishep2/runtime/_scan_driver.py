@@ -175,6 +175,9 @@ class _ScanDriver:
         if core.sampler is None:
             raise RuntimeError("sampler is not configured")
         start_records = core._archiver_records_written()
+        policy = getattr(core.sampler, "_checkpoint_policy", None)
+        if policy is not None:
+            policy.begin()
         requeued = 0
         if core._resume_policy == "resume" and hasattr(core.sampler, "repropose_unfinished"):
             requeued = len(core.sampler.repropose_unfinished())
@@ -221,6 +224,9 @@ class _ScanDriver:
         drained_fb = int(core.redis.drain_feedback_queue())
         if drained_fb:
             core._logger.info("drained %d stale feedback record(s)", drained_fb)
+        policy = getattr(core.sampler, "_checkpoint_policy", None)
+        if policy is not None:
+            policy.begin()
         requeued = 0
         if core._resume_policy == "resume" and hasattr(core.sampler, "repropose_unfinished"):
             requeued = len(core.sampler.repropose_unfinished())

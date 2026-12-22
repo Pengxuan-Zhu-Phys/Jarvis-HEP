@@ -1,0 +1,46 @@
+from unittest.mock import Mock
+
+import pytest
+
+from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
+
+
+@pytest.mark.parametrize("done,total,enabled", [(499,1000,True),(500,1000,False),
+    (2,5,True),(3,5,False),(0,None,True),(0,0,False)])
+def test_decide_once_after_ten_minutes(done, total, enabled):
+    now = [0]
+    create = Mock()
+    policy = CheckpointPolicy(create, Mock(), clock=lambda: now[0])
+    policy.begin()
+    policy.observe(done, total)
+    now[0] = 600
+    policy.tick()
+    assert policy.enabled is None and not policy.requested()
+    create.assert_not_called()
+    now[0] += .01
+    policy.observe(1000, 1000)
+    assert policy.enabled is enabled
+    assert policy.requested() is enabled
+    assert create.call_count == int(enabled)
+    policy.finish()
+
+
+def test_pause_and_recovered_task():
+    now = [0]
+    policy = CheckpointPolicy(Mock(), Mock(), clock=lambda: now[0])
+    policy.begin()
+    now[0] = 100
+    policy.tick(True)
+    now[0] = 1000
+    policy.tick(False)
+    assert not policy.requested()
+    now[0] += 501
+    policy.tick()
+    assert policy.requested()
+    again = CheckpointPolicy(Mock(), Mock(), resumed=True)
+    assert not again.requested()
+    again.begin()
+    assert again.requested()
+    again.writer.available.return_value = False
+    assert not again.submit({})
+    again.writer.submit.assert_not_called()

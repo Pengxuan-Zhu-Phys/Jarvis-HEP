@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Add the built-in checkpoint activation policy and a single lazy writer.
+  Decide once after ten active minutes and skip scans already halfway done.
 - Roll back unpublished Calculator directory reservations after preflight
   failure or early shutdown. Preserve changed markers and published runs.
 - Log long-running samples every five minutes with UUID, waiting Calculators,
