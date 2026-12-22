@@ -1061,9 +1061,11 @@ class NestedCheckpointResumeTests(unittest.TestCase):
                 it_before = int(engine.it)
                 ncall_before = int(engine.ncall)
                 state = sampler.export_runtime_state()
-                self.assertEqual(state.get("native_sampler_format"), "dynesty_save_v1")
+                self.assertEqual(state.get("native_sampler_format"), "dynesty_save_v2")
                 saved = pickle.loads(state["native_sampler_blob"])
-                self.assertEqual(saved["format_version"], 1)
+                self.assertEqual(saved["format_version"], 2)
+                with self.assertRaisesRegex(ValueError, "unknown layout"):
+                    sampler._load_native_from_blob(pickle.dumps(dict(saved, format_version=1)))
                 self.assertEqual(int(saved["sampler"].it), it_before)
 
                 other = DynestySampler()
@@ -1554,6 +1556,7 @@ def _budget_prior(x):
     ("batch", "maxiter_batch"), ("batch", "maxcall_batch"),
     ("batch", "maxiter"), ("batch", "maxcall"), ("batch", "exhausted"),
     ("batch", "setup_exceeds_total"),
+    ("base", "prefetch"), ("batch", "prefetch"), ("static", "prefetch"),
 ])
 @pytest.mark.filterwarnings("ignore:The sampling was stopped short")
 def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatch):
@@ -1561,15 +1564,21 @@ def test_nested_budget_survives_repeated_cuts(phase, limit, tmp_path, monkeypatc
     cls = NestedSampler if phase == "static" else DynamicNestedSampler
 
     def build():
+        parallel = (dict(pool=types.SimpleNamespace(size=8, map=map), queue_size=8)
+                    if limit == "prefetch" else {})
         return cls(_budget_logl, _budget_prior, 2, nlive=20,
-                   rstate=np.random.default_rng(11))
+                   rstate=np.random.default_rng(11), **parallel)
 
     kw = dict(print_progress=False)
     if phase == "static":
         kw.update(dlogz=1e-10)
     else:
         kw.update(dlogz_init=1e-10, maxbatch=0)
-    if phase == "batch":
+    if limit == "prefetch":
+        kw.update(maxcall=100)
+        if phase == "batch":
+            kw.update(maxiter_init=24, maxbatch=2, use_stop=False, nlive_batch=12, maxcall=350)
+    elif phase == "batch":
         kw.update(maxiter_init=24, maxbatch=2, use_stop=False, nlive_batch=12)
         if limit == "exhausted":
             kw.update(maxcall_batch=50)
@@ -1642,3 +1651,39 @@ def test_dynamic_global_limit_counts_live_setup_once(limit):
     else:
         assert not starts
         assert limit <= engine.ncall < limit + 5
+
+
+@pytest.mark.parametrize("limit", [100, 120, 350])
+@pytest.mark.filterwarnings("ignore:The sampling was stopped short")
+def test_parallel_prefetch_is_charged_before_batch_admission(limit):
+    from multiprocessing.pool import ThreadPool
+    from jarvishep2.sampling.Source.Dynesty.py.dynesty import DynamicNestedSampler
+    from jarvishep2.sampling.dynesty_sampler import DynestySampler
+
+    calls = []
+
+    def counted(x):
+        calls.append(1)
+        return _budget_logl(x)
+
+    with ThreadPool(8) as pool:
+        engine = DynamicNestedSampler(counted, _budget_prior, 2, nlive=20,
+                                      rstate=np.random.default_rng(11), pool=pool, queue_size=8)
+        add_batch = engine.add_batch
+
+        def checked_batch(**kwargs):
+            assert engine.ncall == len(calls) < limit
+            assert kwargs["maxcall"] == limit - len(calls)
+            result = add_batch(**kwargs)
+            assert result[0] == engine.ncall == len(calls)
+            return result
+
+        engine.add_batch = checked_batch
+        engine.run_nested(maxcall=limit, maxiter_init=24, maxbatch=2, use_stop=False,
+                          nlive_batch=12, dlogz_init=1e-10, print_progress=False)
+        assert engine.ncall == len(calls)
+        if limit == 100:
+            assert engine.batch == 0 and engine.sampler.queued_calls > 0
+        wrapper = DynestySampler()
+        wrapper._sampler = engine
+        assert wrapper._build_summary()["ncall"] == len(calls)

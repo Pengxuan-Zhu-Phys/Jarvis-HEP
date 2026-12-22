@@ -428,6 +428,7 @@ class Sampler:
             self.queue_size = 1
         self.queue = []  # proposed live point queue
         self.nqueue = 0  # current size of the queue
+        self.queued_calls = 0  # already evaluated, not yet consumed
 
         # sampling
         self.it = 1  # current iteration
@@ -752,6 +753,9 @@ class Sampler:
             loglikelihood=self.loglikelihood,
             nested_sampler=self)
         self.queue = list(mapper(self.internal_sampler.sample, args))
+        # Charge the entire parallel map before the next stopping decision.
+        # Keep ncall consumption-based for bound updates and proposal tuning.
+        self.queued_calls = sum(item.ncalls for item in self.queue)
 
     def _get_point_value(self, loglstar):
         """Grab the first live point proposal in the queue."""
@@ -763,6 +767,7 @@ class Sampler:
         # Grab the earliest entry.
         ret = self.queue.pop(0)
         self.nqueue -= 1
+        self.queued_calls -= ret.ncalls
 
         return ret
 
@@ -1123,7 +1128,7 @@ class Sampler:
             # exceeds `maxiter`.
             # Stopping criterion 2: current number of `loglikelihood`
             # calls reaches `maxcall`.
-            if it > maxiter or ncall >= maxcall:
+            if it > maxiter or ncall + self.queued_calls >= maxcall:
                 stop_iterations = True
                 if dlogz is not None and delta_logz > 10 * dlogz:
                     warnings.warn('The sampling was stopped short due to'

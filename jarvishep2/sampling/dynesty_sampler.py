@@ -45,8 +45,9 @@ from jarvishep2.sampling.sample_checkpoint import FORMAT, VERSION, config_identi
 # Timer path passed to the vendored engine. Its save hook publishes through SQLite.
 NESTED_ENGINE_FILENAME = "nested_engine.pkl"
 # ``native_sampler_blob`` holds the bytes dynesty's ``save_sampler`` writes.
-NATIVE_SAMPLER_FORMAT = "dynesty_save_v1"
-_DYNESTY_SAVE_FORMAT_VERSION = 1
+# v2 checkpoints include the cost of prefetched and retired proposals.
+NATIVE_SAMPLER_FORMAT = "dynesty_save_v2"
+_DYNESTY_SAVE_FORMAT_VERSION = 2
 
 # NestedSampler.run_nested (static) — user-facing only.
 # Checkpoint cadence/path/resume are HEP-owned (EnvReqs.V2 + runtime).
@@ -1104,7 +1105,7 @@ class DynestySampler(CheckpointedSampler):
         super().shutdown_checkpointing()
 
     def _load_native_from_blob(self, blob: bytes, *, expected_cursor=None) -> Any:
-        """Return the engine in a ``dynesty_save_v1`` blob; ValueError if unreadable."""
+        """Return the engine in a ``dynesty_save_v2`` blob; ValueError if unreadable."""
         try:
             saved = pickle.loads(blob)
         except Exception as exc:
@@ -1591,12 +1592,13 @@ class DynestySampler(CheckpointedSampler):
             logzerr = (
                 float(np.asarray(res["logzerr"])[-1]) if len(res["logzerr"]) else float("nan")
             )
-            ncall = int(np.sum(res["ncall"])) if "ncall" in res.keys() else 0
-            # ncall may already be scalar
-            try:
-                ncall = int(res["ncall"]) if np.ndim(res["ncall"]) == 0 else ncall
-            except Exception:
-                pass
+            # Dead-point rows omit setup retries and unused parallel work.
+            # The dynamic engine includes every queue in ncall. Static engines
+            # retain consumed-only ncall for their bound-update algorithm.
+            if hasattr(self._sampler, "ncall"):
+                ncall = int(self._sampler.ncall + getattr(self._sampler, "queued_calls", 0))
+            else:
+                ncall = int(np.sum(res["ncall"])) if "ncall" in res.keys() else 0
             niter = int(res["niter"]) if "niter" in res.keys() else 0
             try:
                 eff = float(res["eff"]) if "eff" in res.keys() else None

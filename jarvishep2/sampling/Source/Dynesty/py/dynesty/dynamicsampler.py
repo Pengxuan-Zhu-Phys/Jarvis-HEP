@@ -768,7 +768,7 @@ class DynamicSampler:
         # sampling details
         self.it = 1  # number of iterations
         self.batch = 0  # number of batches allocated dynamically
-        self.ncall = 0  # number of function calls
+        self._settled_calls = 0  # setup, consumed proposals and retired queues
         self.bound_list = []  # initial states used to compute bounds
         self.eff = 1.  # sampling efficiency
         self.nlive0 = nlive0
@@ -796,6 +796,16 @@ class DynamicSampler:
         self.live_blobs = None
 
         self.cite = cite
+
+    @property
+    def ncall(self):
+        """Evaluations performed, including unconsumed parallel proposals."""
+        total = self._settled_calls
+        if self.sampler is not None:
+            total += self.sampler.queued_calls
+        if self.batch_sampler is not None:
+            total += self.batch_sampler.queued_calls
+        return total
 
     def __setstate__(self, state):
         self.__dict__ = state
@@ -1109,7 +1119,7 @@ class DynamicSampler:
                 self.live_blobs,
             ]
             self.live_init = [np.array(_) for _ in live_points]
-            self.ncall += init_ncalls
+            self._settled_calls += init_ncalls
             self._initial_calls = init_ncalls
             self.live_bound = np.zeros(self.nlive_init, dtype=int)
             self.live_it = np.zeros(self.nlive_init, dtype=int)
@@ -1180,7 +1190,7 @@ class DynamicSampler:
             self.saved_run.append(add_info)
 
             # Increment relevant counters.
-            self.ncall += results.nc
+            self._settled_calls += results.nc
             self.eff = 100. * self.it / self.ncall
             self.it += 1
             self.internal_state = DynamicSamplerStatesEnum.INBASE
@@ -1384,7 +1394,7 @@ class DynamicSampler:
             self.new_logl_min, self.new_logl_max = logl_min, logl_max
             # Reset "new" results.
             self.new_run = RunRecord(dynamic=True)
-            self.ncall += ncall
+            self._settled_calls += ncall
             batch_sampler.it0 = self.it
             it0 = self.it
             # The tricky thing here is that we have here two sets of
@@ -1440,7 +1450,7 @@ class DynamicSampler:
                      proposal_stats=results.proposal_stats)
             self.new_run.append(D)
             # Increment relevant counters.
-            self.ncall += results.nc
+            self._settled_calls += results.nc
             self.eff = 100. * self.it / self.ncall
             self.it += 1
             maxiter_left -= 1
@@ -1511,7 +1521,9 @@ class DynamicSampler:
                                       eff=self.eff,
                                       delta_logz=np.nan,
                                       proposal_stats=None)
-        del self.batch_sampler
+        # These proposals will never be popped, but their cost survives
+        # batch retirement and any later checkpoint.
+        self._settled_calls += batch_sampler.queued_calls
         self.batch_sampler = None
 
     def combine_runs(self):
