@@ -334,6 +334,18 @@ class ManagerTeam:
                 # live groups remain waitable for as long as their jobs take.
                 for claim in held:
                     self._unverifiable_packs.setdefault(claim.pool, set()).add(claim.pack)
+                # A spare PackID cannot complete a task stranded under a
+                # revoked identity. Retrying it while a writer may still run
+                # would break exclusivity. Fail admission instead of hanging.
+                pending = self.redis.inflight_tasks(str(parked.worker_id))
+                if pending:
+                    packs = sorted((claim.pool, claim.pack) for claim in held)
+                    raise RuntimeError(
+                        f"Worker {ident.worker_id} instance={ident.instance} has an unknown "
+                        f"writer with {len(pending)} unresolved task(s), "
+                        f"first UUID={pending[0].get('uuid')}, PackID={packs}. "
+                        "Preserve writer evidence and resume after verified restart."
+                    ) from None
                 for name, blocked in self._unverifiable_packs.items():
                     if blocked.issuperset(self.calculators.pools[name].paths):
                         # GeneralManager.fail revokes admission. Keep quarantined

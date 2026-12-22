@@ -1176,11 +1176,50 @@ def test_pre_spawn_setup_clears_only_its_own_invocation(tmp_path, monkeypatch, f
     assert invocation.close()
 
 
+def test_unknown_writer_with_task_stops_even_with_spare_pack(rig, tmp_path):
+    from jarvishep2.management.recovery import Recovery
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.management.workers import WorkerManager
+
+    q, manager = rig
+    cm, (caller, _, _) = callers(rig, tmp_path, n=2)
+    factory = TaskFactory()
+    factory.redis, factory.manager, factory.calculators = q, manager, cm
+    worker = SimpleNamespace(worker_id=0, management_identity=caller.identity,
+                             is_alive=lambda: False, _writer_pids=[0, -1],
+                             close_startup_report=Mock())
+    factory.workers = [worker]
+    factory.staff = WorkerManager(factory, manager, 2, {})
+    factory.recovery = Recovery(factory.staff, TaskManager(q, {}, 1), cm)
+    task = dict(uuid="test-pending", u_coords=[0.2])
+    q.push_task(task)
+    assert q.pull_task_to_inflight("0") == task
+    claim = caller.acquire(1)
+    held = factory.recovery.isolate(worker)
+    parked = factory.staff.park(worker)
+    factory._parked[caller.identity] = (worker, parked, held)
+
+    manager.start(factory._recover_parked, interval=0.01)
+    try:
+        manager._thread.join(2)
+        with pytest.raises(RuntimeError, match="unknown writer.*test-pending.*PackID"):
+            manager.check_progress()
+        assert not q.r.exists(PERMIT)
+        assert q.inflight_tasks(parked.worker_id) == [task]
+        assert q.get_queue_lengths()["task_queue_length"] == 0
+        slots = cm.snapshot("X")
+        assert slots[claim.pack]["state"] == "quarantined"
+        assert sum(slot["state"] == "free" for slot in slots.values()) == 1
+    finally:
+        manager.stop()
+
+
 def test_unknown_writer_does_not_block_unrelated_retirement():
     from unittest.mock import Mock
     from jarvishep2.management.recovery import UnknownWriter
 
     factory = TaskFactory({})
+    factory.redis = Mock(inflight_tasks=Mock(return_value=[]))
     a, b = Mock(), Mock()
     factory._parked = {a: (Mock(), Mock(), set()), b: (Mock(), Mock(), set())}
     factory.guard = SimpleNamespace(fence=None)
@@ -1197,6 +1236,7 @@ def test_only_permanent_loss_of_whole_pool_stops_manager():
     from jarvishep2.management.recovery import UnknownWriter
 
     factory = TaskFactory({})
+    factory.redis = Mock(inflight_tasks=Mock(return_value=[]))
     factory.calculators = SimpleNamespace(pools={
         "X": SimpleNamespace(paths={"001": "p1", "002": "p2"}),
         "Y": SimpleNamespace(paths={"001": "p3"})})
