@@ -63,13 +63,20 @@ def _identity(stream):
 
 
 class WriterSlots:
-    """Same PID layout as RawArray. Only the spawned Worker holds the lock."""
+    """One PID and birth time per slot. Only the Worker publishes them."""
 
     def __init__(self, directory, instance, size):
-        self.path = Path(directory) / (instance + ".slots")
+        if not directory:
+            # Direct TaskFactory users have no on-disk restart fence.
+            from multiprocessing import RawArray
+            self.values = RawArray("i", size)
+            self.births = RawArray("d", size)
+            self.path = None
+            return
+        self.path = Path(directory) / (instance + ".timed.slots")
         with self.path.open("x+b") as stream:
-            stream.truncate(size * struct.calcsize("i"))
-            self.values = memoryview(mmap.mmap(stream.fileno(), 0)).cast("i")
+            stream.truncate(size * 12)
+            self._map(stream)
             # Only the controller changes the roster, serialized by its lease.
             # Publish before spawning. A crash earlier leaves an unlocked file.
             boot, slots = _roster(self.path.parent)
@@ -87,16 +94,26 @@ class WriterSlots:
             _publish(root, boot, slots)
             self.path.unlink()
 
+    def _map(self, stream):
+        data = memoryview(mmap.mmap(stream.fileno(), 0))
+        split = len(data) // 3
+        self.values = data[:split].cast("i")
+        self.births = data[split:].cast("d")
+
     def __getstate__(self):
-        return self.path
+        return self.path if self.path else (self.values, self.births)
 
     def __setstate__(self, path):
+        if isinstance(path, tuple):
+            self.path = None
+            self.values, self.births = path
+            return
         self.path = path
         self.stream = path.open("r+b")
         _lock(self.stream)
         if _roster(path.parent)[1].get(path.name) != _identity(self.stream):
             raise RuntimeError("unregistered Calculator writer")
-        self.values = memoryview(mmap.mmap(self.stream.fileno(), 0)).cast("i")
+        self._map(self.stream)
 
     def __len__(self):
         return len(self.values)
@@ -106,6 +123,8 @@ class WriterSlots:
 
     def __setitem__(self, index, value):
         self.values[index] = value
+        if value < 0:
+            self.births[index] = 0
 
 
 class WriterFence:
@@ -154,7 +173,12 @@ class WriterFence:
                 if not rebooted:
                     if name in slots and slots[name] != _identity(stream):
                         raise RuntimeError("Calculator writer file changed")
-                    pids = memoryview(stream.read()).cast("i")
+                    data = memoryview(stream.read())
+                    if name.endswith(".timed.slots"):
+                        if len(data) % 12:
+                            raise RuntimeError("unverified Calculator writer layout")
+                        data = data[:len(data) // 3]
+                    pids = data.cast("i")
                     if len(pids) < 2 or not writer_pids_stopped(pids):
                         raise RuntimeError(f"Calculator writer still active: {path}")
                 if name in slots:

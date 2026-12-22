@@ -170,7 +170,7 @@ class Worker(Process):
         slots = max(1, len(self.worker_config.get("calculator_modules") or ()),
                     int(self.worker_config.get("subprocess_max_concurrency") or 0))
         directory = self.worker_config.get("_calculator_fence")
-        if directory:
+        if directory or getattr(self, "management_pools", None):
             from jarvishep2.management.writer_fence import WriterSlots
             self._writer_pids = WriterSlots(directory, self.management_instance, slots + 1)
         else:
@@ -268,8 +268,8 @@ class Worker(Process):
         self._redis.connect()
         self._redis._dispatch_epoch = self.worker_config.get("_archive_admission_epoch")
         self._managed_calculators = {
-            name: ManagedCalculator(self, pool)
-            for name, pool in self.management_pools.items()
+            name: ManagedCalculator(self, pool, slot)
+            for slot, (name, pool) in enumerate(self.management_pools.items(), 1)
         }
         self._redis.managed_pools = self.management_pools
 

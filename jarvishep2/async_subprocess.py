@@ -214,6 +214,7 @@ class AsyncSubprocessScheduler:
         self.status_path = status_path
         self._on_active_pids_changed = on_active_pids_changed
         self._writer_pids = writer_pids
+        self._launching = set()
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -572,14 +573,24 @@ class AsyncSubprocessScheduler:
                 env.update({str(k): str(v) for k, v in job.env.items()})
 
             slot = None
+            gate = None
             if self._writer_pids is not None and job.invocation is not None:
-                slot = next((i for i in range(1, len(self._writer_pids))
-                             if self._writer_pids[i] == 0), None)
+                # ManagedCalculator serializes commands within a physical pool.
+                # A stable slot identifies that pool after Worker death, even
+                # when independent Workflow branches run concurrently.
+                slot = job.invocation.slot
                 if slot is None:
+                    slot = next((i for i in range(1, len(self._writer_pids))
+                                 if self._writer_pids[i] == 0 and i not in self._launching), None)
+                if (slot is None or not 0 < slot < len(self._writer_pids)
+                        or self._writer_pids[slot] or slot in self._launching):
                     raise SubprocessExecutionError("no free Calculator writer slot")
-                # Death during spawn leaves unknown ownership. Never infer exit
-                # from the absence of a PID in a debounced heartbeat.
-                self._writer_pids[slot] = -1
+                if job.invocation.slot and job.shell and hasattr(self._writer_pids, "births"):
+                    gate = os.pipe()
+                    self._launching.add(slot)
+                else:
+                    # A raw launch has no barrier. Missing PID is not proof of exit.
+                    self._writer_pids[slot] = -1
         except Exception:
             for stream in (stdout_fh, stderr_fh):
                 if stream is not None:
@@ -590,8 +601,18 @@ class AsyncSubprocessScheduler:
 
         try:
             if job.shell:
+                command = cmd_display
+                options = {}
+                if gate:
+                    # Only the read end survives exec. Worker death before GO
+                    # yields EOF without touching the user's command or stdin.
+                    command = (f"IFS= read -r _jarvis_go </dev/fd/{gate[0]} || exit 125\n"
+                               '[ "$_jarvis_go" = GO ] || exit 125\nunset _jarvis_go\n'
+                               + cmd_display)
+                    options["pass_fds"] = (gate[0],)
                 process = await asyncio.create_subprocess_shell(
-                    cmd_display,
+                    command,
+                    **options,
                     cwd=job.cwd,
                     env=env,
                     stdout=asyncio.subprocess.PIPE,
@@ -607,14 +628,22 @@ class AsyncSubprocessScheduler:
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
                 )
-            if slot is not None:
+            if gate:
+                import psutil
+                try:
+                    self._writer_pids.births[slot] = psutil.Process(process.pid).create_time()
+                except psutil.Error as exc:
+                    raise OSError("cannot verify Calculator process identity") from exc
+                self._writer_pids[slot] = process.pid
+                os.write(gate[1], b"GO\n")
+            elif slot is not None:
                 self._writer_pids[slot] = process.pid
         except (OSError, ValueError) as exc:
             for stream in (stdout_fh, stderr_fh):
                 if stream is not None:
                     stream.close()
             target = "/bin/sh" if job.shell else exec_cmd[0]
-            if job.invocation is not None and _confirmed_spawn_failure(exc, job.cwd, target):
+            if job.invocation is not None and (gate or _confirmed_spawn_failure(exc, job.cwd, target)):
                 job.invocation.not_started(job.task_id)
                 if slot is not None:
                     self._writer_pids[slot] = 0
@@ -626,6 +655,11 @@ class AsyncSubprocessScheduler:
             raise SubprocessExecutionError(
                 f"Failed to spawn subprocess: {exc}. {fd_hint}".strip()
             ) from exc
+        finally:
+            if gate:
+                self._launching.discard(slot)
+                os.close(gate[1])
+                os.close(gate[0])
 
         def _emit_command_raw(text: str) -> None:
             if command_logger is not None:

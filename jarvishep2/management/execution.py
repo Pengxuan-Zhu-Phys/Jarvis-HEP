@@ -14,7 +14,8 @@ from jarvishep2.management.jobs import Invocation
 
 
 class ManagedCalculator:
-    def __init__(self, worker, pool):
+    def __init__(self, worker, pool, slot=None):
+        self.slot = slot
         self.worker = worker
         self.claims = Claims(worker._redis.r, pool, worker.management_identity)
         self._lock = Lock()
@@ -42,7 +43,7 @@ class ManagedCalculator:
                     worker.worker_config.get("shared_mode_affinity_wait_sec", 3.0)
                 ),
             )
-            jobs = Invocation(worker._scheduler)
+            jobs = Invocation(worker._scheduler, slot=self.slot)
             try:
                 try:
                     claim = self.claims.acquire(self._seq, **params)

@@ -66,3 +66,44 @@ def test_queue_timeout_cannot_launch_late_writer(tmp_path):
         assert not (tmp_path / "unsafe").exists()
     finally:
         scheduler.shutdown()
+
+
+@pytest.mark.parametrize("permit", [False, True])
+def test_managed_shell_cannot_write_before_pid_publication(tmp_path, monkeypatch, permit):
+    import asyncio
+    import psutil
+    from jarvishep2.management.writer_fence import WriterSlots
+
+    slots = WriterSlots(None, "worker", 3)
+    scheduler = AsyncSubprocessScheduler(writer_pids=slots)
+    inv = Invocation(scheduler, slot=2)
+    job = SubprocessJob(cmd="printf '%s' $$ > started", cwd=str(tmp_path), invocation=inv)
+    create = asyncio.create_subprocess_shell
+    spawned = []
+
+    async def intercepted(*args, **kwargs):
+        process = await create(*args, **kwargs)
+        spawned.append(process)
+        await asyncio.sleep(.05)
+        assert not (tmp_path / "started").exists()
+        assert slots[2] == 0
+        if not permit:
+            # Simulate loss of the transport after exec, before publishing PID.
+            raise OSError("no acknowledgement")
+        return process
+
+    async def run():
+        if permit:
+            assert (await scheduler._run_job(job)).ok
+            assert int((tmp_path / "started").read_text()) == spawned[0].pid
+            assert slots.births[2] > 0
+        else:
+            with pytest.raises(RuntimeError, match="no acknowledgement"):
+                await scheduler._run_job(job)
+            assert await asyncio.wait_for(spawned[0].wait(), timeout=3) == 125
+            assert not (tmp_path / "started").exists()
+            assert not psutil.pid_exists(spawned[0].pid)
+        assert list(slots) == [0, 0, 0] and inv.close()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", intercepted)
+    asyncio.run(run())
