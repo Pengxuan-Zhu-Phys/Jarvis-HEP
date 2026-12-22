@@ -144,7 +144,7 @@ def publish(path, payload, boundary, *, validate=None):
     return version
 
 
-def load(path):
+def load(path, *, hydrate_cloud=True):
     # SQLite may need to roll back a hot journal after an interrupted commit.
     # Never open a missing database in create mode.
     mode = "rw" if Path(str(path) + "-journal").is_file() else "ro"
@@ -159,7 +159,7 @@ def load(path):
         if digest.digest() != expected:
             raise ValueError("invalid checkpoint digest")
         payload = pickle.loads(data)
-        if "cloud_sizes" in payload.get("sampler_state", {}):
+        if hydrate_cloud and "cloud_sizes" in payload.get("sampler_state", {}):
             from jarvishep2.runtime.checkpoint_cloud import hydrate
             hydrate(db, payload["sampler_state"], version)
         payload["_archive_boundary"] = dict(json.loads(meta), version=version)

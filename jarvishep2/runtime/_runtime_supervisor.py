@@ -227,6 +227,12 @@ class _RuntimeSupervisor:
                 "yes" if core._resume_checkpoint_payload is not None else "MISSING",
             )
         core.start_runtime_checkpoint()
+        # The live sampler owns the restored state and replay queue now.
+        # Keep the archive boundary and counts for Archiver restarts.
+        payload = core._resume_checkpoint_payload
+        if payload and ("_archive_boundary" in payload or "_legacy_counts" in payload):
+            payload.pop("sampler_state", None)
+            payload.pop("replay_feedback", None)
         core._export_workflow_flowchart()
 
     def init_redis(self, *, client: Any = None) -> RedisQueue:

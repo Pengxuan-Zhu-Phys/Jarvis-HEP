@@ -420,6 +420,13 @@ class MCMCBaseSampler(FeedbackSampler):
         parts.extend(f"{key} -> {value}" for key, value in self._step_counter_rows())
         self._logger.info("%s Chains -> %s", self.method, " | ".join(parts))
 
+    def _observed_progress(self) -> int:
+        done = self._progress_done()
+        policy = getattr(self, "_checkpoint_policy", None)
+        if policy is not None and policy.enabled is None:
+            policy.observe(done, self._progress_total(), self._finished)
+        return done
+
     def _ensure_progress(self) -> None:
         total = self._progress_total()
         if self._submit_progress is not None and self._submit_progress.total == total:
@@ -430,7 +437,7 @@ class MCMCBaseSampler(FeedbackSampler):
             label=f"{self.method} transitions completed",
         )
         self._submit_progress.update(
-            self._progress_done(),
+            self._observed_progress(),
             extra=self._progress_extra(),
             force=True,
         )
@@ -440,7 +447,7 @@ class MCMCBaseSampler(FeedbackSampler):
         self._ensure_progress()
         assert self._submit_progress is not None
         self._submit_progress.update(
-            self._progress_done(),
+            self._observed_progress(),
             extra=self._progress_extra(),
         )
         self._maybe_log_step()
@@ -614,8 +621,6 @@ class MCMCBaseSampler(FeedbackSampler):
         writer = self._pickle_writer
         policy = getattr(self, "_checkpoint_policy", None)
         if policy is not None:
-            if policy.enabled is None:
-                policy.observe(self._progress_done(), self._progress_total(), self._finished)
             force = force and policy.writer is not None
         if writer is None or (not force and not writer.requested()):
             return False
@@ -1649,7 +1654,8 @@ class MCMCBaseSampler(FeedbackSampler):
     def import_runtime_state(self, state: Mapping[str, Any], *, strict: bool = False) -> None:
         self._validate_checkpoint_against_config(state)
         try:
-            self._feedback_import_state(state)
+            # Avoid deep-copying chain engines into the legacy feedback cache.
+            self._feedback_import_state({k: state[k] for k in self._feedback_export_state() if k in state})
             self._on_runtime_state_imported()
             self._finished = bool(state.get("finished", False))
             self._total_accepted = int(state.get("total_accepted", 0) or 0)

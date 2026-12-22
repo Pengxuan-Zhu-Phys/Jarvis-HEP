@@ -124,8 +124,9 @@ def _preflight_units(core, *, resume=False, check=False):
 
                 from jarvishep2.sampling.sample_checkpoint import load_runtime, uses_sample_checkpoint
 
-                payload = (load_runtime(checkpoint, config) if uses_sample_checkpoint(config)
-                           else load_checkpoint(checkpoint))
+                # The actual import will hydrate the point cloud once.
+                payload = (load_runtime(checkpoint, config, hydrate_cloud=False)
+                           if uses_sample_checkpoint(config) else load_checkpoint(checkpoint))
                 if "_archive_boundary" in payload:
                     from jarvishep2.runtime.checkpoint_store import _shard
                     shards = [_shard(directory, i + 1)

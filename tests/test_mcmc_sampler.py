@@ -1010,3 +1010,22 @@ def test_checkpoint_feedback_is_not_dispatched_again(tmp_path):
     assert set(sampler.repropose_unfinished()) == {s.uuid for s in samples[1:]}
     sampler.redis.publish_feedback.assert_called_once_with(record, queue=key)
     assert sampler._submit.call_count == len(samples) - 1
+
+
+def test_checkpoint_progress_reuses_chain_traversal(tmp_path):
+    from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
+    sampler = Distributor.set_method("ToyMCMC")
+    sampler.set_config(_mcmc_config(method="ToyMCMC", tmpdir=str(tmp_path)))
+    policy = CheckpointPolicy(Mock(), Mock())
+    sampler._checkpoint_policy = sampler._pickle_writer = policy
+    policy.begin()
+    sampler._on_run_started()
+    sampler._progress_done = Mock(return_value=3)
+    sampler._on_generation_completed()
+    assert not sampler.save_checkpoint()
+    sampler._progress_done.assert_called_once()
+    assert policy.progress.done == 3
+    assert policy.progress.total == sampler._progress_total()
+    state = sampler.checkpoint_state()
+    sampler.restore_checkpoint(state)
+    assert "chains" not in sampler._last_safe_state

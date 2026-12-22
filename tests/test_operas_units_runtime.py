@@ -89,6 +89,9 @@ elif phase=="interrupt":
     CheckpointProcess.submit=submit
 try:
     result=core.run(resume=phase=="resume",check_modules=phase=="check",write_run_summary=False)
+    if phase == "resume" and "_archive_boundary" in (core._resume_checkpoint_payload or {}):
+        assert "sampler_state" not in core._resume_checkpoint_payload
+        assert "replay_feedback" not in core._resume_checkpoint_payload
     Path(output).write_text(json.dumps(result.to_dict()))
     raise SystemExit(result.exit_code)
 except UnitBridgeError as exc:

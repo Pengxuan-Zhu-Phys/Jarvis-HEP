@@ -596,6 +596,7 @@ def test_cloud_delta_prune_rollback_and_rng(tmp_path):
     assert not delta["_cloud"]["points"] and not delta["_cloud"]["submitted_u_keys"]
     with pytest.raises(ZeroDivisionError):
         publish(path, delta, {}, validate=lambda: 1 / 0)
+    assert load(path, hydrate_cloud=False)["sampler_state"]["points"] is None
     assert len(load(path)["sampler_state"]["points"]) == 2
     publish(path, delta, {})
     restored = AdaptiveBridsonSampler()

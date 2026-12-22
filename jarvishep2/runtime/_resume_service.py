@@ -496,6 +496,8 @@ class _ResumeService:
         if core._resume_checkpoint_payload is None or target is None:
             return False
         if getattr(target, "uses_sample_checkpoint", False) is True:
+            if "sampler_state" not in core._resume_checkpoint_payload:
+                raise RuntimeError("resume state already consumed, reload the checkpoint")
             state = core._resume_checkpoint_payload["sampler_state"]
             from jarvishep2.sampler_catalog import is_plugin
 

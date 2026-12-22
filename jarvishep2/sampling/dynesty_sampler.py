@@ -1761,11 +1761,10 @@ class DynestySampler(CheckpointedSampler):
         """Restore the committed engine snapshot for ``run_adaptive``.
 
         Raises ValueError for a snapshot this release cannot continue (earlier
-        format, unreadable engine, or the other method's engine).  Core then
-        discards the checkpoint and starts fresh.
+        format, unreadable engine, or the other method's engine).
         """
         engine = self._validated_resume_engine(state)
-        self._feedback_import_state(state)
+        self._feedback_import_state({k: state[k] for k in self._feedback_export_state() if k in state})
         # Arm engine restore for the next run_adaptive (Core --resume only).
         self._resume_engine_requested = True
         self._finished = bool(state.get("finished", False))
@@ -1805,7 +1804,7 @@ class DynestySampler(CheckpointedSampler):
         self._dynesty_csv_path = str(path) if path else None
         self._pool_call_index = self._state_index(state)
         blob = state.get("native_sampler_blob")
-        self._native_sampler_blob = bytes(blob) if blob is not None else None
+        self._native_sampler_blob = bytes(blob) if engine is None and blob is not None else None
         # Pool reattachment happens in run_adaptive.
         self._sampler = engine
 
