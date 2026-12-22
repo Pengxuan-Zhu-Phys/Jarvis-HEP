@@ -154,6 +154,28 @@ class CalculatorManager:
                     f"refusing to initialize active or stale pool {pool.name}"
                 )
 
+    def recovery_timeout(self, name, pack):
+        """Only read installation metadata when isolating a dead Worker."""
+        import math
+        from jarvishep2.calculators.runtime_preparer import read_install_stamp
+
+        shadows = {mod["name"] for mod in self.modules if mod.get("clone_shadow")
+                   and (mode_info(mod) or (mod["name"],))[0] == name}
+        if not shadows:
+            return 60.0
+        stamp = read_install_stamp(self.pools[name].paths[pack]) or {}
+        if (stamp.get("pack_id") != pack or not isinstance(stamp.get("module"), str)
+                or stamp["module"] not in shadows):
+            return 60.0
+        value = stamp.get("installation_duration_sec")
+        if type(value) not in (int, float) or value < 0:
+            return 60.0
+        try:
+            timeout = value + max(0.1 * value, 60.0)
+        except OverflowError:
+            return 60.0
+        return timeout if math.isfinite(timeout) else 60.0
+
     def snapshot(self, name):
         pool = self.pools[name]
         return self._slots(pool, self.client.hgetall(pool.key))

@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Record elapsed shadow installation time per physical Pack and compute recovery waits from the last successful install.
 - Preserve unarchived SAMPLE/test directories on retries and synchronize replacement UUIDs with sample metadata.
 - Charge parallel Dynesty proposals once across checkpoints and batch retirement. Use evaluated calls in nested summaries and require v2 native snapshots for Dynesty and MultiNest.
 - Stop admission when an unknown Calculator writer strands a revoked Worker task, even if another PackID is free.

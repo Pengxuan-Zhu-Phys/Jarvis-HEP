@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+from time import monotonic
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -140,6 +141,7 @@ def write_install_stamp(
     pack_id: str,
     epoch: int = 0,
     extra: Mapping[str, Any] | None = None,
+    installation_duration_sec: float = 0.0,
 ) -> str:
     path = install_stamp_path(runtime_dir)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -150,6 +152,7 @@ def write_install_stamp(
         "epoch": max(0, int(epoch)),
         "fingerprint": str(fingerprint),
         "installed_at_utc": _utc_now_iso(),
+        "installation_duration_sec": installation_duration_sec,
     }
     if extra:
         payload["extra"] = dict(extra)
@@ -478,6 +481,7 @@ class RuntimePreparer:
                     pass
             return
 
+        started = monotonic()
         # Shared packs may currently hold a different mode. Clear the old
         # stamp before touching the directory: a failed rebuild must never be
         # mistaken for a healthy copy of the prior mode on the next acquire.
@@ -521,6 +525,7 @@ class RuntimePreparer:
             module=self.spec.name,
             pack_id=pack_id,
             epoch=self.install_epoch,
+            installation_duration_sec=monotonic() - started,
             extra=(
                 {
                     "mode_parent": self.spec.mode_parent,

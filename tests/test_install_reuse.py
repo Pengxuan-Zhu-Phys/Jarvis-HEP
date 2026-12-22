@@ -121,6 +121,29 @@ class InstallReuseTests(unittest.TestCase):
                 )
             self.assertEqual(calls, {pack: 2 for pack in calls})
 
+    def test_pack_timeout_uses_last_successful_install_not_cache_hit(self):
+        from jarvishep2.management.calculators import CalculatorManager, Pool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = _shadow_spec(tmp)
+            prep = RuntimePreparer(spec)
+            manager = CalculatorManager.__new__(CalculatorManager)
+            manager.modules = [{"name": spec.name, "clone_shadow": True}]
+            paths = {}
+            manager.pools = {spec.name: Pool(spec.name, "epoch", paths, ())}
+            for pack, elapsed, expected in [("001", 15, 75), ("002", 600, 660), ("003", 900, 990)]:
+                prep.acquire_pack_id(pack)
+                paths[pack] = prep.shadow_runtime_path()
+                self.assertEqual(manager.recovery_timeout(spec.name, pack), 60)
+                with mock.patch("jarvishep2.calculators.runtime_preparer.monotonic",
+                                side_effect=[100, 100 + elapsed]):
+                    prep.ensure_shadow_installed(run_stage=mock.Mock())
+                    prep.ensure_shadow_installed(run_stage=mock.Mock())
+                self.assertEqual(manager.recovery_timeout(spec.name, pack), expected)
+            self.assertEqual(manager.recovery_timeout(spec.name, "001"), 75)
+            manager.modules[0]["clone_shadow"] = False
+            self.assertEqual(manager.recovery_timeout(spec.name, "001"), 60)
+
     def test_second_ensure_skips_run_stage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             spec = _shadow_spec(tmp)
