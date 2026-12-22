@@ -98,3 +98,50 @@ def test_checkpoint_products_survive_packing_and_reject_missing_files(tmp_path):
     handle["records"].append(json.dumps(dict(uuid="xyz", bucket_dir=str(bucket), product_list=["out"])))
     with pytest.raises(ValueError, match="missing packed"):
         check_products(handle, tmp_path)
+
+
+@pytest.mark.parametrize("damage", ["none", "duplicate", "missing", "wrong", "ahead"])
+def test_legacy_migration_only_replays_missing_work(tmp_path, damage):
+    from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
+    from jarvishep2.io.database import SimpleHDF5Writer
+    import copy
+
+    state = dict(next_sample_index=3, completed_count=1, failed_count=0,
+                 unfinished={1: {"uuid": "b"}, 2: {"uuid": "c"}})
+    payload = {"sampler_state": copy.deepcopy(state)}
+    rows = [dict(uuid="a", sample_index=0), dict(uuid="b", sample_index=1, status="Failed")]
+    if damage == "duplicate":
+        rows.append(rows[0])
+    if damage == "missing":
+        rows.pop(0)
+    if damage == "wrong":
+        rows[1]["uuid"] = "bad"
+    if damage == "ahead":
+        rows.append(dict(uuid="z", sample_index=3))
+    path = tmp_path / "samples.hdf5"
+    SimpleHDF5Writer(str(path)).add_records(rows)
+    before = path.read_bytes()
+    if damage == "none":
+        reconcile_legacy(tmp_path, payload, "random")
+        assert payload["_legacy_counts"] == {"rows": 2, "failed": 1}
+        assert payload["sampler_state"]["unfinished"] == {2: {"uuid": "c"}}
+        assert payload["sampler_state"]["failed_count"] == 1
+    else:
+        with pytest.raises(ValueError, match="legacy"):
+            reconcile_legacy(tmp_path, payload, "random")
+        assert payload == {"sampler_state": state}
+    assert path.read_bytes() == before
+
+
+def test_legacy_mcmc_counts_only_evaluations(tmp_path):
+    from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
+    from jarvishep2.io.database import SimpleHDF5Writer
+
+    payload = {"sampler_state": {"progress": {"total_proposed": 3,
+                "log_counters": {"prior_rejected": 2}}, "pending": {}}}
+    SimpleHDF5Writer(str(tmp_path / "samples.hdf5")).add_record({"uuid": "a"})
+    reconcile_legacy(tmp_path, payload, "toymcmc")
+    assert payload["_legacy_counts"] == {"rows": 1, "failed": 0}
+    payload["sampler_state"]["pending"] = {"a": {}}
+    with pytest.raises(ValueError, match="pending"):
+        reconcile_legacy(tmp_path, payload, "toymcmc")

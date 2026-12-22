@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Reconcile legacy HDF5 history once before migration and enforce UUID uniqueness across verified runs.
 - Supervise checkpoint writers, retry failed captures and rebuild adaptive baselines after restarts.
 - Carry the logical scan ID across lease epochs for repeated Opera-only crash recovery.
 - Preserve rejected legacy checkpoints and stop startup on incompatible or declined resumes.

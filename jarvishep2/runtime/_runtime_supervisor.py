@@ -116,6 +116,13 @@ class _RuntimeSupervisor:
                 # its missing unit marker could be diagnosed. Never reuse it.
                 preflight_units(core, resume=True,
                                 check=bool(core.config.get("_check_modules_sample_layout")))
+            from jarvishep2.sampling.sample_checkpoint import METHODS
+            from jarvishep2.runtime.checkpoint_legacy import reconcile_legacy
+
+            payload = core._resume_checkpoint_payload
+            method = str((core.config.get("Sampling") or {}).get("Method", "")).strip().lower()
+            if payload and boundary is None and method in METHODS:
+                reconcile_legacy(os.path.dirname(db_path), payload, method)
             core._load_persisted_database_state(os.path.dirname(db_path))
         # Preflight remains before command setup, Redis, Workers, and Archiver,
         # while init_logger above ensures all outcomes reach core.log.
@@ -1131,7 +1138,11 @@ class _RuntimeSupervisor:
         if archive is not None:
             if not archive.token and core._resume_policy == "resume":
                 archive.initial_results = core._persisted_records_count
-            archive.configure(archiver_config, resolved_db_path, resume=core._resume_policy == "resume")
+            payload = core._resume_checkpoint_payload or {}
+            # Verified built-in histories must enforce uniqueness across runs.
+            allow_replay = (core._resume_policy == "resume" and "_legacy_counts" not in payload
+                            and "_archive_boundary" not in payload)
+            archive.configure(archiver_config, resolved_db_path, resume=allow_replay)
         elif archiver_config.get("_archive_budget"):
             from jarvishep2.io.bucket_journal import configure
             configure(core.redis, archiver_config, resolved_db_path)

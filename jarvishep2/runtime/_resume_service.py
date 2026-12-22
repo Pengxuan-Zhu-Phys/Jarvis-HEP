@@ -304,7 +304,7 @@ class _ResumeService:
             # Seed run statistics from sampler-confirmed completions only.
             # These are not claims about which output rows are on disk.
             state = (payload or {}).get("sampler_state") or {}
-            boundary = (payload or {}).get("_archive_boundary")
+            boundary = (payload or {}).get("_archive_boundary") or (payload or {}).get("_legacy_counts")
             if boundary:
                 failed = boundary["failed"]
                 completed = boundary["rows"] - failed
