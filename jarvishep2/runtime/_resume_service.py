@@ -159,11 +159,12 @@ class _ResumeService:
         core._resume_policy = "fresh"
         core._resume_checkpoint_payload = None
         core._resume_checkpoint_source = None
+        sqlite_resume = core.checkpoint_file().endswith("checkpoint.sqlite")
         if fresh:
+            if sqlite_resume:
+                raise ValueError("existing checkpoint preserved, choose a fresh scan name")
             return
-        if not get_checkpoint_config(core.config)["enabled"] and not (
-            resume and core.checkpoint_file().endswith("checkpoint.sqlite")
-        ):
+        if not get_checkpoint_config(core.config)["enabled"] and not sqlite_resume:
             if resume:
                 raise ValueError("cannot resume with checkpoint.enabled=false")
             return
@@ -609,6 +610,31 @@ class _ResumeService:
                     and not core.config.get("_check_modules_sample_layout")
                     and getattr(core.sampler, "supports_checkpoint", True) is not False):
                 from jarvishep2.runtime.checkpoint_process import CheckpointProcess
+
+                from jarvishep2.runtime.factory import TaskFactory
+                from jarvishep2.runtime import checkpoint_policy
+                from jarvishep2.sampling.sample_checkpoint import COMPLETION_METHODS
+
+                method = str(core.config["Sampling"]["Method"]).lower()
+                if (method in COMPLETION_METHODS and isinstance(core.factory, TaskFactory)
+                        and core.factory.manager is not None):
+                    path = os.path.join(os.path.dirname(core.checkpoint_file()), "checkpoint.sqlite")
+
+                    def create():
+                        interval = policy["heartbeat"]
+                        return CheckpointProcess(
+                            path, core._logger, interval=checkpoint_policy.INTERVAL if interval == 30 else interval,
+                            scan_name=str(core.info.get("scan_name") or core.config.get("scan_name") or ""),
+                            redis_config=core.redis.connection_config(), control_owner=core._control_lock_owner,
+                            logs_dir=core.info.get("logs_dir"),
+                        )
+
+                    handle = checkpoint_policy.CheckpointPolicy(
+                        create, core._logger, resumed=core._resume_policy == "resume", core=core)
+                    core.checkpoint_process = core.sampler._checkpoint_policy = handle
+                    core.factory.manager.checkpoint_policy = handle
+                    core.sampler.configure_checkpoint(checkpoint_file=path, writer=handle)
+                    return
 
                 try:
                     sampler_log = getattr(core, "_sampler_log", None)

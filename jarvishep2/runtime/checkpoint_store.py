@@ -216,12 +216,14 @@ def commit_cut(path, payload, queue, owner, parent_pid):
     with closing(sqlite3.connect(Path(cut["index"]).as_uri() + "?mode=ro", uri=True)) as index:
         check_window(payload, cut, index)
     directory = Path(cut["database"]).parent
+    previous = {}
     shards = []
     if Path(path).exists():
         with closing(sqlite3.connect(path)) as db:
             prev = _previous(db)
             if prev:
-                shards = json.loads(prev[1])["shards"]
+                previous = json.loads(prev[1])
+                shards = previous["shards"]
     if len(shards) > high:
         raise ValueError("archive checkpoint regressed")
     for n in range(len(shards) + 1, high + 1):
@@ -235,6 +237,23 @@ def commit_cut(path, payload, queue, owner, parent_pid):
         raise ValueError("archive marker row count mismatch")
     boundary = dict(rows=cut["rows"], failed=cut["failed"], shards=shards, marker=marker,
                     requested=cut["requested"], captured=cut["captured"], committed=time.time())
+    state = payload["sampler_state"]
+    if state.get("fixed_points"):
+        from jarvishep2.sampling.sample_checkpoint import atomic_pickle
+        identity = state["dataset_id"]
+        points = Path(path).parent / ("points-" + identity + ".pickle")
+        if previous.get("dataset_id") == identity:
+            digest = previous["points_digest"]
+            if not points.is_file():
+                raise FileNotFoundError(points)
+        else:
+            coords, uuids = payload.pop("_points")
+            atomic_pickle(str(points), dict(format=payload["format"], version=payload["version"],
+                          config_id=payload["config_id"], dataset_id=identity, coordinates=coords, uuids=uuids))
+            digest = file_fingerprint(str(points))["sha256"]
+        payload.pop("_points", None)
+        state["points_digest"] = digest
+        boundary.update(dataset_id=identity, points_digest=digest)
     publish(path, payload, boundary, validate=validate)
     queue.r.delete(marker)
 
@@ -268,3 +287,31 @@ def isolate_tail(directory, boundary):
     if tail.exists():
         sync_dir(tail)
         sync_dir(directory)
+
+
+def retire_orphan_board(queue, owner, boundary):
+    """Retire a dead local Opera-only epoch. Never infer Calculator quiescence."""
+    from jarvishep2.management.delivery import keys
+    from jarvishep2.management.general import BOARD, PERMIT
+    from jarvishep2.queue.redis_queue import CONTROL_LOCK, _redis_text
+
+    client = queue._ctrl()
+    old, epoch, pools = client.hmget(BOARD, "owner", "epoch", "pools")
+    if not old or json.loads(pools or "[]"):
+        return
+    epoch = _redis_text(epoch)
+    parts = _redis_text(old).split(":", 2)
+    if (len(parts) != 3 or parts[0] != os.uname().nodename or not parts[1].isdigit()
+            or epoch != boundary["marker"].split(":")[1]):
+        return
+    try:
+        os.kill(int(parts[1]), 0)
+    except ProcessLookupError:
+        client.eval("""
+            if redis.call('GET', KEYS[1]) == ARGV[1]
+                and redis.call('HGET', KEYS[2], 'owner') == ARGV[2]
+                and redis.call('HGET', KEYS[2], 'epoch') == ARGV[3]
+                and (redis.call('HGET', KEYS[2], 'pools') or '[]') == '[]'
+            then return redis.call('DEL', unpack(KEYS, 2)) end
+            return 0
+        """, 5, CONTROL_LOCK, BOARD, PERMIT, *keys(epoch), owner, old, epoch)

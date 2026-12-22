@@ -41,12 +41,15 @@ core=Jarvis2Core()
 core.load_task_yaml(card)
 core.config.update(skip_draw_flowchart=True,skip_render_plots=True)
 method=core.config["Sampling"]["Method"]
+from jarvishep2.runtime import checkpoint_policy
+checkpoint_policy.START_AFTER = -1
 if phase=="interrupt" and method in {"Grid", "Random", "Bridson", "CSV"}:
     from jarvishep2.distributor import Distributor
     Random=type(Distributor.set_method(method))
     original=Random.propose_next
     def propose(self):
         if self._accepted_index>=2:
+            assert self._pickle_writer.wait()
             raise KeyboardInterrupt
         return original(self)
     Random.propose_next=propose
@@ -94,7 +97,17 @@ except UnitBridgeError as exc:
 """
 
 
+def _records(directory):
+    return [row for path in sorted(directory.glob("samples*.hdf5"))
+            for row in SimpleHDF5Writer(str(path)).read_records()]
+
+
 def _cursor(tmp_path, scan, method):
+    from jarvishep2.runtime.checkpoint_store import load
+    db = tmp_path / "checkpoints" / scan / method / "checkpoint.sqlite"
+    if db.exists():
+        state = load(db)["sampler_state"]
+        return min(state["unfinished"], default=state["next_sample_index"])
     path = tmp_path / "checkpoints" / scan / method / "runtime.pickle"
     if not path.exists():
         return 0
@@ -272,12 +285,11 @@ def test_real_unit_interrupt_resume(tmp_path, method):
     cursor = _cursor(tmp_path, scan, method)
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
-    rows = SimpleHDF5Writer(
-        str(tmp_path / "outputs" / scan / "DATABASE/samples.hdf5")
-    ).read_records()
+    rows = _records(tmp_path / "outputs" / scan / "DATABASE")
     expected = 4
     if method == "Bridson":
-        expected = len(read_pickle(str(tmp_path / "checkpoints" / scan / "Bridson/all.pickle"))["coordinates"])
+        expected = len(read_pickle(str(next((tmp_path / "checkpoints" / scan / "Bridson").glob("points-*.pickle"))))["coordinates"])
+    assert len(rows) == expected
     _assert_append_only(rows, expected, cursor)
     assert all(r["rate_fb"] == pytest.approx(38.332) for r in rows)
 

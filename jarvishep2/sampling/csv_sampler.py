@@ -110,6 +110,7 @@ class CSVSampler(CompletionSampler):
         with open(self._csv_path, "r", encoding=self._csv_encoding, newline="") as handle:
             reader = csv.DictReader(handle, delimiter=self._csv_delimiter)
             for row_index, row in enumerate(reader, start=1):
+                self._row_count = row_index
                 source_uuid = str(row.get(self._uuid_column_resolved) or "").strip()
                 if not source_uuid:
                     continue

@@ -280,7 +280,7 @@ class CompletionSampler(SamplingVirtual, ABC):
                 point_index = entry.get("point_index")
                 if type(point_index) is not int or not 0 <= point_index < self._index:
                     raise ValueError("unfinished point is outside the generated point set")
-                if entry["uuid"] != self._point_uuids[point_index]:
+                if entry["uuid"] != self._point_uuid(point_index):
                     raise ValueError("unfinished UUID differs from all.pickle")
             elif (not isinstance(entry.get("u_coords"), np.ndarray)
                     or entry["u_coords"].shape != (len(self.vars),)
@@ -299,7 +299,10 @@ class CompletionSampler(SamplingVirtual, ABC):
             return
         if not checkpoint_file:
             raise ValueError("sampler checkpoint path is required")
-        self._prepare_checkpoint_data(checkpoint_file)
+        if getattr(self, "_checkpoint_policy", None) is None:
+            self._prepare_checkpoint_data(checkpoint_file)
+        elif isinstance(self, PointSetSampler) and self._dataset_id is None:
+            self._dataset_id = uuid4().hex
         self._owns_checkpoint = writer is None
         if writer is None:
             try:
@@ -315,6 +318,17 @@ class CompletionSampler(SamplingVirtual, ABC):
 
     def save_checkpoint(self, *, force: bool = False) -> bool:
         writer = self._pickle_writer
+        policy = getattr(self, "_checkpoint_policy", None)
+        if policy is not None:
+            if policy.enabled is None:
+                position = self._source_position()
+                total = getattr(self, "_maxp", None)
+                if isinstance(self, PointSetSampler):
+                    total = len(self._P) if self._P is not None else None
+                elif self.method.lower() == "csv":
+                    total = position if self._records_exhausted else getattr(self, "_row_count", None)
+                policy.observe(position - len(self._unfinished), total)
+            force = False
         if writer is None or (not force and not writer.requested()):
             return False
         if force:
@@ -322,7 +336,14 @@ class CompletionSampler(SamplingVirtual, ABC):
         if not writer.available():
             return False
         state = self.checkpoint_state()
+        attachments = {}
+        if policy is not None and isinstance(self, PointSetSampler):
+            self._ensure_grid()
+            state["fixed_points"] = True
+            if not policy.writer._written.value:
+                attachments["_points"] = (self._P, self._point_uuids)
         return writer.submit({
+            **attachments,
             "format": FORMAT,
             "version": VERSION,
             "method": self.method.lower(),
@@ -389,16 +410,23 @@ class PointSetSampler(CompletionSampler):
         })
 
     def prepare_resume_points(self, checkpoint_file: str, state: Mapping[str, Any]) -> None:
-        payload = read_pickle(os.path.join(os.path.dirname(checkpoint_file), "all.pickle"))
+        if state.get("fixed_points"):
+            from jarvishep2.sampling.sample_checkpoint import file_fingerprint
+            path = os.path.join(os.path.dirname(checkpoint_file), "points-" + state["dataset_id"] + ".pickle")
+            if file_fingerprint(path)["sha256"] != state["points_digest"]:
+                raise ValueError("fixed point dataset changed")
+            payload = read_pickle(path)
+        else:
+            payload = read_pickle(os.path.join(os.path.dirname(checkpoint_file), "all.pickle"))
         if (payload.get("format") != FORMAT or payload.get("version") != VERSION
                 or payload.get("config_id") != self._config_id
                 or not payload.get("dataset_id") or payload["dataset_id"] != state.get("dataset_id")):
             raise ValueError("all.pickle does not belong to this runtime/configuration")
         points, uuids = payload["coordinates"], payload["uuids"]
         if (not isinstance(points, np.ndarray) or points.ndim != 2
-                or points.shape[1] != len(self.vars) or len(uuids) != len(points)):
+                or points.shape[1] != len(self.vars) or (uuids is not None and len(uuids) != len(points))):
             raise ValueError("all.pickle has invalid coordinates/UUIDs")
-        self._P, self._point_uuids = points, tuple(uuids)
+        self._P, self._point_uuids = points, tuple(uuids) if uuids is not None else None
         self._dataset_id = payload["dataset_id"]
         self.info["NSamples"] = len(points)
 

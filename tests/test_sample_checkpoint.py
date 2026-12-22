@@ -551,3 +551,14 @@ def test_adaptive_bridson_resume_reads_runtime_pickle_not_hdf5(tmp_path, monkeyp
     assert core._import_sampler_checkpoint_state(restored) is True
     assert restored._points[0].uuid == "kept"
     assert restored._points[0].f == 0.11
+
+
+def test_csv_multiline_checkpoint_counts_records(tmp_path):
+    cfg = config(tmp_path, "CSV")
+    (tmp_path / "points.csv").write_text('uuid,x,y,note\na,0,1,"two\nlines"\nb,1,0,end\n')
+    sampler = make_sampler(cfg)
+    assert sampler._row_count == 2
+    sampler.propose_next()
+    restored = make_sampler(cfg)
+    restored.restore_checkpoint(sampler.checkpoint_state())
+    assert restored.propose_next().uuid == "b"

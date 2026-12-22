@@ -29,7 +29,7 @@ from jarvishep2.Sampling.runtime_checkpoint import (
     safe_barrier_ready,
     validate_checkpoint_payload,
 )
-from jarvishep2.sampling.sample_checkpoint import read_pickle
+from jarvishep2.runtime.checkpoint_store import load
 from jarvishep2.Sampling.seeded_sampler import SeededOperaSampler, deterministic_uuid
 from jarvishep2.core import Jarvis2Core
 from jarvishep2.database import SimpleHDF5Writer, read_persisted_uuids
@@ -218,6 +218,20 @@ def _run_crashable_control(
     outcome_queue: Any,
     total_points: int = 200,
 ) -> None:
+    from jarvishep2.runtime import checkpoint_policy
+    checkpoint_policy.START_AFTER = 0.05
+    if not resume and total_points == 200:
+        # Keep the tiny fixture alive until the parent observes publication.
+        submit = checkpoint_policy.CheckpointPolicy.submit
+
+        def pause_after_cut(self, payload):
+            if submit(self, payload):
+                assert self.wait()
+                time.sleep(5)
+                return True
+            return False
+
+        checkpoint_policy.CheckpointPolicy.submit = pause_after_cut
     config = {
         "task_root": tmpdir,
         "task_result_dir": tmpdir,
@@ -350,7 +364,9 @@ class DistributedResumeTests(unittest.TestCase):
                 durable_at_interrupt: set[str] = set()
                 while time.monotonic() < deadline:
                     durable_at_interrupt = read_persisted_uuids(database_dir)
-                    if 16 <= len(durable_at_interrupt) < point_count:
+                    if (16 <= len(durable_at_interrupt) < point_count
+                            and os.path.exists(os.path.join(resume_dir, "checkpoints", f"{scan_prefix}-resume",
+                                                           "Random", "checkpoint.sqlite"))):
                         break
                     if not interrupted.is_alive():
                         self.fail("control process exited before Ctrl+C checkpoint")
@@ -365,10 +381,10 @@ class DistributedResumeTests(unittest.TestCase):
                     "checkpoints",
                     f"{scan_prefix}-resume",
                     "Random",
-                    "runtime.pickle",
+                    "checkpoint.sqlite",
                 )
                 self.assertTrue(os.path.isfile(checkpoint))
-                state = read_pickle(checkpoint)["sampler_state"]
+                state = load(checkpoint)["sampler_state"]
                 cursor = min(state["unfinished"], default=state["next_sample_index"])
                 rows_before_resume = self._database_records(database_dir)
                 self.assertLess(len(rows_before_resume), point_count)
@@ -391,9 +407,6 @@ class DistributedResumeTests(unittest.TestCase):
                 outcome = resumed_queue.get(timeout=5.0)
                 self.assertTrue(outcome["ok"], outcome)
 
-                # DATABASE is append-only: resume evaluates every index from
-                # the checkpoint cursor again, so rows written above it before
-                # the interrupt appear twice.  Rows below it are all durable.
                 resumed_records = self._database_records(database_dir)
                 physics_keys = ("uuid", "x", "y", "z", "LogL", "LogL_Z", "status")
                 baseline_by_uuid = {
@@ -410,14 +423,7 @@ class DistributedResumeTests(unittest.TestCase):
                 self.assertEqual({str(row["uuid"]) for row in resumed_records}, set(baseline_by_uuid))
                 before_indices = {int(row["sample_index"]) for row in rows_before_resume}
                 self.assertTrue(set(range(cursor)) <= before_indices)
-                redo = {
-                    str(row["uuid"]) for row in rows_before_resume
-                    if int(row["sample_index"]) >= cursor
-                }
-                counts = Counter(str(row["uuid"]) for row in resumed_records)
-                self.assertEqual({uuid for uuid, n in counts.items() if n > 1}, redo)
-                self.assertEqual(max(counts.values()), 2)
-                self.assertEqual(len(resumed_records), point_count + len(redo))
+                self.assertEqual(len(resumed_records), point_count)
             finally:
                 for proc in (baseline, interrupted, resumed):
                     if proc is not None and proc.is_alive():
@@ -432,7 +438,7 @@ class DistributedResumeTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
-    def test_sigkill_control_then_resume_appends_from_checkpoint_cursor(self) -> None:
+    def test_sigkill_control_then_resume_isolates_tail(self) -> None:
         server, redis_config = _start_tcp_fakeredis()
         scan_name = f"resume-e2e-{os.getpid()}"
         ctx = get_spawn_context()
@@ -454,7 +460,9 @@ class DistributedResumeTests(unittest.TestCase):
                         durable_before_kill = read_persisted_uuids(db_dir)
                     except OSError:
                         durable_before_kill = set()
-                    if 1 <= len(durable_before_kill) < 200:
+                    if (1 <= len(durable_before_kill) < 200
+                            and os.path.exists(os.path.join(tmpdir, "checkpoints", scan_name,
+                                                           "Random", "checkpoint.sqlite"))):
                         break
                     if not first.is_alive():
                         self.fail("control process exited before SIGKILL checkpoint")
@@ -464,15 +472,11 @@ class DistributedResumeTests(unittest.TestCase):
                 first.join(timeout=10.0)
                 self.assertFalse(first.is_alive())
 
-                # A formal fresh scan writes a initial runtime.pickle before it
-                # submits any sample; no heartbeat has run yet.  Resume starts
-                # at that cursor, appends every row again and cleans the
-                # exact-name orphan fleet.
                 checkpoint = os.path.join(
-                    tmpdir, "checkpoints", scan_name, "Random", "runtime.pickle"
+                    tmpdir, "checkpoints", scan_name, "Random", "checkpoint.sqlite"
                 )
                 self.assertTrue(os.path.exists(checkpoint))
-                state = read_pickle(checkpoint)["sampler_state"]
+                state = load(checkpoint)["sampler_state"]
                 cursor = min(state["unfinished"], default=state["next_sample_index"])
                 second = ctx.Process(
                     target=_run_crashable_control,
@@ -490,14 +494,9 @@ class DistributedResumeTests(unittest.TestCase):
                 records = self._database_records(db_dir)
                 counts = Counter(str(row.get("uuid") or "") for row in records)
                 self.assertEqual(len(counts), 200)
-                self.assertLessEqual(max(counts.values()), 2)
-                physics_keys = ("sample_index", "x", "y", "z", "LogL", "status")
-                by_uuid: dict[str, dict[str, Any]] = {}
-                for row in records:
-                    physics = {key: row.get(key) for key in physics_keys}
-                    self.assertEqual(by_uuid.setdefault(str(row["uuid"]), physics), physics)
-                    if counts[str(row["uuid"])] > 1:
-                        self.assertGreaterEqual(int(row["sample_index"]), cursor)
+                self.assertEqual(max(counts.values()), 1)
+                self.assertEqual({int(row["sample_index"]) for row in records}, set(range(200)))
+                self.assertLess(cursor, 200)
         finally:
             for proc in (first, second):
                 if proc is not None and proc.is_alive():
