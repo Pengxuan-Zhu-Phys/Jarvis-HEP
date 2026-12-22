@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Drive SQLite snapshot requests from the manager and detect nonresponsive idle writers.
 - Protect sealed scans from rollback when the last asynchronous checkpoint lags completion.
 - Keep directory products valid when SAMPLE buckets are packed.
 - Release imported checkpoint data, avoid hydrating clouds during unit checks and reuse MCMC progress counts.

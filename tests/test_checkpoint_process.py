@@ -406,3 +406,36 @@ def test_policy_recovers_dead_and_stalled_writers(tmp_path):
         assert policy.restarts == 2
     finally:
         policy.finish(1)
+
+
+def test_idle_stall_and_controller_timer(tmp_path):
+    from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
+
+    log = logging.getLogger("idle-writer")
+    writer = CheckpointProcess(str(tmp_path / "checkpoint.sqlite"), log, interval=300)
+    policy = CheckpointPolicy(lambda: writer, log, resumed=True)
+    try:
+        with mock.patch.object(writer, "is_alive", return_value=True), mock.patch.object(
+            writer._process, "kill"
+        ) as kill:
+            policy.writer = writer
+            writer._written.value = 1
+            policy._schedule(1)
+            policy._schedule(300)
+            assert not writer.requested()
+            policy._schedule(301)
+            assert writer.requested()
+            writer._requested.value = 0
+            writer._failures.value += 1
+            policy._schedule(302)
+            policy._schedule(332)
+            assert writer.requested()
+            writer.supervise(0)
+            writer._heartbeat.value += 1
+            writer.supervise(50)
+            writer.supervise(100)
+            kill.assert_not_called()
+            writer.supervise(111)
+            kill.assert_called_once()
+    finally:
+        writer.finish()

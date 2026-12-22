@@ -40,6 +40,8 @@ class CheckpointPolicy:
         self._next_check = 0.0
         self._dead = False
         self.restarts = 0
+        self._observed_writes = (0, 0)
+        self._due = None
 
     def begin(self):
         if self.started is None:
@@ -58,6 +60,8 @@ class CheckpointPolicy:
                         self._retry_after = now + min(30, 2 ** min(5, self.restarts))
                         self.logger.warning("Checkpoint writer exited, retry in %.1fs",
                                             self._retry_after - now)
+                    elif not self.closed and self.writer is not None:
+                        self._schedule(now)
             return
         with self._lock:
             if self.enabled is not None:
@@ -76,6 +80,18 @@ class CheckpointPolicy:
                 self.logger.info("Checkpoint %s at %.1fs, progress=%s/%s",
                                  "enabled" if self.enabled else "skipped", now - self.started,
                                  progress.done, progress.total if progress.total is not None else "unknown")
+
+    def _schedule(self, now):
+        # Manager-side timer. Coalesce requests until the sampler reaches a barrier.
+        writer = self.writer
+        writes = writer._written.value, writer._failures.value
+        if writes != self._observed_writes:
+            failed = writes[1] != self._observed_writes[1]
+            self._observed_writes = writes
+            self._due = now + (min(30, writer.interval) if failed else writer.interval)
+        if self._due is not None and now >= self._due:
+            writer.request_snapshot()
+            self._due = None
 
     def observe(self, done=0, total=None, finished=False):
         if self.enabled is None:
@@ -104,6 +120,8 @@ class CheckpointPolicy:
                 writer = self.create()
                 if not writer.start():
                     raise RuntimeError("checkpoint writer unavailable")
+                self._observed_writes = (0, 0)
+                self._due = None
                 self.writer = writer
                 writer.request_snapshot()
             except Exception as exc:

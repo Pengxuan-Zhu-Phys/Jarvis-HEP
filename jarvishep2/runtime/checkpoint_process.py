@@ -58,7 +58,7 @@ def _write_payload_sidecars(checkpoint_path: str, payload: Mapping[str, Any], lo
 
 
 def _run_checkpoint(
-    path, inbox, idle, requested, stop, written, failures, *,
+    path, inbox, idle, requested, stop, written, failures, heartbeat, *,
     interval, parent_pid, scan_name, redis_config, control_owner, logs_dir,
 ) -> None:
     from jarvishep2.logging import get_jarvis_logger, setup_jarvis_logging, shutdown_jarvis_logging
@@ -118,6 +118,7 @@ def _run_checkpoint(
         while os.getppid() == parent_pid:
             now = time.monotonic()
             if now >= next_board:
+                heartbeat.value += 1
                 if redis is not None and control_owner:
                     try:
                         decision, missing_since = next_control_lock_watch(
@@ -132,7 +133,7 @@ def _run_checkpoint(
                         logger.debug("Checkpoint control lease check skipped -> %s", exc)
                 publish("error" if last_error else "idle")
                 next_board = now + 1.0
-            if now >= next_request:
+            if os.path.basename(path) != "checkpoint.sqlite" and now >= next_request:
                 requested.value = 1
                 next_request = now + interval
             try:
@@ -201,11 +202,15 @@ class CheckpointProcess:
         self._stop = ctx.RawValue("b", 0)
         self._written = ctx.RawValue("Q", 0)
         self._failures = ctx.RawValue("Q", 0)
+        self._heartbeat = ctx.RawValue("Q", 0)
+        self.interval = max(0.01, float(interval))
+        self._idle_heartbeat = None
+        self._idle_since = None
         self._process = ctx.Process(
             name=f"Jarvis-Checkpoint:{scan_name}", target=_run_checkpoint, daemon=False,
             args=(self.path, self._inbox, self._idle, self._requested, self._stop,
-                  self._written, self._failures),
-            kwargs=dict(interval=max(0.01, float(interval)), parent_pid=os.getpid(),
+                  self._written, self._failures, self._heartbeat),
+            kwargs=dict(interval=self.interval, parent_pid=os.getpid(),
                         scan_name=scan_name, redis_config=(dict(redis_config) if redis_config is not None else None),
                         control_owner=str(control_owner or ""), logs_dir=logs_dir),
         )
@@ -235,16 +240,24 @@ class CheckpointProcess:
             return False
         if self._idle.value:
             self._busy_since = None
-        elif self._busy_since is None:
-            self._busy_since = now
-        elif now - self._busy_since >= 600:
-            # Includes a failed IPC feeder, which cannot release the idle flag.
-            self._logger.warning("Stalled checkpoint writer pid=%s", self.pid)
-            try:
-                self._process.kill()
-            except OSError as exc:
-                self._logger.warning("Cannot stop checkpoint writer: %s", exc)
-            self._busy_since = now
+            heartbeat = self._heartbeat.value
+            if self._idle_since is None or heartbeat != self._idle_heartbeat:
+                self._idle_heartbeat = heartbeat
+                self._idle_since = now
+            if now - self._idle_since < 60:
+                return True
+        else:
+            self._idle_since = None
+            if self._busy_since is None:
+                self._busy_since = now
+            if now - self._busy_since < 600:
+                return True
+        self._logger.warning("Stalled checkpoint writer pid=%s", self.pid)
+        try:
+            self._process.kill()
+        except OSError as exc:
+            self._logger.warning("Cannot stop checkpoint writer: %s", exc)
+        self._idle_since = self._busy_since = now
         return True
 
     def requested(self) -> bool:
@@ -288,7 +301,6 @@ class CheckpointProcess:
             if retained:
                 progress += f" retained={retained} chain_bytes={state['trajectory_offset']}"
             pending_log = (self._written.value, state["next_sample_index"], progress)
-        self._busy_since = None
         self._idle.value = 0
         try:
             self._inbox.put_nowait(payload)
