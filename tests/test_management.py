@@ -1102,6 +1102,33 @@ def test_calculator_spawn_failure_tracks_only_uncertain_writers(tmp_path, monkey
     assert inv.close() == (not uncertain_result)
 
 
+@pytest.mark.parametrize("failure", ["log", "slot", "command"])
+def test_pre_spawn_setup_clears_only_its_own_invocation(tmp_path, monkeypatch, failure):
+    import asyncio
+    from jarvishep2.async_subprocess import (
+        AsyncSubprocessScheduler, SubprocessJob, SubprocessExecutionError,
+    )
+    from jarvishep2.management.jobs import Invocation
+
+    slots = [0, 123 if failure == "slot" else 0]
+    original = slots.copy()
+    scheduler = AsyncSubprocessScheduler(writer_pids=slots)
+    invocation = Invocation(scheduler)
+    invocation.begin("other")
+    job = SubprocessJob(cmd=[] if failure == "command" else ["true"], shell=False,
+                        task_id="test", invocation=invocation, log_policy="file",
+                        log_dir=str(tmp_path))
+    if failure == "log":
+        (tmp_path / "stderr.log").mkdir()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **k: pytest.fail("spawned"))
+    with pytest.raises(IsADirectoryError if failure == "log" else SubprocessExecutionError):
+        asyncio.run(scheduler._run_job(job))
+    assert slots == original
+    assert not invocation.close()
+    invocation.not_started("other")
+    assert invocation.close()
+
+
 def test_unknown_writer_does_not_block_unrelated_retirement():
     from unittest.mock import Mock
     from jarvishep2.management.recovery import UnknownWriter

@@ -499,87 +499,95 @@ class AsyncSubprocessScheduler:
     async def _run_job(self, job: SubprocessJob) -> SubprocessResult:
         if job.invocation is not None:
             job.invocation.begin(job.task_id)
-        mode = (job.log_policy or self.config.log_policy or "logger").strip().lower()
-        if mode not in {"logger", "file", "quiet", "tee-limited"}:
-            mode = "logger"
+        stdout_fh = stderr_fh = None
+        # Invocation.begin must precede even opening logs. Until the first
+        # spawn call there is no possible child, so undo only this job.
+        try:
+            mode = (job.log_policy or self.config.log_policy or "logger").strip().lower()
+            if mode not in {"logger", "file", "quiet", "tee-limited"}:
+                mode = "logger"
 
-        if job.shell:
-            cmd_display = _normalize_cmd_for_shell(job.cmd)
-        else:
-            exec_cmd = _normalize_cmd_for_exec(job.cmd)
-            if not exec_cmd:
-                if job.invocation is not None:
-                    job.invocation.not_started(job.task_id)
-                raise SubprocessExecutionError("empty executable command")
-            cmd_display = " ".join(exec_cmd)
+            if job.shell:
+                cmd_display = _normalize_cmd_for_shell(job.cmd)
+            else:
+                exec_cmd = _normalize_cmd_for_exec(job.cmd)
+                if not exec_cmd:
+                    raise SubprocessExecutionError("empty executable command")
+                cmd_display = " ".join(exec_cmd)
 
-        stdout_path = None
-        stderr_path = None
-        stdout_fh = None
-        stderr_fh = None
+            stdout_path = None
+            stderr_path = None
 
-        task_id = str(job.task_id or uuid4())
-        run_meta = dict(job.meta or {})
-        stream_logger = getattr(job, "stream_logger", None)
+            task_id = str(job.task_id or uuid4())
+            run_meta = dict(job.meta or {})
+            stream_logger = getattr(job, "stream_logger", None)
 
-        if mode in {"file", "tee-limited"} and job.log_dir:
-            task_dir = Path(job.log_dir).expanduser().resolve()
-            task_dir.mkdir(parents=True, exist_ok=True)
-            stdout_path = str(task_dir / "stdout.log")
-            stderr_path = str(task_dir / "stderr.log")
-            stdout_fh = open(stdout_path, "wb")
-            stderr_fh = open(stderr_path, "wb")
+            if mode in {"file", "tee-limited"} and job.log_dir:
+                task_dir = Path(job.log_dir).expanduser().resolve()
+                task_dir.mkdir(parents=True, exist_ok=True)
+                stdout_path = str(task_dir / "stdout.log")
+                stderr_path = str(task_dir / "stderr.log")
+                stdout_fh = open(stdout_path, "wb")
+                stderr_fh = open(stderr_path, "wb")
 
-        started_ts = time.monotonic()
-        started_at = _utc_now_iso()
-        timeout = job.timeout_sec
-        if timeout is None:
-            timeout = self.config.per_task_timeout_sec
-        timed_out = False
-        stdout_bytes = 0
-        stderr_bytes = 0
+            started_ts = time.monotonic()
+            started_at = _utc_now_iso()
+            timeout = job.timeout_sec
+            if timeout is None:
+                timeout = self.config.per_task_timeout_sec
+            timed_out = False
+            stdout_bytes = 0
+            stderr_bytes = 0
 
-        job_logger = self.logger
-        if job_logger is not None:
-            module_name = str(run_meta.get("module") or "Subprocess").strip() or "Subprocess"
-            pack_id = run_meta.get("pack_id")
-            if pack_id not in (None, "", "None"):
-                module_name = f"{module_name}-{pack_id}"
-            binder = getattr(job_logger, "bind", None)
-            if callable(binder):
-                try:
-                    job_logger = binder(module=module_name)
-                except Exception:
-                    job_logger = self.logger
-        # Prefer the calculator sample logger when requested (header/stdout/summary).
-        if bool(run_meta.get("command_log_to_stream")) and stream_logger is not None:
-            command_logger = stream_logger
-        elif job_logger is not None:
-            command_logger = job_logger
-        else:
-            command_logger = stream_logger
-        if (
-            command_logger is not None
-            and mode in {"logger", "tee-limited"}
-            and not bool(run_meta.get("suppress_command_header"))
-        ):
-            stage = str(run_meta.get("stage") or "").strip()
-            command_logger.info(format_command_header(cmd_display, job.cwd, stage=stage))
+            job_logger = self.logger
+            if job_logger is not None:
+                module_name = str(run_meta.get("module") or "Subprocess").strip() or "Subprocess"
+                pack_id = run_meta.get("pack_id")
+                if pack_id not in (None, "", "None"):
+                    module_name = f"{module_name}-{pack_id}"
+                binder = getattr(job_logger, "bind", None)
+                if callable(binder):
+                    try:
+                        job_logger = binder(module=module_name)
+                    except Exception:
+                        job_logger = self.logger
+            # Prefer the calculator sample logger when requested (header/stdout/summary).
+            if bool(run_meta.get("command_log_to_stream")) and stream_logger is not None:
+                command_logger = stream_logger
+            elif job_logger is not None:
+                command_logger = job_logger
+            else:
+                command_logger = stream_logger
+            if (
+                command_logger is not None
+                and mode in {"logger", "tee-limited"}
+                and not bool(run_meta.get("suppress_command_header"))
+            ):
+                stage = str(run_meta.get("stage") or "").strip()
+                command_logger.info(format_command_header(cmd_display, job.cwd, stage=stage))
 
-        env = None
-        if isinstance(job.env, Mapping):
-            env = dict(os.environ)
-            env.update({str(k): str(v) for k, v in job.env.items()})
+            env = None
+            if isinstance(job.env, Mapping):
+                env = dict(os.environ)
+                env.update({str(k): str(v) for k, v in job.env.items()})
 
-        slot = None
-        if self._writer_pids is not None and job.invocation is not None:
-            slot = next((i for i in range(1, len(self._writer_pids))
-                         if self._writer_pids[i] == 0), None)
-            if slot is None:
-                raise SubprocessExecutionError("no free Calculator writer slot")
-            # Death during spawn leaves unknown ownership. Never infer exit
-            # from the absence of a PID in a debounced heartbeat.
-            self._writer_pids[slot] = -1
+            slot = None
+            if self._writer_pids is not None and job.invocation is not None:
+                slot = next((i for i in range(1, len(self._writer_pids))
+                             if self._writer_pids[i] == 0), None)
+                if slot is None:
+                    raise SubprocessExecutionError("no free Calculator writer slot")
+                # Death during spawn leaves unknown ownership. Never infer exit
+                # from the absence of a PID in a debounced heartbeat.
+                self._writer_pids[slot] = -1
+        except Exception:
+            for stream in (stdout_fh, stderr_fh):
+                if stream is not None:
+                    stream.close()
+            if job.invocation is not None:
+                job.invocation.not_started(job.task_id)
+            raise
+
         try:
             if job.shell:
                 process = await asyncio.create_subprocess_shell(
