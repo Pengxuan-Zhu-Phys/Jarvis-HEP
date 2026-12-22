@@ -29,6 +29,7 @@ class MonitorView:
     proc_redis: dict[str, Any] = field(default_factory=dict)
     timestamp: float | None = None
     calculator_busy_ids: dict[str, tuple[int, ...]] | None = None
+    calculator_quarantined_ids: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
     def has_active_scan(self) -> bool:
         if self.workers:
@@ -62,6 +63,7 @@ class MonitorView:
             calculators=occupancy if occupancy else dict(snapshot.get("calculator_status") or {}),
             occupancy=occupancy,
             calculator_busy_ids=snapshot.get("calculator_busy_ids"),
+            calculator_quarantined_ids=snapshot.get("calculator_quarantined_ids", {}),
             samples=sample_stats,
             resources={},
             queues={

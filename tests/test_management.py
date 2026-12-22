@@ -497,8 +497,10 @@ def test_summary_accounts_for_quarantine_without_monitor(rig, tmp_path):
         assert frame.occupancy["X"] == dict(busy=1, free=1, slots=3, quarantined=1)
         if page == "calculators":
             assert frame.calc_busy == busy
+            assert frame.calc_quarantined == (token.pack,)
         else:
             assert frame.calculator_block.pools[0].busy_packs == (int(next(iter(busy))),)
+            assert frame.calculator_block.pools[0].quarantined_packs == (int(token.pack),)
     collector.close()
 
 

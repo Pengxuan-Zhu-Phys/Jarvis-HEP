@@ -105,7 +105,7 @@ class _MonitorTelemetry:
         return int(ctrl.delete(*keys) or 0)
 
     def managed_calc_snapshot(self, names):
-        """Derive counts and PackID owners from one read of each managed pool."""
+        """Read counts, owners and quarantined PackIDs together for each pool."""
         from jarvishep2.management.calculators import occupancy, read_slots
 
         pools = read_slots(self._ctrl(), names or None)
@@ -116,7 +116,11 @@ class _MonitorTelemetry:
             name: {pack: str(row["wid"]) for pack, row in rows.items() if row["state"] == "held"}
             for name, rows in pools.items()
         }
-        return counts, owners
+        quarantined = {
+            name: tuple(sorted(pack for pack, row in rows.items() if row["state"] == "quarantined"))
+            for name, rows in pools.items() if counts[name]["quarantined"]
+        }
+        return counts, owners, quarantined
 
     def fetch_calc_occupancy(
         self,

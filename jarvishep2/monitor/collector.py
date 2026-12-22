@@ -46,6 +46,7 @@ class CollectorFrame:
     page: str
     occupancy: dict[str, dict[str, int]] = field(default_factory=dict)
     calc_busy: dict[str, str] = field(default_factory=dict)
+    calc_quarantined: tuple[str, ...] = ()
     sample_running: dict[str, dict[str, Any]] = field(default_factory=dict)
     workers: list[dict[str, Any]] = field(default_factory=list)
     sample_stats: dict[str, Any] = field(default_factory=dict)
@@ -204,6 +205,7 @@ class Collector:
             self._sync_want(slug)
             occupancy: dict[str, dict[str, int]] = {}
             calc_busy: dict[str, str] = {}
+            calc_quarantined = ()
             sample_running: dict[str, dict[str, Any]] = {}
             workers: list[dict[str, Any]] = []
             sample_stats: dict[str, Any] = {}
@@ -266,12 +268,15 @@ class Collector:
                     feedback_mode=self._feedback_mode,
                 )
                 worker_block = self._observe_worker_block(workers, proc_core)
-                calculator_block = self._calculator_block(occupancy, view.calculator_busy_ids)
+                calculator_block = self._calculator_block(
+                    occupancy, view.calculator_busy_ids, view.calculator_quarantined_ids
+                )
             elif slug == "calculators" and self._pool_names:
                 managed = self._redis.managed_calc_snapshot(self._pool_names)
                 if managed is not None:
-                    occupancy, owners = managed
+                    occupancy, owners, quarantined = managed
                     calc_busy = owners.get(self._selected_calc, {})
+                    calc_quarantined = quarantined.get(self._selected_calc, ())
                 else:
                     occupancy = self._redis.fetch_calc_occupancy(self._pool_names, slots=self._slots)
                     if self._selected_calc:
@@ -282,6 +287,7 @@ class Collector:
                 page=slug,
                 occupancy=occupancy,
                 calc_busy=calc_busy,
+                calc_quarantined=calc_quarantined,
                 sample_running=sample_running,
                 workers=workers,
                 sample_stats=sample_stats,
@@ -477,6 +483,7 @@ class Collector:
         self,
         occupancy: Mapping[str, Mapping[str, Any]],
         busy_by_pool: dict[str, tuple[int, ...]] | None,
+        quarantined_by_pool: dict[str, tuple[int, ...]],
     ) -> CalculatorsBlockData:
         """Project real Redis PackID occupancy into the Overview constellation."""
         names = [str(name) for name in occupancy]
@@ -494,6 +501,7 @@ class Collector:
                     name=name,
                     slots=slots,
                     busy_packs=busy_by_pool.get(name, ()),
+                    quarantined_packs=quarantined_by_pool.get(name, ()),
                 )
             )
         return CalculatorsBlockData(tuple(pools))

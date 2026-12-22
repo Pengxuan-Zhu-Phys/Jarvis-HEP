@@ -333,6 +333,36 @@ class WorkersBlockTests(unittest.TestCase):
 
 
 class CalculatorsBlockTests(unittest.TestCase):
+    def test_quarantined_packs_are_neither_busy_nor_free(self) -> None:
+        mixed = CalculatorPoolData("X", 3, busy_packs=(2,), quarantined_packs=(1,))
+        block = render_calculators_block(52, CalculatorsBlockData((mixed,)))
+        self.assertIn("1 active · 1 free · 1 quarantined", block.body)
+        self.assertIn("× quarantined", block.border_subtitle)
+        activity = re.sub(r"\[/?[^\]]*\]", "", block.body.splitlines()[2])
+        self.assertEqual(activity.replace(" ", ""), "×✦☆")
+        full = CalculatorPoolData("X", 1, quarantined_packs=(1,))
+        body = render_calculators_block(52, CalculatorsBlockData((full,))).body
+        self.assertIn("QUARANTINED", body)
+        self.assertIn("0 free", body)
+        self.assertNotIn("☆", body)
+
+    def test_detail_names_quarantined_pack_without_an_owner(self) -> None:
+        try:
+            from jarvishep2.monitor.inflight import CalculatorsPane
+        except ImportError:
+            self.skipTest("textual is not installed")
+        pane = CalculatorsPane()
+        pane.frame.selected_calc = "X"
+        pane.frame.occupancy = {"X": dict(slots=1, free=0, busy=0, quarantined=1)}
+        pane.frame.calc_quarantined = ("001",)
+        left, right = mock.Mock(), mock.Mock()
+        with mock.patch.object(pane, "query_one", side_effect=[left, right]):
+            pane.paint()
+        self.assertIn("QUAR", left.update.call_args.args[0])
+        detail = right.update.call_args.args[0]
+        self.assertIn("001    QUARANTINED", detail)
+        self.assertNotIn("waiting for next acquire", detail)
+
     def test_constellation_keeps_busy_pack_positions_without_progress_rails(self) -> None:
         rendered = render_calculators_block(
             52,

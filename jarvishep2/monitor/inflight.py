@@ -61,15 +61,16 @@ class CalculatorsPane(Horizontal):
                 f"CALCULATORS{stale}  pack pools\n\nNo pool metadata is available for this scan."
             )
         else:
-            lines = [f"CALCULATORS{stale}  pack pools", "", "NAME           BUSY  FREE  TOTAL  UTIL"]
+            lines = [f"CALCULATORS{stale}  pack pools", "", " NAME           BUSY FREE QUAR TOTAL UTIL"]
             for name, row in rows.items():
                 busy = int(row.get("busy", 0) or 0)
                 free = int(row.get("free", 0) or 0)
+                quarantined = int(row.get("quarantined", 0) or 0)
                 slots = int(row.get("slots", 0) or 0)
                 util = 100 * busy / max(1, slots)
                 marker = ">" if name == selected else " "
                 lines.append(
-                    f"{marker}{name:<14.14} {busy:>4}  {free:>4}  {slots:>5}  {util:>3.0f}%"
+                    f"{marker}{name:<14.14} {busy:>4} {free:>4} {quarantined:>4} {slots:>5} {util:>3.0f}%"
                 )
             left.update("\n".join(lines))
 
@@ -77,11 +78,11 @@ class CalculatorsPane(Horizontal):
             right.update("SELECTED CALCULATOR\n\nNo calculator pool is selected.")
             return
         owners = self.frame.calc_busy
-        detail = [selected, "", "pack   owner"]
-        if owners:
-            for pack, owner in sorted(owners.items()):
-                detail.append(f"{str(pack):<6} {format_worker_owner(owner)}")
-        else:
+        detail = [selected, "", "pack   owner / state"]
+        for pack, owner in sorted(owners.items()):
+            detail.append(f"{str(pack):<6} {format_worker_owner(owner)}")
+        detail.extend(f"{pack:<6} QUARANTINED" for pack in self.frame.calc_quarantined)
+        if not owners and not self.frame.calc_quarantined:
             detail.extend(["", "waiting for next acquire", "", "Owners are intentionally shown only", "after a monitored acquire event."])
         detail.extend(
             [

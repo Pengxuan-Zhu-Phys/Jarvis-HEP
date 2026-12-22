@@ -687,7 +687,7 @@ class RedisQueue(
         calc_status: dict[str, Any] = {}
         managed = self.managed_calc_snapshot(names)
         if managed is not None:
-            occupancy, owners = managed
+            occupancy, owners, quarantined = managed
             if not names:
                 from jarvishep2.management.calculators import flat_status
                 calc_status = flat_status(occupancy)
@@ -736,6 +736,9 @@ class RedisQueue(
         if managed is not None:
             snapshot["calculator_busy_ids"] = {
                 name: tuple(sorted(map(int, packs))) for name, packs in owners.items()
+            }
+            snapshot["calculator_quarantined_ids"] = {
+                name: tuple(map(int, packs)) for name, packs in quarantined.items()
             }
         if owner_ids is not None:
             snapshot["proc_workers"] = self.read_proc_boards(
