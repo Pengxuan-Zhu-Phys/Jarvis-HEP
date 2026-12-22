@@ -145,3 +145,23 @@ def test_legacy_mcmc_counts_only_evaluations(tmp_path):
     payload["sampler_state"]["pending"] = {"a": {}}
     with pytest.raises(ValueError, match="pending"):
         reconcile_legacy(tmp_path, payload, "toymcmc")
+
+
+def test_packed_products_resolve_numbered_collisions(tmp_path):
+    import json
+    from pathlib import Path
+    from jarvishep2.io.sample_bucket import pack_bucket_dir
+    from jarvishep2.runtime.checkpoint_store import check_products
+
+    bucket = tmp_path / "000001"
+    records = []
+    for uid in ("a", "b"):
+        (bucket / uid).mkdir(parents=True)
+        (bucket / uid / "out").write_text(uid)
+        records.append(json.dumps(dict(uuid=uid, bucket_dir=str(bucket), product_list=["out"])))
+        archive = pack_bucket_dir(str(bucket))
+    assert archive.endswith("__0001.tar.gz")
+    check_products({"records": records}, tmp_path, sync=True)
+    Path(archive).unlink()
+    with pytest.raises(ValueError, match="missing packed"):
+        check_products({"records": records}, tmp_path)

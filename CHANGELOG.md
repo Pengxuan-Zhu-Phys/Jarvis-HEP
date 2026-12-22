@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Use logical CSV records consistently, normalize sampler names and verify collision-suffixed SAMPLE archives.
 - Bind checkpoint identity to LibDeps declarations and resolved executable and source files, excluding build parallelism.
 - Reconcile legacy HDF5 history once before migration and enforce UUID uniqueness across verified runs.
 - Supervise checkpoint writers, retry failed captures and rebuild adaptive baselines after restarts.

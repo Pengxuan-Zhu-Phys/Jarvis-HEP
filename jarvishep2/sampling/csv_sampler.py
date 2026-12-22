@@ -85,6 +85,7 @@ class CSVSampler(CompletionSampler):
             fieldnames = reader.fieldnames or []
         if not fieldnames:
             raise ValueError(f"CSV file has no header row: {self._csv_path}")
+        self._columns = {name.strip(): i for i, name in enumerate(fieldnames) if name.strip()}
         return self._resolve_uuid_column(fieldnames)
 
     def _resolve_uuid_column(self, fieldnames: Sequence[str]) -> str | None:
@@ -103,20 +104,29 @@ class CSVSampler(CompletionSampler):
         sampling begins.  In particular, it is not checkpoint state and cannot
         turn a long CSV replay into an O(N) hot-path memory consumer.
         """
-        if self._uuid_column_resolved is None:
-            return
-        assert self._csv_path is not None
+        self._row_count = 0
+        self._first_blank = None
         seen: set[str] = set()
+        uuid_idx = self._columns.get(self._uuid_column_resolved)
+        for index, row in enumerate(self._source_rows(validate=True), 1):
+            self._row_count = index
+            if uuid_idx is not None and uuid_idx < len(row):
+                uid = row[uuid_idx].strip()
+                if uid and uid in seen:
+                    raise ValueError(f"Duplicate CSV uuid found at row {index}: {uid}")
+                if uid:
+                    seen.add(uid)
+
+    def _source_rows(self, *, validate=False):
         with open(self._csv_path, "r", encoding=self._csv_encoding, newline="") as handle:
-            reader = csv.DictReader(handle, delimiter=self._csv_delimiter)
-            for row_index, row in enumerate(reader, start=1):
-                self._row_count = row_index
-                source_uuid = str(row.get(self._uuid_column_resolved) or "").strip()
-                if not source_uuid:
+            reader = csv.reader(handle, delimiter=self._csv_delimiter)
+            next(reader)  # Header already resolved during setup.
+            for index, row in enumerate(reader, 1):
+                if not row:
+                    if validate and self._first_blank is None:
+                        self._first_blank = index
                     continue
-                if source_uuid in seen:
-                    raise ValueError(f"Duplicate CSV uuid found at row {row_index}: {source_uuid}")
-                seen.add(source_uuid)
+                yield row
 
     @staticmethod
     def _coerce_cell(value: Any) -> Any:
@@ -143,64 +153,47 @@ class CSVSampler(CompletionSampler):
             return text
 
     def _iter_records(self) -> Iterator[dict[str, Any]]:
-        assert self._csv_path is not None
-        with open(self._csv_path, "r", encoding=self._csv_encoding, newline="") as handle:
-            reader = csv.reader(handle, delimiter=self._csv_delimiter)
-            header_row = next(reader, None)
-            fieldnames = [str(name).strip() for name in (header_row or [])]
-            if not fieldnames:
-                raise ValueError(f"CSV file has no header row: {self._csv_path}")
-
-            name_to_idx = {name: idx for idx, name in enumerate(fieldnames) if name}
-            uuid_col = self._resolve_uuid_column(fieldnames)
-            uuid_idx = name_to_idx.get(uuid_col) if uuid_col else None
-
-            if self._selected_variables is None:
-                selected_variables = [name for name in fieldnames if name != uuid_col]
+        uuid_idx = self._columns.get(self._uuid_column_resolved)
+        selected_idx = []
+        for col in self._selected_variables or self._columns:
+            if col == self._uuid_column_resolved:
+                continue
+            if col not in self._columns:
+                raise ValueError(f"CSV required column not found: {col}")
+            selected_idx.append((col, self._columns[col]))
+        for row_index, row in enumerate(self._source_rows(), 1):
+            if row_index <= int(self._runtime_csv_cursor):
+                continue
+            self._runtime_csv_cursor = row_index
+            params: dict[str, Any] = {}
+            for key, col_idx in selected_idx:
+                raw_value = row[col_idx] if col_idx < len(row) else ""
+                params[key] = self._coerce_cell(raw_value)
+            if self._selectionexp and not evaluate_selection(
+                self._selectionexp,
+                params,
+                context=self._expression_context,
+            ):
+                continue
+            source_uuid = None
+            if uuid_idx is not None and uuid_idx < len(row):
+                source_uuid = str(row[uuid_idx]).strip() or None
+            if source_uuid:
+                effective_uuid = source_uuid
             else:
-                selected_variables = list(self._selected_variables)
-
-            selected_idx: list[tuple[str, int]] = []
-            for col in selected_variables:
-                if col == uuid_col:
-                    continue
-                if col not in name_to_idx:
-                    raise ValueError(f"CSV required column not found: {col}")
-                selected_idx.append((col, int(name_to_idx[col])))
-
-            for row_index, row in enumerate(reader, start=1):
-                if row_index <= int(self._runtime_csv_cursor):
-                    continue
-                self._runtime_csv_cursor = row_index
-                params: dict[str, Any] = {}
-                for key, col_idx in selected_idx:
-                    raw_value = row[col_idx] if col_idx < len(row) else ""
-                    params[key] = self._coerce_cell(raw_value)
-                if self._selectionexp and not evaluate_selection(
-                    self._selectionexp,
-                    params,
-                    context=self._expression_context,
-                ):
-                    continue
-                source_uuid = None
-                if uuid_idx is not None and uuid_idx < len(row):
-                    source_uuid = str(row[uuid_idx]).strip() or None
-                if source_uuid:
-                    effective_uuid = source_uuid
-                else:
-                    digest = hashlib.sha256(
-                        f"csv:{self._csv_path}:{row_index}".encode("utf-8")
-                    ).hexdigest()
-                    effective_uuid = (
-                        f"{digest[0:8]}-{digest[8:12]}-{digest[12:16]}-"
-                        f"{digest[16:20]}-{digest[20:32]}"
-                    )
-                yield {
-                    "row_index": row_index,
-                    "source_uuid": source_uuid,
-                    "uuid": effective_uuid,
-                    "params": params,
-                }
+                digest = hashlib.sha256(
+                    f"csv:{self._csv_path}:{row_index}".encode("utf-8")
+                ).hexdigest()
+                effective_uuid = (
+                    f"{digest[0:8]}-{digest[8:12]}-{digest[12:16]}-"
+                    f"{digest[16:20]}-{digest[20:32]}"
+                )
+            yield {
+                "row_index": row_index,
+                "source_uuid": source_uuid,
+                "uuid": effective_uuid,
+                "params": params,
+            }
 
     def propose_next(self) -> Sample | None:
         if self._records_exhausted:
@@ -249,6 +242,7 @@ class CSVSampler(CompletionSampler):
     def _source_state(self) -> dict[str, Any]:
         return {
             "cursor_row_index": self._runtime_csv_cursor,
+            "logical_records": True,
             "exhausted": self._records_exhausted,
             "source_fingerprint": self._source_fingerprint,
         }
@@ -262,6 +256,10 @@ class CSVSampler(CompletionSampler):
         cursor = state["cursor_row_index"]
         if type(cursor) is not int or cursor < 0 or type(state["exhausted"]) is not bool:
             raise ValueError("invalid CSV source cursor")
+        if (cursor > self._row_count or (state["exhausted"] and cursor != self._row_count)
+                or (not state.get("logical_records") and self._first_blank is not None
+                    and cursor >= self._first_blank)):
+            raise ValueError("ambiguous CSV source cursor across blank records")
         self._runtime_csv_cursor = cursor
         self._records_exhausted = state["exhausted"]
         if hasattr(self, "_record_iter"):

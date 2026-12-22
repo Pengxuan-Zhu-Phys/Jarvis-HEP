@@ -636,3 +636,35 @@ def test_legacy_free_workflow_identity_covers_libdeps_and_resolved_files(tmp_pat
     cfg["LibDeps"]["path"] = str(tmp_path / "changed")
     with pytest.raises(ValueError, match="workflow"):
         Jarvis2Core(cfg).prepare_resume(resume=True)
+
+
+@pytest.mark.parametrize("uuid_column", [True, False])
+def test_blank_csv_records_do_not_move_the_cursor(tmp_path, uuid_column):
+    cfg = config(tmp_path, "CSV")
+    header = " uuid ,x,y" if uuid_column else "id,x,y"
+    (tmp_path / "points.csv").write_text(header + '\n\na,0,1\n\nb,1,0\n\n')
+    sampler = make_sampler(cfg)
+    assert sampler._row_count == 2
+    assert sampler.propose_next().opera_params["x"] == 0
+    state = sampler.checkpoint_state()
+    restored = make_sampler(cfg)
+    restored.restore_checkpoint(state)
+    assert restored.propose_next().opera_params["x"] == 1
+    assert restored.propose_next() is None
+    state["source_state"].pop("logical_records")
+    with pytest.raises(ValueError, match="ambiguous"):
+        make_sampler(cfg).restore_checkpoint(state)
+
+
+def test_whitespace_in_method_uses_lazy_writer(tmp_path):
+    from unittest.mock import Mock
+    from jarvishep2.runtime.factory import TaskFactory
+    from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
+    core = Jarvis2Core(config(tmp_path, "Random"))
+    core.sampler = make_sampler(core.config)
+    core.config["Sampling"]["Method"] = " Random "
+    core.factory = Mock(spec=TaskFactory)
+    core.factory.manager = SimpleNamespace()
+    core.start_runtime_checkpoint()
+    assert isinstance(core.checkpoint_process, CheckpointPolicy)
+    assert core.checkpoint_process.writer is None

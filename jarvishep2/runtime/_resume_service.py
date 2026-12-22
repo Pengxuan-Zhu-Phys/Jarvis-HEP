@@ -560,7 +560,7 @@ class _ResumeService:
                 from jarvishep2.runtime import checkpoint_policy
                 from jarvishep2.sampling.sample_checkpoint import METHODS
 
-                method = str(core.config["Sampling"]["Method"]).lower()
+                method = sampling_method(core.config).lower()
                 if (method in METHODS and isinstance(core.factory, TaskFactory)
                         and core.factory.manager is not None):
                     path = os.path.join(os.path.dirname(core.checkpoint_file()), "checkpoint.sqlite")

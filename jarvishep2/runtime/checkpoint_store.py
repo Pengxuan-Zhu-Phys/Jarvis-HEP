@@ -208,14 +208,23 @@ def check_products(handle, root, *, sync=False):
     from functools import lru_cache
     import tarfile
 
-    @lru_cache(maxsize=1)
-    def packed(bucket):
-        archive = root / (bucket + ".tar.gz")
+    @lru_cache(maxsize=4)
+    def packed(archive):
+        if archive.is_symlink():
+            raise ValueError("unsafe checkpoint archive path")
         with archive.open("rb") as stream:
             if sync:
                 os.fsync(stream.fileno())
             with tarfile.open(fileobj=stream, mode="r|gz") as tar:
-                return {item.name for item in tar if item.name.count("/") == 2}
+                return {item.name for item in tar if item.name.count("/") == 2 and not item.isdir()}
+
+    @lru_cache(maxsize=4)
+    def collisions(bucket):
+        # Packing renames before it appends the manifest. Include that window,
+        # but never follow a path from a stale or moved manifest.
+        import re
+        return tuple(path for path in root.glob(bucket + "__*.tar.gz")
+                     if re.fullmatch(bucket + r"__[0-9]{4,5}\.tar\.gz", path.name))
 
     for offset in range(0, len(records), 512):
         for raw in records[offset:offset + 512]:
@@ -242,8 +251,18 @@ def check_products(handle, root, *, sync=False):
             except FileNotFoundError:
                 if not bucket:
                     raise
-                members = packed(bucket)
-                if any(f"{bucket}/{record['uuid']}/{name}" not in members for name in names):
+                required = {f"{bucket}/{record['uuid']}/{name}" for name in names}
+                base = root / (bucket + ".tar.gz")
+                try:
+                    if base.exists() and required <= packed(base):
+                        continue
+                except (tarfile.TarError, EOFError):
+                    if not collisions(bucket):
+                        raise
+                # All products of one UUID must be in the same archive.
+                if not any(required <= packed(path) for path in collisions(bucket)):
+                    if not base.exists():
+                        raise FileNotFoundError(base)
                     raise ValueError("missing packed checkpoint product")
     if sync and root.is_dir():
         sync_dir(root)
