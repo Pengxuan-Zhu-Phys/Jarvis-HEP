@@ -204,14 +204,12 @@ class Recovery:
         if not hasattr(slots, "births"):
             return {}
         groups = {}
+        by_pool = {claim.pool: claim for claim in held}
         for index, name in enumerate(worker.management_pools, 1):
-            if slots[index] <= 0:
-                continue
-            for claim in held:
-                if claim.pool == name:
-                    wait = self.calculators.recovery_timeout(name, claim.pack)
-                    groups[claim] = OrphanGroup(slots[index], slots.births[index], detected + wait)
-                    break
+            claim = by_pool.get(name)
+            if claim is not None and slots[index] > 0:
+                wait = self.calculators.recovery_timeout(name, claim.pack)
+                groups[claim] = OrphanGroup(slots[index], slots.births[index], detected + wait)
         return groups
 
     @staticmethod
@@ -228,19 +226,28 @@ class Recovery:
         groups = getattr(worker, "_orphan_groups", None)
         if groups:
             for claim, group in list(groups.items()):
-                def authorize():
+                def authorize(claim=claim):
                     return self._change(ident, claim.pool, "signal", claim.pack,
                                         claim.seq, parked=parked)
 
                 if group.advance(authorize, self.workers.factory._logger, claim):
                     del groups[claim]
-            if groups:
+        if groups:
+            # Never release a sibling while FileOperation or an untracked
+            # writer might still touch it. Exclude only known active groups.
+            active = {group.pgid for group in groups.values()}
+            others = [0 if i and pid in active else pid
+                      for i, pid in enumerate(worker._writer_pids)]
+            if not writer_pids_stopped(others):
                 return False
-        if not self.writers_stopped(worker):
+        elif not self.writers_stopped(worker):
             return False
-        for slot in held:
+        for slot in held.difference(groups or ()):
             if not self._change(ident, slot.pool, "restore", slot.pack, slot.seq, parked=parked):
                 raise RuntimeError("Calculator recovery ownership changed")
+            held.remove(slot)
+        if groups:
+            return False
         for pool in self.calculators.pools:
             if not self._change(ident, pool, "forget", parked=parked):
                 raise RuntimeError("Calculator recovery incomplete")

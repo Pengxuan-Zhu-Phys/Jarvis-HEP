@@ -1176,6 +1176,59 @@ def test_pre_spawn_setup_clears_only_its_own_invocation(tmp_path, monkeypatch, f
     assert invocation.close()
 
 
+def test_independent_pack_deadlines_and_file_operation_barrier(rig, tmp_path, monkeypatch):
+    from jarvishep2.management.calculators import CalculatorManager
+    from jarvishep2.management.claims import Claims
+    from jarvishep2.management.recovery import Recovery
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.management.workers import Identity, WorkerManager
+    from jarvishep2.management.writer_fence import WriterSlots
+
+    q, m = rig
+    mods = [dict(name=name, path=str(tmp_path / name)) for name in ("A", "B")]
+    cm = CalculatorManager(q, m, dict(calculator_modules=mods))
+    cm.register()
+    m.command(0, "running")
+    m.tick()
+    ident = Identity(m.epoch, 0, "dead")
+    q.r.hset(BOARD, "worker/0", ident.instance)
+    for pool in cm.pools.values():
+        Claims(q.r, pool, ident).acquire(1)
+    factory = TaskFactory()
+    factory.redis, factory.manager = q, m
+    slots = WriterSlots(None, ident.instance, 3)
+    slots[0], slots[1], slots[2] = 100, 101, 102
+    worker = SimpleNamespace(worker_id=0, management_identity=ident, management_pools=cm.pools,
+                             _writer_pids=slots, is_alive=lambda: False, close_startup_report=Mock())
+    factory.workers = [worker]
+    staff = WorkerManager(factory, m, 1, {})
+    recovery = Recovery(staff, TaskManager(q, {}, 1), cm)
+    held = recovery.isolate(worker)
+    parked = staff.park(worker)
+    cm.recovery_timeout = lambda name, pack: 60 if name == "A" else 990
+    start = time.monotonic()
+    groups = worker._orphan_groups = recovery.plan_orphans(worker, held, start)
+    assert {c.pool: g.deadline - start for c, g in groups.items()} == {"A": 60, "B": 990}
+    running = {100, 102}
+
+    def probe(pid, sig):
+        assert sig == 0
+        if pid not in running:
+            raise ProcessLookupError
+
+    monkeypatch.setattr("os.kill", probe)
+    monkeypatch.setattr("os.killpg", probe)
+    assert not recovery.finish_parked(worker, parked, held)
+    assert len(held) == 2  # FileOperation still active
+    running.remove(100)
+    assert not recovery.finish_parked(worker, parked, held)
+    assert cm.summary("A")["free"] == cm.summary("B")["quarantined"] == 1
+    assert {slot.pool for slot in held} == {"B"}
+    running.clear()
+    assert recovery.finish_parked(worker, parked, held)
+    assert cm.summary("B")["free"] == 1
+
+
 @pytest.mark.parametrize("fault", ["natural", "term", "kill", "owner", "pid_reused"])
 def test_dead_worker_pack_timeout_preserves_exclusion(rig, tmp_path, fault):
     import signal
