@@ -108,7 +108,11 @@ def file_fingerprint(path: str) -> dict[str, Any]:
 
 def load_runtime(path: str, config: Mapping[str, Any]) -> dict[str, Any]:
     """Only the new format is accepted; rejection never starts a fresh run."""
-    payload = read_pickle(path)
+    if os.path.basename(path) == "checkpoint.sqlite":
+        from jarvishep2.runtime.checkpoint_store import load
+        payload = load(path)
+    else:
+        payload = read_pickle(path)
     if payload.get("format") != FORMAT or payload.get("version") != VERSION:
         raise ValueError("unsupported sampler checkpoint format; use a fresh scan")
     if payload.get("config_id") != config_identity(config):

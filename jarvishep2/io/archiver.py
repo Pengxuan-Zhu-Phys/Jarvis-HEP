@@ -623,7 +623,13 @@ class SimpleArchiver:
             if self._delivery is None:
                 self.redis.add_archived_uuids(self.scan_name, [marker])
             else:
-                self._delivery.commit([], marker=marker)
+                from jarvishep2.runtime.checkpoint_store import PREFIX
+                if marker.startswith(PREFIX + self._delivery.args[1] + ":"):
+                    high = self.processor.writer.seal_checkpoint()
+                    self._delivery.commit([], marker=marker, publish=False)
+                    self.redis.r.set(marker, high, ex=600)
+                else:
+                    self._delivery.commit([], marker=marker)
             return written
         try:
             written = self.processor.ingest(result)

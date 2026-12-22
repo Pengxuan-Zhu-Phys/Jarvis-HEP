@@ -139,13 +139,20 @@ class _ResumeService:
         )
         scan_name = str(core.info.get("scan_name") or core.config.get("scan_name") or "scan")
         sampler_name = core._resolve_checkpoint_sampler_name()
-        return checkpoint_path(
+        path = checkpoint_path(
             task_root=task_root,
             scan_name=scan_name,
             sampler_name=sampler_name,
             check=bool(core.config.get("_check_modules_sample_layout")),
             sampler_pickle=getattr(core.sampler, "uses_sample_checkpoint", False) is True,
         )
+
+        from jarvishep2.sampling.sample_checkpoint import METHODS
+        if sampler_name.lower() in METHODS:
+            store = os.path.join(os.path.dirname(path), "checkpoint.sqlite")
+            if os.path.isfile(store):
+                return store
+        return path
 
     def _preload_sample_checkpoint(self, *, resume: bool, fresh: bool) -> None:
         core = self._core
@@ -154,7 +161,9 @@ class _ResumeService:
         core._resume_checkpoint_source = None
         if fresh:
             return
-        if not get_checkpoint_config(core.config)["enabled"]:
+        if not get_checkpoint_config(core.config)["enabled"] and not (
+            resume and core.checkpoint_file().endswith("checkpoint.sqlite")
+        ):
             if resume:
                 raise ValueError("cannot resume with checkpoint.enabled=false")
             return
@@ -171,6 +180,8 @@ class _ResumeService:
                 raise FileNotFoundError(f"sampler checkpoint missing: {path}")
             return
         if not resume and not core.prompt_resume_from_checkpoint(path):
+            if path.endswith("checkpoint.sqlite"):
+                raise ValueError("existing checkpoint preserved, choose a fresh scan name")
             os.remove(path)
             return
         if legacy:
@@ -325,8 +336,13 @@ class _ResumeService:
             # Seed run statistics from sampler-confirmed completions only.
             # These are not claims about which output rows are on disk.
             state = (payload or {}).get("sampler_state") or {}
-            completed = int(state.get("completed_count", 0))
-            failed = int(state.get("failed_count", 0))
+            boundary = (payload or {}).get("_archive_boundary")
+            if boundary:
+                failed = boundary["failed"]
+                completed = boundary["rows"] - failed
+            else:
+                completed = int(state.get("completed_count", 0))
+                failed = int(state.get("failed_count", 0))
             core._persisted_index_prefix = 0
             core._persisted_pending_indices = set()
             core._persisted_uuids = set()
@@ -554,6 +570,8 @@ class _ResumeService:
                     prepare_points(core.checkpoint_file(), state)
                 target.restore_checkpoint(state)
             except (ValueError, OSError) as exc:
+                if "_archive_boundary" in core._resume_checkpoint_payload:
+                    raise
                 core._discard_resume_checkpoint(reason=str(exc), level="error")
                 return False
             return True

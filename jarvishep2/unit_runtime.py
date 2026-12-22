@@ -126,6 +126,10 @@ def _preflight_units(core, *, resume=False, check=False):
 
                 payload = (load_runtime(checkpoint, config) if uses_sample_checkpoint(config)
                            else load_checkpoint(checkpoint))
+                if "_archive_boundary" in payload:
+                    from jarvishep2.runtime.checkpoint_store import _shard
+                    shards = [_shard(directory, i + 1)
+                              for i in range(len(payload["_archive_boundary"]["shards"]))]
                 if (payload.get("integrity") or {}).get("unit_execution") != current:
                     _refuse("checkpoint and unit manifest disagree")
             except UnitBridgeError:

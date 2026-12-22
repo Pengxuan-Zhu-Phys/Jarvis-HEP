@@ -140,8 +140,12 @@ def _run_checkpoint(
                 continue
             publish("writing")
             try:
-                _write_payload_sidecars(path, payload, logger)
-                atomic_pickle(path, payload)
+                if "_cut" in payload:
+                    from jarvishep2.runtime.checkpoint_store import commit_cut
+                    commit_cut(path, payload, redis, control_owner, parent_pid)
+                else:
+                    _write_payload_sidecars(path, payload, logger)
+                    atomic_pickle(path, payload)
                 last_saved = time.time()
                 last_index = int((payload.get("sampler_state") or {}).get("next_sample_index", 0))
                 last_error = ""

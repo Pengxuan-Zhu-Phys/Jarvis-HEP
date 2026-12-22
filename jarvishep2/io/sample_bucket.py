@@ -163,7 +163,16 @@ def pack_bucket_dir(
                 tar.add(source, arcname=bucket_name)
         if cancelled is not None and cancelled():
             raise InterruptedError("SAMPLE bucket packing cancelled")
+        # Checkpoints may already reference files under the original directory.
+        with open(tmp_path, "rb") as stream:
+            os.fsync(stream.fileno())
         os.replace(tmp_path, out_path)
+        if os.name == "posix":
+            fd = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     except Exception:
         try:
             if os.path.exists(tmp_path):

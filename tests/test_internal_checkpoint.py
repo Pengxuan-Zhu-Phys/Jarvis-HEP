@@ -44,3 +44,22 @@ def test_pause_and_recovered_task():
     again.writer.available.return_value = False
     assert not again.submit({})
     again.writer.submit.assert_not_called()
+
+
+def test_sqlite_rollback_and_retention(tmp_path):
+    import sqlite3
+    from jarvishep2.runtime.checkpoint_store import load, publish
+
+    path = tmp_path / "checkpoint.sqlite"
+    def fail():
+        raise RuntimeError("lost lease")
+    with pytest.raises(RuntimeError):
+        publish(path, {}, {}, validate=fail)
+    assert not path.exists()
+    for n in range(5):
+        publish(path, {"n": n}, {"rows": n})
+    with pytest.raises(RuntimeError):
+        publish(path, {"n": 9}, {}, validate=fail)
+    assert load(path)["n"] == 4
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM snapshots").fetchone()[0] == 3

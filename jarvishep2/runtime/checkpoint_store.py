@@ -1,0 +1,270 @@
+"""SQLite publication and immutable result prefixes for built-in checkpoints."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import pickle
+import sqlite3
+import time
+from uuid import uuid4
+
+from jarvishep2.sampling.sample_checkpoint import file_fingerprint
+
+NAME = "checkpoint.sqlite"
+PREFIX = "checkpoint-v2:"
+KEEP = 3
+
+
+def sync_dir(path):
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def capture(core, payload, requested):
+    """Copy the bounded feedback window and append a marker at one Redis cut."""
+    from jarvishep2.queue.redis_queue import (
+        ARCHIVE_MARKER_FIELD, ARCHIVE_QUEUE, FEEDBACK_QUEUE, SAMPLE_STATS,
+        CONTROL_LOCK, encode_payload, decode_payload,
+    )
+    from jarvishep2.management.general import BOARD
+    from jarvishep2.feedback_return import normalize_feedback_record
+
+    queue = core.redis
+    manager = core.factory.manager
+    archive = core.factory.archive_manager
+    marker = PREFIX + manager.epoch + ":" + uuid4().hex
+    sampler = core.sampler
+    queues = (sampler._pending_feedback_queues() if hasattr(sampler, "_pending_feedback_queues")
+              else [FEEDBACK_QUEUE])
+    wire = encode_payload({ARCHIVE_MARKER_FIELD: marker}, codec=queue._codec)
+    # Markers have no archive-budget reservation, exactly like final drain.
+    rows = queue.r.eval("""
+        if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('HGET',KEYS[2],'epoch')~=ARGV[2]
+            then return redis.error_reply('checkpoint owner changed') end
+        local rows={redis.call('HMGET',KEYS[3],'completed','failed')}
+        for i=5,#KEYS do table.insert(rows,redis.call('LRANGE',KEYS[i],0,-1)) end
+        redis.call('RPUSH',KEYS[4],ARGV[3])
+        return rows
+    """, 4 + len(queues), CONTROL_LOCK, BOARD, SAMPLE_STATS, ARCHIVE_QUEUE, *queues,
+        manager.owner, manager.epoch, wire)
+    completed, failed = (int(v or 0) for v in rows[0])
+    feedback = [(key, normalize_feedback_record(decode_payload(raw, codec=queue._codec)))
+                for key, items in zip(queues, rows[1:]) for raw in items]
+    payload["_cut"] = dict(marker=marker, requested=requested, captured=time.time(),
+                           database=archive.database, index=archive.index,
+                           samples=bool(archive.first_bucket or getattr(core.sampler, "config", {})
+                                        .get("Runtime", {}).get("store_samples")),
+                           feedback=feedback, rows=completed + failed, failed=failed)
+
+
+def _shard(directory, number):
+    return directory / f"samples.{number:04d}.hdf5"
+
+
+def _previous(db):
+    return db.execute("SELECT version, boundary FROM snapshots ORDER BY version DESC LIMIT 1").fetchone()
+
+
+def publish(path, payload, boundary, *, validate=None):
+    """The newest committed row is the pointer. No second pointer file to race."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        # Even a failure during the first transaction must leave no visible
+        # empty database for automatic resume detection.
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            staged = Path(tmp) / NAME
+            staged.touch()
+            version = publish(staged, payload, boundary, validate=validate)
+            os.link(staged, path)
+            sync_dir(path.parent)
+            return version
+    data = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA synchronous=FULL")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS snapshots(
+                version INTEGER PRIMARY KEY, boundary TEXT NOT NULL,
+                state BLOB NOT NULL, digest BLOB NOT NULL)""")
+            meta = json.dumps(boundary, sort_keys=True)
+            digest = sha256(meta.encode())
+            digest.update(data)
+            version = db.execute(
+                "INSERT INTO snapshots(boundary,state,digest) VALUES (?,?,?)",
+                (meta, data, digest.digest())).lastrowid
+            db.execute("DELETE FROM snapshots WHERE version<=?", (version - KEEP,))
+            if validate:
+                validate()
+    sync_dir(path.parent)
+    return version
+
+
+def load(path):
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT version,boundary,state,digest FROM snapshots ORDER BY version DESC LIMIT 1").fetchone()
+        if row is None:
+            raise ValueError("no committed checkpoint")
+        version, meta, data, expected = row
+        digest = sha256(meta.encode())
+        digest.update(data)
+        if digest.digest() != expected:
+            raise ValueError("invalid checkpoint digest")
+        payload = pickle.loads(data)
+        payload["_archive_boundary"] = dict(json.loads(meta), version=version)
+        return payload
+
+
+def check_window(payload, cut, db):
+    """Results queued at the cut must agree with durable UUIDs at that cut."""
+    state = payload["sampler_state"]
+    pending = {v["uuid"]: i for i, v in state.get("unfinished", {}).items()}
+    pending.update(state.get("pending", {}))
+    feedback = {item["uuid"] for _, item in cut["feedback"]}
+    if len(feedback) != len(cut["feedback"]) or not feedback.issubset(pending):
+        raise ValueError("feedback outside checkpoint window")
+    for uid in pending:
+        hit = db.execute("SELECT 1 FROM expected WHERE uid=? AND digest IS NOT NULL AND rowid<=?",
+                         (uid, cut["rows"])).fetchone()
+        if bool(hit) != (uid in feedback):
+            raise ValueError("archive/feedback disagreement at checkpoint")
+    if "unfinished" in state:
+        for _, item in cut["feedback"]:
+            index = pending[item["uuid"]]
+            status = item["terminal_status"]
+            if item["sample_index"] != index or status not in ("Completed", "Failed"):
+                raise ValueError("invalid completion at checkpoint")
+            del state["unfinished"][index]
+            state["completed_count" if status == "Completed" else "failed_count"] += 1
+        if (state["completed_count"] + state["failed_count"] != cut["rows"]
+                or state["failed_count"] != cut["failed"]):
+            raise ValueError("incomplete archive prefix")
+    elif feedback:
+        payload["replay_feedback"] = cut["feedback"]
+
+
+def check_products(handle, root, *, sync=False):
+    """A pack may atomically replace an open directory while we inspect it."""
+    records = handle.get("records", ())
+    previous = None
+    for offset in range(0, len(records), 512):
+        for raw in records[offset:offset + 512]:
+            record = json.loads(raw)
+            if not record.get("product_list"):
+                continue
+            bucket = Path(record.get("bucket_dir") or "").name
+            parent = root / bucket if bucket else root
+            folder = parent / record["uuid"]
+            if bucket and previous == bucket:
+                continue
+            try:
+                if not folder.is_dir():
+                    raise FileNotFoundError(folder)
+                if sync:
+                    for path in folder.rglob("*"):
+                        if path.is_file() and not path.is_symlink():
+                            with path.open("rb") as f:
+                                os.fsync(f.fileno())
+                    sync_dir(folder)
+                    sync_dir(parent)
+            except FileNotFoundError:
+                archive = root / (bucket + ".tar.gz")
+                if not bucket or not archive.is_file() or not archive.stat().st_size:
+                    raise
+                if sync:
+                    with archive.open("rb") as f:
+                        os.fsync(f.fileno())
+                previous = bucket
+    if sync and root.is_dir():
+        sync_dir(root)
+
+
+def commit_cut(path, payload, queue, owner, parent_pid):
+    """Child process only. Nothing on the scan thread waits for HDF5 or fsync."""
+    from jarvishep2.management.general import BOARD
+    from jarvishep2.queue.redis_queue import _redis_text
+    from jarvishep2.io.database import _open_hdf5_readonly
+
+    cut = payload.pop("_cut")
+    marker = cut["marker"]
+    epoch = marker.split(":")[1]
+
+    def validate():
+        if (os.getppid() != parent_pid or queue.get_control_lock_owner() != owner
+                or _redis_text(queue.r.hget(BOARD, "epoch")) != epoch):
+            raise RuntimeError("checkpoint lost its run")
+
+    deadline = time.monotonic() + 120
+    while True:
+        validate()
+        reply = queue.r.get(marker)
+        if reply:
+            break
+        if time.monotonic() > deadline:
+            raise TimeoutError("checkpoint archive marker not acknowledged")
+        time.sleep(.05)
+    high = int(reply)
+    with closing(sqlite3.connect(Path(cut["index"]).as_uri() + "?mode=ro", uri=True)) as index:
+        check_window(payload, cut, index)
+    directory = Path(cut["database"]).parent
+    shards = []
+    if Path(path).exists():
+        with closing(sqlite3.connect(path)) as db:
+            prev = _previous(db)
+            if prev:
+                shards = json.loads(prev[1])["shards"]
+    if len(shards) > high:
+        raise ValueError("archive checkpoint regressed")
+    for n in range(len(shards) + 1, high + 1):
+        file = _shard(directory, n)
+        with _open_hdf5_readonly(str(file)) as handle:
+            count = len(handle["records"]) if "records" in handle else 0
+            if cut["samples"]:
+                check_products(handle, directory.parent / "SAMPLE", sync=True)
+        shards.append(dict(count=count, samples=cut["samples"], **file_fingerprint(str(file))))
+    if sum(s["count"] for s in shards) != cut["rows"]:
+        raise ValueError("archive marker row count mismatch")
+    boundary = dict(rows=cut["rows"], failed=cut["failed"], shards=shards, marker=marker,
+                    requested=cut["requested"], captured=cut["captured"], committed=time.time())
+    publish(path, payload, boundary, validate=validate)
+    queue.r.delete(marker)
+
+
+def verify_prefix(directory, boundary):
+    directory = Path(directory)
+    for n, shard in enumerate(boundary["shards"], 1):
+        file = _shard(directory, n)
+        if file_fingerprint(str(file))["sha256"] != shard["sha256"]:
+            raise ValueError(f"checkpoint shard changed: {file}")
+        if shard.get("samples"):
+            from jarvishep2.io.database import _open_hdf5_readonly
+            with _open_hdf5_readonly(str(file)) as handle:
+                check_products(handle, directory.parent / "SAMPLE")
+    if sum(s["count"] for s in boundary["shards"]) != boundary["rows"]:
+        raise ValueError("checkpoint prefix count differs")
+
+
+def isolate_tail(directory, boundary):
+    """Only after validation and exclusive startup. Keep discarded files for diagnosis."""
+    import re
+
+    directory = Path(directory)
+    high = len(boundary["shards"])
+    tail = directory / (".after-checkpoint-" + uuid4().hex)
+    for file in list(directory.glob("samples*")):
+        match = re.fullmatch(r"samples(?:\.(\d+))?\.(?:hdf5|csv(?:\.md5)?)", file.name)
+        if match and (match[1] is None or int(match[1]) > high):
+            tail.mkdir(exist_ok=True)
+            file.rename(tail / file.name)
+    if tail.exists():
+        sync_dir(tail)
+        sync_dir(directory)

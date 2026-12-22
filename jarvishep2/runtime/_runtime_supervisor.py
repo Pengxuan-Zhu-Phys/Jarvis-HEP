@@ -87,7 +87,11 @@ class _RuntimeSupervisor:
             core.preflight_sampler_plugin()
         ensure_scan_name_available(scan_name, cleanup_stale=core._resume_policy == "resume")
         db_path = os.path.join(core._resolve_database_dir(), "samples.hdf5")
-        if core._resume_policy == "resume":
+        boundary = (getattr(core, "_resume_checkpoint_payload", None) or {}).get("_archive_boundary")
+        if isinstance(boundary, Mapping):
+            from jarvishep2.runtime.checkpoint_store import verify_prefix
+            verify_prefix(os.path.dirname(db_path), boundary)
+        elif core._resume_policy == "resume":
             try:
                 # Control must not open samples.hdf5 for append (write lock would
                 # block Archiver). Only clear SWMR flags / reclaim stale Archivers.
@@ -1058,6 +1062,10 @@ class _RuntimeSupervisor:
             )
             core._install_control_modules = merged_config.get("calculator_modules") or []
             if core._resume_policy == "resume":
+                boundary = (getattr(core, "_resume_checkpoint_payload", None) or {}).get("_archive_boundary")
+                if isinstance(boundary, Mapping):
+                    from jarvishep2.runtime.checkpoint_store import isolate_tail
+                    isolate_tail(core._resolve_database_dir(), boundary)
                 prepare_resume(
                     core.redis,
                     worker_config={},

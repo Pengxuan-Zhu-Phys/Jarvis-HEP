@@ -1194,14 +1194,35 @@ class RollingHDF5Writer:
                 highest = max(highest, int(stem))
         return os.path.join(directory, f"samples.{highest + 1:04d}.hdf5")
 
+    def seal_checkpoint(self) -> int:
+        """Close the live prefix before publishing a checkpoint marker."""
+        from jarvishep2.runtime.checkpoint_store import sync_dir
+
+        with self._lock:
+            next_path = self._next_shard_path()
+            number = int(os.path.basename(next_path).split(".")[1])
+            if not self._writer.records_persisted:
+                # A writer replacement may reopen a nonempty live shard.
+                handle = self._writer._handle
+                if handle is not None and ("records" not in handle or not len(handle["records"])):
+                    return number - 1
+            self._roll_locked(next_path, export=False)
+            with open(next_path, "rb") as stream:
+                os.fsync(stream.fileno())
+            sync_dir(os.path.dirname(next_path))
+            return number
+
     def _rollover_if_needed_locked(self) -> None:
         if not os.path.isfile(self.db_path) or os.path.getsize(self.db_path) <= self.max_bytes:
             return
+        self._roll_locked(self._next_shard_path(), export=True)
+
+    def _roll_locked(self, shard_path, *, export):
         self._writer.close()
-        shard_path = self._next_shard_path()
         os.replace(self.db_path, shard_path)
         try:
-            convert_hdf5_to_csv(shard_path)
+            if export:
+                convert_hdf5_to_csv(shard_path)
         finally:
             # The former live CSV describes the just-sealed file; never let it
             # masquerade as data from the newly-created live shard.
@@ -1247,7 +1268,7 @@ class RollingHDF5Writer:
             # Final live shard stays under the compatibility name but gets its
             # CSV export as soon as the scan has finished.
             if os.path.isfile(self.db_path):
-                convert_hdf5_to_csv(self.db_path)
+                ensure_samples_csv_shards(os.path.dirname(self.db_path))
 
 
 __all__ = [

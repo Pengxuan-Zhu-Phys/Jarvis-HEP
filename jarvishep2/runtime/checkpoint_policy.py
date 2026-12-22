@@ -24,8 +24,9 @@ class Progress:
 class CheckpointPolicy:
     """The controller decides once. Only the sampler touches the writer."""
 
-    def __init__(self, create: Callable, logger, *, resumed=False, clock=time.monotonic):
+    def __init__(self, create: Callable, logger, *, resumed=False, clock=time.monotonic, core=None):
         self.create = create
+        self.core = core
         self.logger = logger
         self.clock = clock
         self.writer = None
@@ -100,11 +101,18 @@ class CheckpointPolicy:
     def submit(self, payload):
         if not self.available():
             return False
+        if self.core is not None:
+            from jarvishep2.runtime.checkpoint_store import capture
+            try:
+                capture(self.core, payload, self.requested_at)
+            except Exception as exc:
+                self.logger.warning("Checkpoint capture failed: %s", exc)
+                return False
         if self.writer.submit(payload):
             self.requested_at = None
             return True
         return False
 
-    def finish(self, timeout=10.0):
+    def finish(self, timeout=120.0):
         self.closed = True
         return self.writer is None or self.writer.finish(timeout)

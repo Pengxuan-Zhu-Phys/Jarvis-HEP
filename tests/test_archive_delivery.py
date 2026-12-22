@@ -218,3 +218,31 @@ def test_large_receipt_is_bounded_and_exact(archive_rig):
     assert not q.missing_archived_uuids("scan", ids)
     pending, committed = keys(m.epoch)
     assert not q.r.llen(pending) and q.r.scard(committed) == len(ids)
+
+
+def test_checkpoint_cut_survives_later_results(archive_rig, tmp_path):
+    import os
+    from jarvishep2.runtime import checkpoint_store as store
+
+    q, a, w = setup_writer(archive_rig, tmp_path)
+    core = SimpleNamespace(redis=q, sampler=SimpleNamespace(),
+                           factory=SimpleNamespace(manager=archive_rig[1], archive_manager=a))
+    path = tmp_path / "checkpoint.sqlite"
+    q.publish_feedback(dict(uuid="b", sample_index=1, terminal_status="Completed"))
+    payload = dict(sampler_state=dict(completed_count=1, failed_count=0,
+                                       unfinished={1: dict(uuid="b"), 2: dict(uuid="c")}))
+    store.capture(core, payload, 1)
+    q.submit_result(dict(uuid="c", status="Completed", observables={"x": 2}))
+    assert w.stop(producers_stopped=True)
+    store.commit_cut(path, payload, q, "run", os.getppid())
+    loaded = store.load(path)
+    assert loaded["sampler_state"]["unfinished"] == {2: dict(uuid="c")}
+    boundary = loaded["_archive_boundary"]
+    store.verify_prefix(tmp_path, boundary)
+    assert persisted(a.database) == {"a", "b", "c"}
+    store.isolate_tail(tmp_path, boundary)
+    store.isolate_tail(tmp_path, boundary)
+    assert persisted(a.database) == {"a", "b"}
+    (tmp_path / "samples.0001.hdf5").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="shard changed"):
+        store.verify_prefix(tmp_path, boundary)

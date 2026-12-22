@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Publish versioned SQLite checkpoints against sealed HDF5 shards and isolate uncommitted output on resume.
 - Add the built-in checkpoint activation policy and a single lazy writer.
   Decide once after ten active minutes and skip scans already halfway done.
 - Roll back unpublished Calculator directory reservations after preflight
