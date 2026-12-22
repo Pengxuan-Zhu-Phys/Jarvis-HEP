@@ -167,7 +167,7 @@ def load(path, *, hydrate_cloud=True):
         if hydrate_cloud and "cloud_sizes" in payload.get("sampler_state", {}):
             from jarvishep2.runtime.checkpoint_cloud import hydrate
             hydrate(db, payload["sampler_state"], version)
-        payload["_archive_boundary"] = dict(json.loads(meta), version=version)
+        payload["_archive_boundary"] = dict(json.loads(meta), version=version, snapshot_digest=expected.hex())
         return payload
 
 
@@ -558,6 +558,25 @@ def verify_prefix(directory, boundary):
                     raise ValueError(f"checkpoint product tree changed: {file}")
     if sum(s["count"] for s in boundary["shards"]) != boundary["rows"]:
         raise ValueError("checkpoint prefix count differs")
+
+
+def isolate_current_tail(core, boundary):
+    """Recheck under the run lease and a SQLite write reservation before moving files."""
+    path = Path(core.checkpoint_file()).resolve()
+    if path.name != NAME:
+        raise RuntimeError("checkpoint disappeared during takeover")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        latest = db.execute("SELECT version, digest, boundary FROM snapshots "
+                            "ORDER BY version DESC LIMIT 1").fetchone()
+        if (latest is None or latest[0] != boundary["version"]
+                or latest[1].hex() != boundary["snapshot_digest"]
+                or logical_scan_id(json.loads(latest[2])) != logical_scan_id(boundary)
+                or path.with_name("completed.json").exists()):
+            raise RuntimeError("checkpoint changed during takeover, restart to load the latest state")
+        if core.redis.get_control_lock_owner() != core._control_lock_owner:
+            raise RuntimeError("lost control lease before checkpoint isolation")
+        isolate_tail(core._resolve_database_dir(), boundary)
 
 
 def isolate_tail(directory, boundary):

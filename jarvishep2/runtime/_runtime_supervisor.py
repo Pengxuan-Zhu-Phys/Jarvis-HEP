@@ -1090,8 +1090,8 @@ class _RuntimeSupervisor:
             core._install_control_modules = merged_config.get("calculator_modules") or []
             if core._resume_policy == "resume":
                 if isinstance(boundary, Mapping):
-                    from jarvishep2.runtime.checkpoint_store import isolate_tail
-                    isolate_tail(core._resolve_database_dir(), boundary)
+                    from jarvishep2.runtime.checkpoint_store import isolate_current_tail
+                    isolate_current_tail(core, boundary)
                 prepare_resume(
                     core.redis,
                     worker_config={},

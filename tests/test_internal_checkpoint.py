@@ -333,3 +333,33 @@ def test_checkpoint_shard_detects_nested_product_loss(tmp_path, packed, damage):
         pack_bucket_dir(str(bucket))
     with pytest.raises(ValueError, match="product tree changed"):
         verify_prefix(database, boundary)
+
+
+@pytest.mark.parametrize("race", ["newer", "replaced", "completed", "lost", "none"])
+def test_isolation_only_for_current_snapshot(tmp_path, race):
+    from jarvishep2.runtime.checkpoint_store import publish, load, isolate_current_tail
+    path = tmp_path / "checkpoint.sqlite"
+    core = Mock(_control_lock_owner="owner")
+    core.redis.get_control_lock_owner.return_value = "other" if race == "lost" else "owner"
+    core.checkpoint_file.return_value = str(path)
+    core._resolve_database_dir.return_value = str(tmp_path)
+    boundary = dict(rows=0, shards=[], scan_id="id")
+    publish(path, {"n": 0}, boundary)
+    loaded = load(path)["_archive_boundary"]
+    tail = tmp_path / "samples.0001.hdf5"
+    tail.write_bytes(b"newer")
+    if race == "newer":
+        publish(path, {"n": 1}, dict(boundary, rows=1, shards=[{"count": 1}]))
+    elif race == "replaced":
+        path.unlink()
+        publish(path, {"n": 1}, boundary)
+    elif race == "completed":
+        (tmp_path / "completed.json").write_text("{}")
+    elif race == "none":
+        isolate_current_tail(core, loaded)
+        assert not tail.exists()
+        return
+    with pytest.raises(RuntimeError, match="checkpoint changed|lost control"):
+        isolate_current_tail(core, loaded)
+    assert tail.read_bytes() == b"newer"
+    assert not list(tmp_path.glob(".after-checkpoint-*"))

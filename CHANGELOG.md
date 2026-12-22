@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Recheck the SQLite snapshot identity, completion seal and lease before isolating any output on resume.
 - Verify nested SAMPLE paths, entry types, link targets and file sizes across directory packing with one metadata digest per sealed shard.
 - Seal legacy completions against their source checkpoint, final HDF5 files and chain history when no SQLite snapshot was published.
 - Verify legacy AdaptiveBridson UUIDs independently of completion order and include acceptance indices in new samples.
