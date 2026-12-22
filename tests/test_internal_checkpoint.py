@@ -165,3 +165,23 @@ def test_packed_products_resolve_numbered_collisions(tmp_path):
     Path(archive).unlink()
     with pytest.raises(ValueError, match="missing packed"):
         check_products({"records": records}, tmp_path)
+
+
+def test_packed_checkpoint_keeps_directory_products(tmp_path):
+    import json
+    from jarvishep2.archive_handoff import list_product_names
+    from jarvishep2.io.sample_bucket import pack_bucket_dir
+    from jarvishep2.runtime.checkpoint_store import check_products
+    bucket = tmp_path / "000001"
+    folder = bucket / "abc"
+    (folder / "plots").mkdir(parents=True)
+    (folder / "plots" / "mass.pdf").write_bytes(b"ok")
+    (folder / "empty").mkdir()
+    row = dict(uuid="abc", bucket_dir=str(bucket), product_list=list_product_names(str(folder)))
+    records = {"records": [json.dumps(row)]}
+    check_products(records, tmp_path, sync=True)
+    pack_bucket_dir(str(bucket))
+    check_products(records, tmp_path, sync=True)
+    row["product_list"].append("absent")
+    with pytest.raises(ValueError, match="missing packed"):
+        check_products({"records": [json.dumps(row)]}, tmp_path)

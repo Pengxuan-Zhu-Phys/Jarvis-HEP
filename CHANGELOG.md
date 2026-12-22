@@ -4,6 +4,7 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Keep directory products valid when SAMPLE buckets are packed.
 - Release imported checkpoint data, avoid hydrating clouds during unit checks and reuse MCMC progress counts.
 - Use logical CSV records consistently, normalize sampler names and verify collision-suffixed SAMPLE archives.
 - Bind checkpoint identity to LibDeps declarations and resolved executable and source files, excluding build parallelism.

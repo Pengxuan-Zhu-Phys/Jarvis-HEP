@@ -202,6 +202,10 @@ def check_window(payload, cut, db):
         payload["replay_feedback"] = cut["feedback"]
 
 
+def _raise_walk_error(error):
+    raise error
+
+
 def check_products(handle, root, *, sync=False):
     """A pack may atomically replace an open directory while we inspect it."""
     records = handle.get("records", ())
@@ -216,7 +220,8 @@ def check_products(handle, root, *, sync=False):
             if sync:
                 os.fsync(stream.fileno())
             with tarfile.open(fileobj=stream, mode="r|gz") as tar:
-                return {item.name for item in tar if item.name.count("/") == 2 and not item.isdir()}
+                # list_product_names includes top-level directories (even empty ones).
+                return {item.name for item in tar if item.name.count("/") == 2}
 
     @lru_cache(maxsize=4)
     def collisions(bucket):
@@ -242,11 +247,13 @@ def check_products(handle, root, *, sync=False):
                 if not folder.is_dir() or any(not (folder / name).exists() for name in names):
                     raise FileNotFoundError(folder)
                 if sync:
-                    for path in folder.rglob("*"):
-                        if path.is_file() and not path.is_symlink():
-                            with path.open("rb") as f:
-                                os.fsync(f.fileno())
-                    sync_dir(folder)
+                    for directory, _, files in os.walk(folder, topdown=False, onerror=_raise_walk_error):
+                        for name in files:
+                            path = Path(directory) / name
+                            if path.is_file() and not path.is_symlink():
+                                with path.open("rb") as f:
+                                    os.fsync(f.fileno())
+                        sync_dir(directory)
                     sync_dir(parent)
             except FileNotFoundError:
                 if not bucket:
