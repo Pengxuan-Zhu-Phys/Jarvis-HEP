@@ -605,3 +605,34 @@ def test_cloud_delta_prune_rollback_and_rng(tmp_path):
     assert restored._submitted_u_keys == sampler._submitted_u_keys
     assert restored._accumulated_core_uuids == {"1"}
     np.testing.assert_array_equal(restored._fill_rng(1).random(5), sampler._fill_rng(1).random(5))
+
+
+def test_legacy_free_workflow_identity_covers_libdeps_and_resolved_files(tmp_path):
+    from jarvishep2.runtime.checkpoint_store import bind_evaluation_files, publish
+    from jarvishep2.sampling.sample_checkpoint import FORMAT, VERSION, config_identity
+
+    cfg = config(tmp_path, "Random")
+    tool = tmp_path / "evaluate"
+    tool.write_bytes(b"first")
+    cfg["LibDeps"] = {"path": str(tmp_path), "make_parallel": 1,
+                      "registered_executables": [{"name": "tool", "source": str(tool)}]}
+    core = Jarvis2Core(cfg)
+    core.prepare_resume()
+    core.init_command_parser()
+    bind_evaluation_files(core)
+    path = Path(core.checkpoint_file()).with_name("checkpoint.sqlite")
+    publish(path, dict(format=FORMAT, version=VERSION, config_id=config_identity(core.config),
+                       method="random", sampler_state={}, task_id=core._checkpoint_task_id,
+                       evaluation_files=core._checkpoint_files_id), {})
+    cfg["LibDeps"]["make_parallel"] = 8
+    cfg.setdefault("Runtime", {})["workers"] = 8
+    again = Jarvis2Core(cfg)
+    again.prepare_resume(resume=True)
+    again.init_command_parser()
+    bind_evaluation_files(again)
+    tool.write_bytes(b"other")
+    with pytest.raises(ValueError, match="registered executables"):
+        bind_evaluation_files(again)
+    cfg["LibDeps"]["path"] = str(tmp_path / "changed")
+    with pytest.raises(ValueError, match="workflow"):
+        Jarvis2Core(cfg).prepare_resume(resume=True)

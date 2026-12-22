@@ -138,6 +138,9 @@ class _RuntimeSupervisor:
         )
         core.prepare_libraries(parser=library_parser)
         core.init_command_parser()
+        if core.config.get("LibDeps") and getattr(core, "_checkpoint_task_id", None):
+            from jarvishep2.runtime.checkpoint_store import bind_evaluation_files
+            bind_evaluation_files(core)
         core.init_redis()
         core._claim_redis_control_lock()
         from jarvishep2.unit_runtime import publish_unit_manifest

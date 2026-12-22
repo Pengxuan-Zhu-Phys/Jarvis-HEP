@@ -161,7 +161,10 @@ class _ResumeService:
         core._resume_checkpoint_source = None
         from jarvishep2.sampling.runtime_checkpoint import stable_json_hash
         # Hash the loaded card before runtime installation adds per-run paths.
+        deps = {key: value for key, value in (core.config.get("LibDeps") or {}).items()
+                if key != "make_parallel" and value is not None}
         core._checkpoint_task_id = stable_json_hash({
+            **({"libdeps": deps} if deps else {}),
             "scan": core.info.get("scan_name") or core.config.get("scan_name"),
             "operas": core.config.get("Operas"),
             "calculators": core.config.get("Calculators"),

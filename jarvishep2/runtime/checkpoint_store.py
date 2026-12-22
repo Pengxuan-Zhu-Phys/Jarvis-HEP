@@ -28,6 +28,33 @@ def sync_dir(path):
             os.close(fd)
 
 
+def bind_evaluation_files(core):
+    """Bind the installed inputs once, after LibDeps resolution and before Redis."""
+    from jarvishep2.base import decode_path
+    from jarvishep2.sampling.runtime_checkpoint import stable_json_hash
+
+    parser = core.command_parser
+    paths = {f"executable:{name}": item.path for name, item in parser.registered.items()}
+    for module in (core.config.get("LibDeps") or {}).get("Modules") or ():
+        source = (module.get("installation") or {}).get("source") or module.get("source")
+        if source:
+            paths["source:" + module["name"]] = decode_path(
+                parser.resolve_static(str(source)), project_root=parser.project_root,
+                base_dir=parser.libdeps_values["path"])
+    fingerprints = {}
+    inputs = {}
+    for name, path in paths.items():
+        resolved = os.path.realpath(path)
+        if resolved not in fingerprints:
+            fingerprints[resolved] = file_fingerprint(resolved) if os.path.isfile(resolved) else None
+        inputs[name] = (resolved, fingerprints[resolved])
+    identity = stable_json_hash(inputs) if inputs else None
+    payload = core._resume_checkpoint_payload or {}
+    if "_archive_boundary" in payload and payload.get("evaluation_files") != identity:
+        raise ValueError("checkpoint LibDeps inputs or registered executables differ")
+    core._checkpoint_files_id = identity
+
+
 def capture(core, payload, requested):
     """Copy the bounded feedback window and append a marker at one Redis cut."""
     from jarvishep2.queue.redis_queue import (
@@ -38,6 +65,7 @@ def capture(core, payload, requested):
     from jarvishep2.feedback_return import normalize_feedback_record
 
     payload["task_id"] = getattr(core, "_checkpoint_task_id", None)
+    payload["evaluation_files"] = getattr(core, "_checkpoint_files_id", None)
     queue = core.redis
     manager = core.factory.manager
     archive = core.factory.archive_manager
