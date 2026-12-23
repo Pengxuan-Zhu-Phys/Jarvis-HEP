@@ -341,7 +341,8 @@ class RedisEvaluationPool:
                                 continue
                             record = self.redis.pull_feedback(block=False)
                             if record is None:
-                                raise TimeoutError(
+                                raise wait.timeout_error(
+                                    self._logger, pending,
                                     f"RedisEvaluationPool timed out with {len(pending)} pending"
                                 )
                             self._dispatch_feedback(record)

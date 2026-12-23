@@ -224,6 +224,14 @@ class _RuntimeSupervisor:
         # Keep the archive boundary and counts for Archiver restarts.
         payload = core._resume_checkpoint_payload
         if payload and "_archive_boundary" in payload:
+            boundary = payload["_archive_boundary"]
+            state = payload.get("sampler_state") or {}
+            replay = len(payload.get("replay_feedback", ()))
+            pending = len(state.get("unfinished", ())) + len(state.get("pending", ()))
+            get_jarvis_logger("checkpoint").info(
+                "Checkpoint restored -> version=%s archived=%d failed=%d replay_feedback=%d recompute=%d",
+                boundary.get("version"), boundary["rows"], boundary["failed"], replay, pending - replay,
+            )
             payload.pop("sampler_state", None)
             payload.pop("replay_feedback", None)
         core._export_workflow_flowchart()

@@ -60,7 +60,10 @@ def test_pressure_is_composed(archive):
     assert m.state.reasons == {"user"}
 
 
-def test_single_restart_with_duplicate_reports(archive, monkeypatch):
+def test_single_restart_with_duplicate_reports(archive, monkeypatch, tmp_path):
+    from jarvishep2.logging import setup_jarvis_logging, shutdown_jarvis_logging
+
+    setup_jarvis_logging(scan_logs_dir=str(tmp_path), role="core", console=False)
     a = archive
     old = a.writer
     successor = Mock(spec=ArchiverProcess)
@@ -83,6 +86,11 @@ def test_single_restart_with_duplicate_reports(archive, monkeypatch):
     successor.is_alive.return_value = False
     a.inspect(a.epoch, successor)
     assert a.restarts == 1
+    shutdown_jarvis_logging()
+    log = (tmp_path / "factory.log").read_text()
+    assert log.count("Archive writer exited") == log.count("Archive writer replaced") == 1
+    assert "running -> paused" in log and "restrictions=archive-writer" in log
+    assert "paused -> running" in log
 
 
 def test_stop_during_join(archive):

@@ -59,6 +59,14 @@ class DispatchWait:
         self.started = time.monotonic()
         self._baseline = self._credits(pending)
 
+    def timeout_error(self, logger, pending, message):
+        """Report only after the last nonblocking read found no reply."""
+        now = time.monotonic()
+        paused = sum(b - a for a, b in self._pause.intervals(self.started, now)) if self._pause else 0
+        logger.error("%s -> limit=%.3fs elapsed=%.3fs paused=%.3fs pending=%d first_uuid=%s",
+                     message, self.timeout, now - self.started, paused, len(pending), next(iter(pending), None))
+        return TimeoutError(message)
+
     def remaining(self, pending: Collection[str]) -> float:
         now = time.monotonic()
         remaining = self.timeout - (now - self.started)

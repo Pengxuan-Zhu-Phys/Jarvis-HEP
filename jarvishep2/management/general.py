@@ -8,7 +8,10 @@ import time
 from typing import Callable
 from uuid import uuid4
 
+from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.queue.redis_queue import CONTROL_LOCK
+
+_log = get_jarvis_logger("factory", module="Factory.GeneralManager")
 
 BOARD = "hep:management:v1"
 PERMIT = BOARD + ":permit"
@@ -127,7 +130,8 @@ return 0
             raise RuntimeError("management ownership or version lost")
         # Count transitions here so a sampler blocked in Redis cannot miss a
         # whole pause. Multiple concurrent restrictions form a single interval.
-        if (new.mode == "paused") != (self._state.mode == "paused"):
+        previous = self._state
+        if (new.mode == "paused") != (previous.mode == "paused"):
             if new.mode == "paused":
                 self.pause.start = time.monotonic()
             else:
@@ -135,6 +139,9 @@ return 0
                 self.pause.following = Pause()
                 self.pause = self.pause.following
         self._state = new
+        if new is not previous:
+            _log.info("Scan state %s -> %s (revision=%d, restrictions=%s)",
+                      previous.mode, new.mode, new.version, ",".join(sorted(new.reasons)) or "none")
 
     @property
     def state(self):
@@ -217,6 +224,7 @@ return 0
         except Exception:
             # On network loss the independent permit still expires.
             pass
+        _log.error("Management stopped -> %s", exc, exc_info=exc)
 
     def report(self, worker, *, reason):
         identity = (worker.worker_id, worker.management_instance)

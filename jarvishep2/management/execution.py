@@ -9,6 +9,7 @@ import time
 from redis.exceptions import ConnectionError, TimeoutError as RedisTimeout
 
 from jarvishep2.calculators.calculator import CalculatorPointError
+from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.management.claims import Claims
 from jarvishep2.management.jobs import Invocation
 
@@ -67,6 +68,11 @@ class ManagedCalculator:
                     # normal installation pipeline. Never delete a source tree.
                     module.invalidate_shadow()
                 module.prepare_runtime(sample.info)
+                if claim.rebuild:
+                    get_jarvis_logger("worker", worker_id=worker.worker_id).info(
+                        "Calculator %s PackID=%s ready after recovery -> sample_uuid=%s",
+                        claim.pool, claim.pack, sample.uuid,
+                    )
                 try:
                     updated = module.execute(
                         sample.info, runtime_prepared=True, selection_checked=True

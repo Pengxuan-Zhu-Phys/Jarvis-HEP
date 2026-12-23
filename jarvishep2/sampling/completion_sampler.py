@@ -174,7 +174,9 @@ class CompletionSampler(SamplingVirtual, ABC):
                 # A commit between the drain and the deadline check removes
                 # the wait credit at the same time it queues the completion.
                 if not self._drain_completions():
-                    raise TimeoutError("sampler timed out waiting for terminal feedback")
+                    raise self._feedback_wait.timeout_error(
+                        self._logger, pending, "sampler timed out waiting for terminal feedback"
+                    )
                 self._feedback_wait.restart(pending)
         self.save_checkpoint()
 

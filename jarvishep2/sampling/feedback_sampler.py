@@ -352,7 +352,8 @@ class FeedbackSampler(CheckpointedSampler, ABC):
                 ) from exc
             raise
         if expired and record is None:
-            raise TimeoutError(
+            raise wait.timeout_error(
+                self._logger, self._pending_uuids,
                 f"{type(self).__name__} {what} timed out "
                 f"with {len(self._pending_uuids)} pending sample(s)"
             )

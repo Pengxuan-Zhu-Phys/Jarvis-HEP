@@ -113,8 +113,10 @@ class FeedbackSamplerUnitTests(unittest.TestCase):
         sampler.set_config({"Runtime": {"mode": "redis"}})
         sampler.set_redis(queue)
         sampler._register_pending("stuck-uuid")
-        with self.assertRaises(TimeoutError):
+        with self.assertLogs("jarvis_hep.sampler", "ERROR") as logs, self.assertRaises(TimeoutError):
             sampler.wait_for_generation(timeout=1.0)
+        self.assertIn("pending=1 first_uuid=stuck-uuid", logs.output[0])
+        self.assertIn("paused=0.000s", logs.output[0])
 
     def test_expired_wait_polls_only_selected_chains_without_blocking(self) -> None:
         from jarvishep2.runtime.dispatch_wait import DispatchWait

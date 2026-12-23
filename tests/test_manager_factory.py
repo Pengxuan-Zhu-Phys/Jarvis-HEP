@@ -166,8 +166,11 @@ def test_dead_worker_with_pending_subprocess_preserves_evidence(tmp_path):
 
 def test_orphan_timeout_reinstalls_only_after_exit_and_retries_once(tmp_path):
     from unittest.mock import Mock
+    from jarvishep2.logging import setup_jarvis_logging, shutdown_jarvis_logging
 
+    setup_jarvis_logging(scan_logs_dir=str(tmp_path), role="core", console=False)
     config = physical_config(tmp_path)
+    config["logs_dir"] = str(tmp_path)
     module, = config["calculator_modules"]
     pack = tmp_path / "pack"
     marker = pack / "first.pid"
@@ -213,6 +216,14 @@ def test_orphan_timeout_reinstalls_only_after_exit_and_retries_once(tmp_path):
         assert q.get_queue_lengths()["archive_queue_length"] == 0
         assert f.quiesce_workers()
         f.finish_management(clean=True)
+    shutdown_jarvis_logging()
+    log = (tmp_path / "factory.log").read_text()
+    assert "Waiting for Calculator Physical PackID=001" in log
+    assert "recovery_limit=0.200s" in log
+    assert log.count("Replacement Worker 0 launched") == 1
+    assert log.count("Sample requeued -> uuid=stranded retry=1/") == 1
+    assert log.index("recovered after writer exit") < log.index("Sample requeued")
+    assert "Physical PackID=001 ready after recovery" in (tmp_path / "worker-00.log").read_text()
 
 
 def test_team_long_job_survives_one_second_watchdog(tmp_path):

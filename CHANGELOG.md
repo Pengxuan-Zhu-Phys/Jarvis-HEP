@@ -4,6 +4,10 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Log scan state changes, Worker replacement, Calculator recovery, task
+  retries and archive restarts through the existing Jarvis loggers. Include
+  checkpoint replay counts and feedback timeout details without logging
+  routine PackID allocations or heartbeats.
 - Render Profile1D probe values, best likelihood, status and attempt count
   with the Sample logger's formatting convention.
 - Skip stale CSV exports when a live HDF5 shard is empty or missing.

@@ -6,7 +6,10 @@ import threading
 import time
 
 from jarvishep2.archiver import ArchiverProcess
+from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.management.general import BOARD
+
+_log = get_jarvis_logger("factory", module="Factory.ArchiveManager")
 
 
 class ArchiveManager:
@@ -157,6 +160,8 @@ class ArchiveManager:
             self.manager.restrict(
                 "archive-writer", True, revision=2 * self.generation + 1
             )
+            _log.warning("Archive writer exited -> generation=%d pid=%s exitcode=%s",
+                         self.generation, getattr(writer, "pid", None), getattr(writer, "exitcode", None))
             if not isinstance(writer, ArchiverProcess) or not writer.db_path:
                 raise RuntimeError("archive writer cannot be safely replaced")
             writer.join(timeout=2)
@@ -186,6 +191,8 @@ class ArchiveManager:
             self.generation += 1
             self.restarts += 1
             self.manager.restrict("archive-writer", False, revision=2 * self.generation)
+            _log.info("Archive writer replaced -> generation=%d pid=%s restarts=%d",
+                      self.generation, getattr(successor, "pid", None), self.restarts)
 
     def can_restart(self):
         from jarvishep2.management.delivery import keys

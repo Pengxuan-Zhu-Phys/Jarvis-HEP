@@ -934,12 +934,14 @@ def test_claim_reuses_exact_wire_and_rejects_changed_attempt(rig):
 
 
 def test_full_archive_defers_exhausted_attempt_without_releasing_next_owner(rig, tmp_path, monkeypatch):
+    from jarvishep2.logging import setup_jarvis_logging, shutdown_jarvis_logging
     from jarvishep2.management.recovery import Recovery
     from jarvishep2.management.tasks import TaskManager
     from jarvishep2.management.workers import WorkerManager
     from jarvishep2.queue import archive_budget
 
     q, m = rig
+    setup_jarvis_logging(scan_logs_dir=str(tmp_path), role="core", console=False)
     cm, (a, b, _) = callers(rig, tmp_path)
     q.init_archive_budget("run", rows=1)
     q.submit_result(dict(uuid="previous", status="Completed"))
@@ -981,6 +983,12 @@ def test_full_archive_defers_exhausted_attempt_without_releasing_next_owner(rig,
     assert q.pull_result(block=False) is None and q.pull_feedback(block=False) is None
     assert cm.snapshot("X")[first.pack]["instance"] == b.identity.instance
     assert b.finish(second) == "released"
+    shutdown_jarvis_logging()
+    log = (tmp_path / "factory.log").read_text()
+    assert "·•· Jarvis-HEP.Factory.TaskManager" in log
+    assert log.count("terminal submission deferred") == 1
+    assert log.count("Sample retries exhausted -> uuid=exhausted") == 1
+    assert log.count("recovered after writer exit") == 1
 
 
 def test_exhausted_unregistered_attempt_commits_original_wire(rig):

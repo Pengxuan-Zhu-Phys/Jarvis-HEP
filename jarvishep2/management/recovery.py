@@ -8,10 +8,13 @@ import signal
 import time
 from queue import Full
 
+from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.claims import _WAIT
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue.redis_queue import CONTROL_LOCK
+
+_log = get_jarvis_logger("factory", module="Factory.CalculatorManager")
 
 # Quarantine and release compare both sides of the original allocation.
 # Keep enough evidence for a restart even if all Worker heartbeats disappeared.
@@ -212,6 +215,8 @@ class Recovery:
             if claim is not None and slots[index] > 0:
                 wait = self.calculators.recovery_timeout(name, claim.pack)
                 groups[claim] = OrphanGroup(slots[index], slots.births[index], detected + wait, index)
+                _log.info("Waiting for Calculator %s PackID=%s -> group=%s recovery_limit=%.3fs instance=%s",
+                          name, claim.pack, slots[index], wait, claim.identity.instance)
         return groups
 
     @staticmethod
@@ -246,6 +251,8 @@ class Recovery:
             if not self._change(ident, slot.pool, "restore", slot.pack, slot.seq, parked=parked):
                 raise RuntimeError("Calculator recovery ownership changed")
             held.remove(slot)
+            _log.info("Calculator %s PackID=%s recovered after writer exit -> rebuild on next use",
+                      slot.pool, slot.pack)
         if groups:
             return False
         for pool in self.calculators.pools:
@@ -254,6 +261,12 @@ class Recovery:
         try:
             recovered = self.tasks.recover(parked, writers_stopped=True)
         except Full:
+            if not getattr(worker, "_archive_deferred", False):
+                worker._archive_deferred = True
+                get_jarvis_logger("factory", module="Factory.TaskManager").warning(
+                    "Archive full, terminal submission deferred -> Worker=%s instance=%s",
+                    ident.worker_id, ident.instance,
+                )
             return False  # Keep the revoked attempt parked for the next tick.
         if not recovered or not self.workers.forget_parked(parked):
             raise RuntimeError("revoked task recovery failed")

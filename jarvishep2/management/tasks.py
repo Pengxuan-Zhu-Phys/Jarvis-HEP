@@ -7,6 +7,7 @@ from queue import Full
 
 from redis.exceptions import NoScriptError
 
+from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue._redis_dispatch import (
@@ -30,6 +31,8 @@ from jarvishep2.queue.redis_queue import (
     SAMPLE_STATS,
     INFLIGHT_UUIDS,
 )
+
+_log = get_jarvis_logger("factory", module="Factory.TaskManager")
 
 # Only retry/occupancy need the exact argument list (variable-length ARGV).
 # The fixed-length claim/commit scripts never inspect the authorization suffix.
@@ -311,7 +314,20 @@ class TaskManager:
                 submit_terminal_result(
                     recovery, self.config, failed, task=task, worker_id=wid
                 )
-        return recovery.retry_inflight_tasks(wid, retry) if retry else None
+                _log.warning(
+                    "Sample retries exhausted -> uuid=%s retries=%d owner=%s status=Failed",
+                    task["uuid"], self.retries, wid,
+                )
+        if not retry:
+            return None
+        result = recovery.retry_inflight_tasks(wid, retry)
+        if result:
+            for _, task in retry:
+                _log.warning(
+                    "Sample requeued -> uuid=%s retry=%d/%d previous_owner=%s",
+                    task["uuid"], int(task.get("_retry_count") or 0) + 1, self.retries, wid,
+                )
+        return result
 
 
 def sampler_boundary(sampler, manager):

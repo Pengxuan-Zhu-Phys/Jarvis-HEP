@@ -6,9 +6,12 @@ from dataclasses import dataclass
 import time
 from uuid import uuid4
 
+from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.management.general import BOARD, PERMIT, GeneralManager
 from jarvishep2.queue.redis_queue import CONTROL_LOCK, INFLIGHT
 from jarvishep2.runtime.worker import Worker
+
+_log = get_jarvis_logger("factory", module="Factory.WorkerManager")
 
 _REGISTER = """
 if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('HGET',KEYS[2],'epoch')~=ARGV[2] then
@@ -187,6 +190,7 @@ class WorkerManager:
             self._limited = True
             self._revision += 1
             self.manager.restrict("worker-crashes", True, revision=self._revision)
+            _log.warning("Worker replacement paused -> exits=%d threshold=%d", count, high)
         if not self._limited:
             return
         if count >= max(1, low):
@@ -197,6 +201,7 @@ class WorkerManager:
         if now - self._low_since >= f._pause_grace_sec:
             self._revision += 1
             self.manager.restrict("worker-crashes", False, revision=self._revision)
+            _log.info("Worker crash restriction lifted -> exits=%d", count)
             self._limited = False
             self._low_since = None
 
@@ -212,5 +217,10 @@ class WorkerManager:
             return
         present = {w.worker_id for w in self.factory.workers}
         for wid in range(self.target):
-            if wid not in present and self.hire(wid) is not None:
+            if wid in present:
+                continue
+            worker = self.hire(wid)
+            if worker is not None:
                 self.factory._respawn_count += 1
+                _log.info("Replacement Worker %s launched -> pid=%s instance=%s",
+                          wid, getattr(worker, "pid", None), getattr(worker, "management_instance", None))

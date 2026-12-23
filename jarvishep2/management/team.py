@@ -317,8 +317,9 @@ class ManagerTeam:
         parked = self.staff.park(worker)
         self._parked[ident] = (worker, parked, held)
         self._logger.warning(
-            "Worker %s exited (instance=%s), isolated Calculator packs %s",
-            ident.worker_id, ident.instance, sorted((s.pool, s.pack) for s in held),
+            "Worker %s exited (pid=%s exitcode=%s instance=%s), isolated Calculator packs %s",
+            ident.worker_id, getattr(worker, "pid", None), getattr(worker, "exitcode", None), ident.instance,
+            sorted((s.pool, s.pack) for s in held),
         )
         return True
 
