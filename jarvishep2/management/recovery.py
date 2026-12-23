@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import os
 import signal
 import time
+from queue import Full
 
 from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.claims import _WAIT
@@ -250,7 +251,11 @@ class Recovery:
         for pool in self.calculators.pools:
             if not self._change(ident, pool, "forget", parked=parked):
                 raise RuntimeError("Calculator recovery incomplete")
-        if not self.tasks.recover(parked, writers_stopped=True) or not self.workers.forget_parked(parked):
+        try:
+            recovered = self.tasks.recover(parked, writers_stopped=True)
+        except Full:
+            return False  # Keep the revoked attempt parked for the next tick.
+        if not recovered or not self.workers.forget_parked(parked):
             raise RuntimeError("revoked task recovery failed")
         return True
 

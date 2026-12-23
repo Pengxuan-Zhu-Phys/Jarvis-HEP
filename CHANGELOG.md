@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Defer a failed Sample's final submission to the next management tick when
+  the archive is full, keeping the manager responsive and the attempt tracked.
 - Let managed feedback samplers resume after temporary pauses without consuming
   their feedback timeout. Drain pending results without starting new proposals.
 - Match Sample monitor details to the current UUID and Worker PID so a task

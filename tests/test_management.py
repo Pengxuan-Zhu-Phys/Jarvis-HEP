@@ -840,6 +840,56 @@ def test_claim_reuses_exact_wire_and_rejects_changed_attempt(rig):
     assert not w.commit_inflight_result("0", task, reply, None)
 
 
+def test_full_archive_defers_exhausted_attempt_without_releasing_next_owner(rig, tmp_path, monkeypatch):
+    from jarvishep2.management.recovery import Recovery
+    from jarvishep2.management.tasks import TaskManager
+    from jarvishep2.management.workers import WorkerManager
+    from jarvishep2.queue import archive_budget
+
+    q, m = rig
+    cm, (a, b, _) = callers(rig, tmp_path)
+    q.init_archive_budget("run", rows=1)
+    q.submit_result(dict(uuid="previous", status="Completed"))
+    task = dict(uuid="exhausted", u_coords=[.5], _retry_count=3)
+    q.push_task(task)
+    assert q.pull_task_to_inflight("0") == task
+    first = a.acquire(1)
+    worker = SimpleNamespace(worker_id=0, management_identity=a.identity, is_alive=lambda: False,
+                             close_startup_report=Mock(), _writer_pids=[0, 0])
+    factory = TaskFactory()
+    factory.redis, factory.workers = q, [worker]
+    factory.guard = SimpleNamespace(fence=None)
+    staff = WorkerManager(factory, m, 1, {})
+    tasks = TaskManager(q, {"publish_feedback": True}, 3)
+    factory.recovery = Recovery(staff, tasks, cm)
+    held = factory.recovery.isolate(worker)
+    parked = staff.park(worker)
+    factory._parked[a.identity] = worker, parked, held
+    clock = Mock(wraps=time)
+    clock.sleep.side_effect = AssertionError("manager waited for archive space")
+    monkeypatch.setattr(archive_budget, "time", clock)
+    factory._recover_parked()
+    m.tick()
+    assert q.inflight_tasks(parked.worker_id) == [task]
+    assert q.pull_feedback(block=False) is None
+    second = b.acquire(1, timeout=0)
+    assert second.pack == first.pack
+    factory._recover_parked()
+    assert a.identity in factory._parked
+
+    charges = []
+    assert q.pull_result(block=False, charge=charges.append)["uuid"] == "previous"
+    archive_budget.release_batch(q.r, "run", 1, charges[0])
+    factory._recover_parked()
+    factory._recover_parked()
+    assert not factory._parked and not q.inflight_tasks(parked.worker_id)
+    assert q.pull_result(block=False)["status"] == "Failed"
+    assert q.pull_feedback(block=False)["uuid"] == "exhausted"
+    assert q.pull_result(block=False) is None and q.pull_feedback(block=False) is None
+    assert cm.snapshot("X")[first.pack]["instance"] == b.identity.instance
+    assert b.finish(second) == "released"
+
+
 def test_exhausted_unregistered_attempt_commits_original_wire(rig):
     from jarvishep2.management.tasks import TaskManager
     from jarvishep2.queue.redis_queue import TASK_QUEUE

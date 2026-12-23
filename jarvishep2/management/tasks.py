@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from queue import Full
+
 from redis.exceptions import NoScriptError
 
 from jarvishep2.management.general import BOARD, PERMIT
@@ -189,13 +191,18 @@ class ManagedQueue(RedisQueue):
         if script not in (_ATOMIC_OCCUPANCY_LUA, _COMMIT_INFLIGHT, _REQUEUE):
             raise RuntimeError("unsupported managed task mutation")
         try:
-            return self._guarded(
+            result = self._guarded(
                 script, numkeys, values, claim=script == _ATOMIC_OCCUPANCY_LUA
             )
         except Exception as exc:
             # The legacy adapter falls back on unknown-command errors. Never
             # allow an unguarded Python operation for a managed client.
             raise RuntimeError("managed transaction unavailable") from exc
+        # The archive reservation returned before changing the attempt. Only
+        # Workers may sleep in budget.publish; recovery runs on the manager.
+        if self.recovery and script == _COMMIT_INFLIGHT and result == -1:
+            raise Full("archive budget exhausted")
+        return result
 
     def _dispatch_eval(self, source, numkeys, *values):
         if source == _CLAIM:
