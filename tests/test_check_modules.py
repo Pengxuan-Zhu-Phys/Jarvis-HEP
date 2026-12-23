@@ -209,6 +209,33 @@ class CheckModulesBuildSamplesTests(unittest.TestCase):
             self.assertEqual(sample.opera_params, {"m0": 1500, "m12": 1200, "tag": "nominal"})
             self.assertEqual(len(sample.u_coords), 0)
 
+    def test_csv_sampler_fallback_never_pads_or_hides_input_errors(self) -> None:
+        from jarvishep2.sampling.csv_sampler import CSVSampler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "points.csv")
+            for text, columns, error in [
+                ("x\n1\n", ["x"], None),
+                ("x\n", ["x"], "no usable rows"),
+                ("x\n1\n", ["y"], "required column not found: y"),
+            ]:
+                with self.subTest(text=text, columns=columns):
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(text)
+                    core = Jarvis2Core({
+                        "project_root": tmp, "task_root": tmp,
+                        "Sampling": {"Method": "CSV", "Bounds": {"path": path, "variables": columns}},
+                        "EnvReqs": {"V2": {"check_modules": {"data": "absent.csv", "n_samples": 3}}},
+                    })
+                    core.sampler = CSVSampler()
+                    core.sampler.set_config(core.config)
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            core._build_check_module_samples()
+                    else:
+                        samples = core._build_check_module_samples()
+                        self.assertEqual([s.opera_params for s in samples], [{"x": 1}])
+
     def test_sampler_fallback_when_csv_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             core = Jarvis2Core(

@@ -115,11 +115,14 @@ class _ScanDriver:
 
         # Prefer propose_next for Bridson/Random/Grid/CSV when available.
         propose = getattr(core.sampler, "propose_next", None)
+        csv_source = sampling_method(core.config).lower() == "csv"
         if callable(propose):
             for _ in range(n_samples):
                 try:
                     sample = propose()
                 except Exception as exc:
+                    if csv_source:
+                        raise
                     core._logger.warning(
                         "Jarvis check: propose_next failed after %d sample(s) -> %s; "
                         "falling back to unit-cube draws",
@@ -131,6 +134,12 @@ class _ScanDriver:
                     break
                 samples.append(sample)
 
+        # CSV supplies physical parameters. Random coordinates cannot fill in
+        # missing rows or replace records rejected by the selection.
+        if csv_source:
+            if not samples:
+                raise ValueError("Jarvis check found no usable rows in the CSV sampler input")
+            return samples
         if len(samples) >= n_samples:
             return samples[:n_samples]
 

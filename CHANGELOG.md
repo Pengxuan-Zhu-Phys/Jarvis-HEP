@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Use only available CSV records in Jarvis check and surface empty inputs
+  or invalid columns without generating random replacement points.
 - Include rejected steps in MCMC log-likelihood diagnostics. Report undefined
   statistics for constant traces and keep hot replicas out of cold-chain summaries.
 - Propagate malformed nested feedback and Redis errors immediately instead
