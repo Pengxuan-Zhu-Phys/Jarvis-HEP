@@ -36,6 +36,17 @@ class SerializationPid:
         return {"serialized_pid": os.getpid()}
 
 
+class ReleaseProbe:
+    def __init__(self, marker):
+        self.marker = marker
+
+    def __setstate__(self, state):
+        from weakref import finalize
+
+        self.marker = state["marker"]
+        finalize(self, self.marker.touch)
+
+
 class ChildWriteFailure:
     def __init__(self):
         self.parent_pid = os.getpid()
@@ -108,6 +119,22 @@ def test_spawn_child_owns_serialization_and_periodic_requests(tmp_path):
         assert writer.finish()
     assert not writer.is_alive()
     assert writer.finish()  # Explicit shutdown is idempotent.
+
+
+def test_idle_writer_releases_snapshot_before_next_submission(tmp_path):
+    writer = component(tmp_path)
+    try:
+        for fail in (False, True):
+            marker = tmp_path / f"released-{fail}"
+            payload = {"sampler_state": {"engine": ReleaseProbe(marker)}}
+            if fail:
+                payload["fault"] = ChildWriteFailure()
+            assert writer.submit(payload)
+            assert writer.wait()
+            assert marker.exists() and writer.is_alive()
+        assert writer._written.value == writer._failures.value == 1
+    finally:
+        assert writer.finish()
 
 
 def test_busy_process_never_accumulates_or_blocks_new_snapshots(tmp_path):

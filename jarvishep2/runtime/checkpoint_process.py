@@ -126,6 +126,8 @@ def _run_checkpoint(
                 failures.value += 1
                 logger.warning("Checkpoint write failed -> %s", exc)
             finally:
+                # An empty inbox leaves the last successful get() bound indefinitely.
+                payload = boundary = None
                 idle.value = 1
             next_request = time.monotonic() + (min(30, interval) if last_error else interval)
             publish("error" if last_error else "idle")

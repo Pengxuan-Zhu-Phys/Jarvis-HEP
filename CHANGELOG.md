@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Release the checkpoint writer's snapshot and archive boundary before
+  signalling readiness for the next snapshot, including after a write error.
 - Clear stale in-flight UUIDs when restoring counters on a reused Redis
   instance so a replayed task increments and decrements the running count once.
 - Service checkpoint requests when independent MCMC chains reject all
