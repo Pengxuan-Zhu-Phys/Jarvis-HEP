@@ -58,6 +58,23 @@ class Report:
     reason: str
 
 
+@dataclass
+class Pause:
+    """Only live waits retain older intervals. The manager keeps the latest one."""
+
+    start: float | None = None
+    end: float | None = None
+    following: Pause | None = None
+
+    def intervals(self, start, now):
+        pause = self
+        while pause is not None and pause.start is not None and pause.start < now:
+            end = min(now, pause.end if pause.end is not None else now)
+            if end > start:
+                yield max(start, pause.start), end
+            pause = pause.following
+
+
 class GeneralManager:
     """One controller per isolated Factory run. Callers retry with the original version."""
 
@@ -70,6 +87,7 @@ class GeneralManager:
         self.ttl_ms = ttl_ms
         self._lock = threading.RLock()
         self._state = State()
+        self.pause = Pause()
         self._reports: dict[tuple[int, str], Report] = {}
         self._revision: dict[str, int] = {}
         self._failure_lock = threading.Lock()
@@ -107,6 +125,15 @@ return 0
             ],
         ):
             raise RuntimeError("management ownership or version lost")
+        # Count transitions here so a sampler blocked in Redis cannot miss a
+        # whole pause. Multiple concurrent restrictions form a single interval.
+        if (new.mode == "paused") != (self._state.mode == "paused"):
+            if new.mode == "paused":
+                self.pause.start = time.monotonic()
+            else:
+                self.pause.end = time.monotonic()
+                self.pause.following = Pause()
+                self.pause = self.pause.following
         self._state = new
 
     @property

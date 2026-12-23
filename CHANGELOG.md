@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Exclude manager pauses that begin during a blocking feedback read, including
+  nested sampling. Count overlapping archive and Calculator waits only once.
 - Use the current Worker result for archived UUID, status, sample index and
   product metadata even when a replayed CSV contains fields from an earlier run.
 - Recheck the Calculator wait allowance for outstanding samples when a

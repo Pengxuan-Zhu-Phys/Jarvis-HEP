@@ -154,7 +154,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
     def set_interrupt_check(self, check: Callable[[], bool]) -> None:
         self._interrupt_check = check
 
-    def _manager_mode(self, wait: DispatchWait | None = None) -> str | None:
+    def _manager_mode(self) -> str | None:
         """Use the attached manager for admission, even if the display board lags."""
         manager = getattr(self.redis, "__dict__", {}).get("_general_manager")
         if manager is None:
@@ -163,7 +163,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
             raise KeyboardInterrupt
         from jarvishep2.management.tasks import sampler_boundary
 
-        return sampler_boundary(self, manager, wait=wait)
+        return sampler_boundary(self, manager)
 
     def wait_for_any_feedback(
         self,
@@ -316,7 +316,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
     ) -> tuple[dict[str, Any] | None, str | None, float | None]:
         """One 1s BLPOP plus scan_mode / interrupt checks (KD-15)."""
         self._fail_if_generation_blocked(what=what)
-        if self._manager_mode(wait) is None:
+        if self._manager_mode() is None:
             mode, pause_reason, seen = self._read_core_scan_mode(redis)
         else:
             mode, pause_reason, seen = "", "", False

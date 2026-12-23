@@ -259,6 +259,99 @@ def test_managed_feedback_survives_archive_pause(rig, method):
         assert pull.call_args.kwargs.get("block", True)
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_pause_starts_during_blocking_feedback_read(rig, nested, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from jarvishep2.sampling.adaptive_bridson import AdaptiveBridsonSampler
+    from jarvishep2.sampling.redis_evaluation_pool import RedisEvaluationPool
+
+    q, manager = rig
+    q._general_manager = manager
+    manager.command(0, "running")
+    reading = Event()
+    pull = q.pull_feedback
+
+    def read(**kwargs):
+        reading.set()
+        return pull(**kwargs)
+
+    monkeypatch.setattr(q, "pull_feedback", read)
+    with ThreadPoolExecutor(1) as thread:
+        if nested:
+            pool = RedisEvaluationPool(q, build_sample=None, timeout=1)
+            result = thread.submit(pool._wait_feedback, ["a"], pool._register_waiters(["a"]))
+        else:
+            sampler = AdaptiveBridsonSampler()
+            sampler.set_redis(q)
+            sampler._register_pending("a")
+            result = thread.submit(sampler.wait_for_generation, timeout=1)
+        assert reading.wait(2)
+        manager.restrict("archive-writer", True, revision=1)
+        time.sleep(1.25)
+        manager.restrict("archive-writer", False, revision=2)
+        time.sleep(.1)
+        q.publish_feedback({"uuid": "a", "logL": -2.0})
+        values = result.result(timeout=2)
+        assert values == ([-2.0] if nested else [{"uuid": "a", "logL": -2.0}])
+        if nested:
+            pool.close()
+
+
+def test_overlapping_restrictions_and_gate_count_once(rig, monkeypatch):
+    from jarvishep2.management import general
+    from jarvishep2.runtime import dispatch_wait
+
+    q, manager = rig
+    q._general_manager = manager
+    manager.command(0, "running")
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(general, "time", clock)
+    monkeypatch.setattr(dispatch_wait, "time", clock)
+    now = 10
+    wait = dispatch_wait.DispatchWait(q, 1, ["a"])
+    manager.restrict("archive", True, revision=1)
+    now = 11
+    manager.restrict("worker-crashes", True, revision=1)
+    now = 12
+    manager.restrict("archive", False, revision=2)
+    now = 13
+    manager.restrict("worker-crashes", False, revision=2)
+    monkeypatch.setattr(wait, "_credits", lambda pending: {"a": 2})
+    now = 14.5
+    assert wait.remaining(["a"]) == pytest.approx(-.5)
+    wait.restart(["a"])
+    now = 16
+    assert wait.remaining(["a"]) == pytest.approx(-.5)
+
+
+def test_calculator_wait_before_and_during_manager_pause(rig, monkeypatch):
+    import json
+    from jarvishep2.management import general
+    from jarvishep2.runtime import dispatch_wait
+
+    q, manager = rig
+    q._general_manager = manager
+    manager.command(0, "running")
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(general, "time", clock)
+    monkeypatch.setattr(dispatch_wait, "time", clock)
+    now = 0
+    wait = dispatch_wait.DispatchWait(q, 2, ["a"])
+    now = 4
+    manager.restrict("archive-writer", True, revision=1)
+    now = 10
+    manager.restrict("archive-writer", False, revision=2)
+    now = 11
+    # Calculator unavailable for [0, 8], manager paused for [4, 10].
+    # Only the last second was chargeable.
+    seconds, micros = q.r.time()
+    stamp = seconds + micros / 1e6
+    q.r.hset(BOARD, "calc_wait/a", json.dumps({"spans": [[stamp - 11, stamp - 3]]}))
+    assert wait.remaining(["a"]) == pytest.approx(1, abs=.05)
+    assert wait.remaining(["a", "b"]) == pytest.approx(-3)
+
+
 def test_managed_feedback_pause_honours_interrupt_and_stop(rig):
     from jarvishep2.sampling.adaptive_bridson import AdaptiveBridsonSampler
 
