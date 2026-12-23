@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Keep a running scan alive when a replacement Worker fails to initialize
+  or disconnects during activation. Wait for exit before retrying the slot.
+  Initial pool startup still fails fast.
 - Treat failed execution commands, including signals and confirmed
   timeouts, as failed points. Allow time for process-group termination
   before the Worker gives up. Keep unverified writers isolated.

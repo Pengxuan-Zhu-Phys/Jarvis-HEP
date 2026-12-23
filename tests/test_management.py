@@ -144,6 +144,60 @@ def test_worker_registration_reuse_and_cooldown(rig, monkeypatch):
     assert q.r.hget(BOARD, "worker/0") == new.management_instance != identity.instance
 
 
+@pytest.mark.parametrize("failure", ["initialization", "activation"])
+def test_failed_replacement_waits_for_exit_then_replenishes(rig, monkeypatch, failure):
+    from jarvishep2.management.calculators import CalculatorManager
+    from jarvishep2.management.recovery import Recovery
+    from jarvishep2.management.tasks import ManagedQueue, TaskManager
+    from jarvishep2.management.workers import WorkerManager
+
+    q, m = rig
+    factory = TaskFactory()
+    factory.redis, factory.manager = q, m
+    factory.guard = SimpleNamespace(fence=None)
+    factory.staff = WorkerManager(factory, m, 1, {})
+    factory.recovery = Recovery(factory.staff, TaskManager(q, {}, 1), CalculatorManager(q, m, {}))
+    factory.observe = False
+    factory.ready = True
+
+    def launch(worker):
+        worker.is_alive = Mock(return_value=True)
+        worker._writer_pids = [0]
+        worker._startup_status = {"ready": True}
+        if not factory._respawn_count:
+            if failure == "initialization":
+                worker._startup_status = {"error": "temporary failure"}
+            else:
+                worker.confirm_activation = Mock(side_effect=BrokenPipeError)
+
+    monkeypatch.setattr(factory, "_launch_worker", launch)
+    m.tick()
+    m.command(0, "running")
+    factory._step()
+    failed, = factory.workers
+    factory._step()
+    factory.raise_if_startup_failed()
+    if failure == "initialization":
+        assert q.r.hget(BOARD, "worker/0") == "starting/" + failed.management_instance
+    assert not factory.staff.is_active(failed) and not factory._death_times
+    failed.is_alive.return_value = False
+    factory._step()
+    factory._inspections[failed.management_identity][1].result(timeout=2)
+    factory._step()
+    assert not factory.workers and len(factory._death_times) == 1
+    factory.staff._cooldowns.clear()
+    factory._step()
+    factory._step()
+    replacement, = factory.workers
+    assert factory.staff.is_active(replacement) and not factory._parked
+    worker = ManagedQueue({}, replacement.management_identity, client=q.r)
+    task = dict(uuid="after-replacement", u_coords=[0.25])
+    q.push_task(task)
+    assert worker.pull_task_to_inflight("0") == task
+    assert worker.commit_inflight_result("0", task, dict(task, status="Completed"), None)
+    assert q.pull_result(timeout=1)["status"] == "Completed"
+
+
 def test_failed_launch_does_not_occupy_slot(rig, monkeypatch):
     from jarvishep2.management.workers import WorkerManager
 

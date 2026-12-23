@@ -116,15 +116,18 @@ class WorkerManager:
     def activate(self, worker):
         identity = worker.management_identity
         status = worker.startup_status() or {}
-        if status.get("error") or not worker.is_alive():
-            raise RuntimeError(status.get("error") or "worker exited during startup")
-        if not status.get("ready"):
+        # Initial startup requires every activation. A failed replacement
+        # stays registered until process_exit drives normal retirement.
+        if status.get("error") or not status.get("ready") or not worker.is_alive():
             return False
         if not self._transition(
             identity, "starting/" + identity.instance, identity.instance
         ):
             return False
-        worker.confirm_activation()
+        try:
+            worker.confirm_activation()
+        except (BrokenPipeError, ConnectionResetError):
+            return False  # Exited between reporting ready and receiving activation.
         self._active[identity.worker_id] = identity
         return True
 

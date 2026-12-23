@@ -406,6 +406,8 @@ class TaskFactory(ManagerTeam):
         worker._spawned_at = time.time()
 
     def poll_startup_failure(self) -> str | None:
+        if self.ready:
+            return None  # WorkerManager owns replacement handshakes.
         with self._startup_lock:
             if self._startup_failure:
                 return self._startup_failure
