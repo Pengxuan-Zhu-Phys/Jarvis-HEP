@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Warn about expression variables with no declared source (JV2-EXP-002).
+  The normal validation gate accepts warnings. Use `--strict` to reject them.
 - Add `run --json`, `check --json` and optional `run --skip-render-plots`.
   Refuse a fresh run over existing samples without a checkpoint. Keep the
   final CLI outcome in DATABASE/run_outcome.json (DATABASE/test for checks).

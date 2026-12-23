@@ -133,3 +133,33 @@ def test_archive_alone_does_not_prove_normal_exit(task, tmp_path, capsys):
     archive(tmp_path, 4)
     report = invoke(capsys, 0, "agent", "results", task)
     assert report["finished_normally"] is None and report["result_quality"] == "review"
+
+
+def test_expression_source_warning_and_strict_validation(task, capsys):
+    card = yaml.safe_load(Path(task).read_text())
+    card["Sampling"]["LogLikelihood"][0]["expression"] = "-zz"
+    Path(task).write_text(yaml.safe_dump(card))
+    for cmd in (["validate"], ["agent", "inspect"]):
+        data = invoke(capsys, 0, *cmd, task)
+        warning = next(i for i in data["issues"] if i["code"] == "JV2-EXP-002")
+        assert warning["level"] == "warning" and "zz" in warning["message"]
+        assert warning["path"] == "Sampling.LogLikelihood[0].expression"
+        assert warning["manual_argv"][1:4] == ["man", "--code", "JV2-EXP-002"]
+    strict = invoke(capsys, 2, "validate", task, "--strict")
+    assert any(i["code"] == "JV2-EXP-002" and i["level"] == "error" for i in strict["issues"])
+
+
+def test_declared_expression_bindings_and_csv_headers(task, tmp_path, capsys):
+    card = yaml.safe_load(Path(task).read_text())
+    card["Sampling"]["Mapper"] = [{"name": "phase", "expression": "Pi * x"}]
+    card["Sampling"]["LogLikelihood"][0]["expression"] = "-(z + phase + sin(y))"
+    Path(task).write_text(yaml.safe_dump(card))
+    data = invoke(capsys, 0, "validate", task)
+    assert not any(i["code"] == "JV2-EXP-002" for i in data["issues"])
+    card["Sampling"] = {"Method": "CSV", "Bounds": {"path": "data.csv"},
+                        "LogLikelihood": [{"name": "LogL", "expression": "z + unexpected"}]}
+    (tmp_path / "data.csv").write_text("x,y\n1,2\n")
+    Path(task).write_text(yaml.safe_dump(card))
+    data = invoke(capsys, 0, "validate", task)
+    problems = [i for i in data["issues"] if i["code"] == "JV2-EXP-002"]
+    assert len(problems) == 1 and "unexpected" in problems[0]["message"]

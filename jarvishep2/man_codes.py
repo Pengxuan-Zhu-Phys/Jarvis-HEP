@@ -149,6 +149,7 @@ _CODE_INDEX: dict[str, dict[str, Any]] = {
     "JV2-OPR-001": {"kind": "operas"},
     "JV2-OPR-002": {"kind": "operas"},
     "JV2-EXP-001": {"kind": "operas"},
+    "JV2-EXP-002": {"kind": "yaml", "path": "Sampling"},
     # Calculator modes / pools
     "JV2-MOD-001": {"kind": "calculator", "topic": "module"},
     "JV2-MOD-002": {"kind": "calculator", "topic": "execution"},

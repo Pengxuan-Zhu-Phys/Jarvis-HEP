@@ -439,7 +439,6 @@ def validate_task_config(
     # ``task_result_dir`` that the user cannot edit in their YAML.
     raw_task_card = getattr(config, "raw_task_card", config)
     report.extend(validate_task_card_encoding(raw_task_card))
-    report.extend(validate_expressions(config))
     non_ascii_keys = _non_ascii_key_names(raw_task_card)
 
     # Structural validation must also see the user-authored document, rather
@@ -461,6 +460,9 @@ def validate_task_config(
         )
     )
 
+    # Only inspect declared producers after structural validation. A smoke
+    # check may also receive inputs from a separate fixed-point CSV.
+    report.extend(validate_expressions(config, check_names=report.ok and not check_modules))
     if report.ok:
         duplicate = duplicate_variable_issue(raw_task_card)
         if duplicate is not None:
