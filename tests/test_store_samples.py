@@ -144,6 +144,23 @@ def test_numeric_worker_never_allocates_directory(tmp_path):
     assert not (tmp_path / "SAMPLE").exists()
 
 
+@pytest.mark.parametrize("store", [False, True])
+def test_replay_uses_current_attempt_metadata(tmp_path, store):
+    writer = SimpleHDF5Writer(str(tmp_path / "samples.hdf5"))
+    processor = ArchiveProcessor(writer, sample_root=str(tmp_path), store_samples=store)
+    for index, status in enumerate(("Completed", "Failed")):
+        previous = "Failed" if index == 0 else "Completed"
+        processor.ingest(dict(uuid=f"new-{index}", sample_index=index, status=status,
+                              observables=dict(uuid="old", sample_index=77, status=previous,
+                                               x=1, bucket_id=4, bucket_dir="old", product_list=["old"])))
+    processor.ingest(dict(uuid="no-index", status="Failed", observables={"sample_index": 99}))
+    assert writer.read_records() == [
+        dict(uuid="new-0", sample_index=0, status="Completed", x=1),
+        dict(uuid="new-1", sample_index=1, status="Failed", x=1),
+        dict(uuid="no-index", status="Failed"),
+    ]
+
+
 def test_database_retains_failure_and_resume_prefix_without_sample_tree(tmp_path):
     db = tmp_path / "DATABASE" / "samples.hdf5"
     writer = StreamingHDF5Writer(str(db))

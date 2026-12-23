@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Use the current Worker result for archived UUID, status, sample index and
+  product metadata even when a replayed CSV contains fields from an earlier run.
 - Recheck the Calculator wait allowance for outstanding samples when a
   concurrent reader delivers part of a nested sampling batch at timeout.
 - Defer a failed Sample's final submission to the next management tick when

@@ -264,20 +264,27 @@ class ArchiveProcessor:
             return False
         sample_index = self._sample_index(result)
 
-        if not self.store_samples or not result.get("store_samples", True):
-            # Scalar results remain durable; scratch paths must never be handed
-            # off, inspected for product lists, or moved into SAMPLE.
-            observables = result.get("observables", {})
-            record = dict(observables) if isinstance(observables, Mapping) else {}
-            record.setdefault("uuid", uuid)
-            record.setdefault("status", str(result.get("status") or "Completed"))
-            if sample_index is not None:
-                record.setdefault("sample_index", sample_index)
-            self._attach_units(record, result)
-            self.writer.add_record(record)
-            self.records_written += 1
-            return True
+        # A replayed CSV may contain metadata from another run. Only this
+        # attempt can supply the row identity, status and stored products.
+        observables = result.get("observables")
+        record = dict(observables) if isinstance(observables, Mapping) else {}
+        record["uuid"] = uuid
+        record["status"] = str(result.get("status") or "Completed")
+        if sample_index is not None:
+            record["sample_index"] = sample_index
+        else:
+            record.pop("sample_index", None)
+        record.pop("product_list", None)
+        record.pop("bucket_dir", None)
+        record.pop("bucket_id", None)
+        if self.store_samples and result.get("store_samples", True):
+            self._archive_products(result, uuid, record)
+        self._attach_units(record, result)
+        self.writer.add_record(record)
+        self.records_written += 1
+        return True
 
+    def _archive_products(self, result, uuid, record):
         staging_path = str(result.get("staging_path") or "").strip()
         save_dir = str(result.get("save_dir") or "").strip()
         bucket_dir = str(result.get("bucket_dir") or "").strip()
@@ -312,46 +319,13 @@ class ArchiveProcessor:
             if self.delete_after_archive and os.path.lexists(staging_path):
                 delete_paths([staging_path], method=self.delete_method, missing_ok=True)
 
-        observables = result.get("observables", {})
-        # Always persist observables when present — even if the on-disk sample
-        # tree was already packed/pruned — so wait_for_results can complete.
-        if isinstance(observables, Mapping) and observables:
-            record = dict(observables)
-            record.setdefault("uuid", uuid)
-            if sample_index is not None:
-                record.setdefault("sample_index", sample_index)
-            record.setdefault("status", str(result.get("status") or "Completed"))
+        if result.get("observables"):
             if destination and os.path.isdir(destination):
-                record.setdefault("product_list", list_product_names(destination))
+                record["product_list"] = list_product_names(destination)
             if bucket_dir:
-                record.setdefault("bucket_dir", bucket_dir)
+                record["bucket_dir"] = bucket_dir
             if result.get("bucket_id") is not None:
-                record.setdefault("bucket_id", result.get("bucket_id"))
-            self._attach_units(record, result)
-            self.writer.add_record(record)
-            self.records_written += 1
-            return True
-
-        # No observables: persist a minimal identity/status row even when an
-        # artifact directory exists.  DATABASE—not SAMPLE—is resume truth, so
-        # artifact-only and failed samples must still become durable UUIDs.
-        if destination and os.path.isdir(destination):
-            record = {"uuid": uuid, "status": str(result.get("status") or "Completed")}
-            if sample_index is not None:
-                record["sample_index"] = sample_index
-            self._attach_units(record, result)
-            self.writer.add_record(record)
-            self.records_written += 1
-            return True
-        # Nothing to write and no dir — count as archived failure for the queue
-        # item (already popped). Prefer writing a minimal stub so drains finish.
-        record = {"uuid": uuid, "status": str(result.get("status") or "Completed")}
-        if sample_index is not None:
-            record["sample_index"] = sample_index
-        self._attach_units(record, result)
-        self.writer.add_record(record)
-        self.records_written += 1
-        return True
+                record["bucket_id"] = result["bucket_id"]
 
     @staticmethod
     def _sample_index(result: Mapping[str, Any]) -> int | None:
