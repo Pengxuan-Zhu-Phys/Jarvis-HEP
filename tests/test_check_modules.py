@@ -280,6 +280,28 @@ class CheckModulesBuildSamplesTests(unittest.TestCase):
                 self.assertIsInstance(sample, Sample)
                 self.assertEqual(len(sample.u_coords), 2)
 
+    def test_grid_check_uses_only_actual_proposals(self):
+        from jarvishep2.sampling.grid import Grid
+        from jarvishep2.sampling.sampling_utils import BoolConversionError
+
+        for cut, error in (("x > 0.8", None), ("x > 2", ValueError),
+                           ("missing > 0", BoolConversionError)):
+            with self.subTest(cut=cut):
+                core = Jarvis2Core({
+                    "Sampling": {"Method": "Grid", "Bounds": {}, "selection": cut,
+                                 "Variables": [{"name": "x", "distribution": {
+                                     "type": "Flat", "parameters": {"min": 0, "max": 1, "num": 3}
+                                 }}]},
+                })
+                core.sampler = Grid()
+                core.sampler.set_config(core.config)
+                if error:
+                    with self.assertRaises(error):
+                        core._sample_check_module_points_from_sampler(3)
+                else:
+                    sample, = core._sample_check_module_points_from_sampler(3)
+                    self.assertAlmostEqual(sample.u_coords[0], 1.0)
+
     def test_unit_cube_fallback_without_propose_next(self) -> None:
         """Dynesty/MultiNest-like: no propose_next → random unit-cube draws."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -323,6 +345,9 @@ class CheckModulesBuildSamplesTests(unittest.TestCase):
             self.assertEqual(len(samples), 4)
             for sample in samples:
                 self.assertEqual(len(np.asarray(sample.u_coords)), 2)
+            sampler.config["Sampling"]["selection"] = "xx > 5"
+            with self.assertRaisesRegex(ValueError, "no usable rows"):
+                core._build_check_module_samples()
 
 
 class CheckModulesIdentityContinuationTests(unittest.TestCase):

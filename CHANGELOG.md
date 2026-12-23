@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Use fixed CSV points or sampler proposals for `Jarvis check`. Keep short
+  batches, report empty selections and propagate sampler errors. Feedback
+  samplers draw check points from the configured priors with selection applied.
 - Preserve YAML booleans in Calculator selection. A false condition skips
   PackID acquisition and shared-mode scheduling. A true condition runs normally.
 - Honor Opera module selections during scans and Profile1D reevaluation.

@@ -88,6 +88,27 @@ class SamplingVirtual:
             ]
         return sample
 
+    def draw_check_samples(self, count: int) -> list[Sample]:
+        """Probe feedback samplers' configured priors without advancing a chain."""
+        from jarvishep2.mapper import MapperPipeline
+        from jarvishep2.sampling.sampling_utils import evaluate_selection
+
+        sampling = self.config["Sampling"]
+        seed = int((sampling.get("Bounds") or {}).get("seed") or 0)
+        rng = np.random.default_rng(seed or None)
+        mapper = getattr(self, "_mapper_pipeline", None) or MapperPipeline.from_config(self.config)
+        ndim = len(mapper.variable_names)
+        selection = sampling.get("selection")
+        samples = []
+        for _ in range(count):
+            coords = rng.random(ndim)
+            if selection and not evaluate_selection(
+                selection, mapper.map(coords), context=self._expression_context
+            ):
+                continue
+            samples.append(self._build_sample(coords))
+        return samples
+
     def _submit(self, sample: Sample) -> None:
         if self.runtime_mode != "redis":
             raise RuntimeError("redis submission requires Runtime.mode == 'redis'")

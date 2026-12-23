@@ -10,8 +10,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import uuid4
 
-import numpy as np
-
 from jarvishep2.check_modules import (
     build_check_module_samples,
     verify_check_modules_golden,
@@ -111,70 +109,20 @@ class _ScanDriver:
         core = self._core
 
         n_samples = max(1, int(n_samples))
-        samples: list[Sample] = []
-
-        # Prefer propose_next for Bridson/Random/Grid/CSV when available.
         propose = getattr(core.sampler, "propose_next", None)
-        csv_source = sampling_method(core.config).lower() == "csv"
         if callable(propose):
+            samples = []
             for _ in range(n_samples):
-                try:
-                    sample = propose()
-                except Exception as exc:
-                    if csv_source:
-                        raise
-                    core._logger.warning(
-                        "Jarvis check: propose_next failed after %d sample(s) -> %s; "
-                        "falling back to unit-cube draws",
-                        len(samples),
-                        exc,
-                    )
-                    break
+                sample = propose()
                 if sample is None:
                     break
                 samples.append(sample)
-
-        # CSV supplies physical parameters. Random coordinates cannot fill in
-        # missing rows or replace records rejected by the selection.
-        if csv_source:
-            if not samples:
-                raise ValueError("Jarvis check found no usable rows in the CSV sampler input")
-            return samples
-        if len(samples) >= n_samples:
-            return samples[:n_samples]
-
-        # Nested / feedback methods (Dynesty, MultiNest, MCMC, …) have no
-        # propose_next: draw unit-cube u and let the Worker mapper + plan run.
-        try:
-            from jarvishep2.Sampling.variables import load_variables
-
-            variables = load_variables(core.config)
-            ndim = max(1, len(variables))
-        except Exception:
-            ndim = 2
-        remaining = n_samples - len(samples)
-        seed = 0
-        try:
-            sampling = dict(core.config.get("Sampling") or {})
-            bounds = (
-                sampling.get("Bounds")
-                if isinstance(sampling.get("Bounds"), dict)
-                else {}
-            )
-            # seed lives under Sampling.Bounds only (V2).
-            seed = int(bounds.get("seed", 0) or 0)
-        except (TypeError, ValueError):
-            seed = 0
-        rng = np.random.default_rng(seed if seed else None)
-        for _ in range(remaining):
-            u_coords = rng.random(ndim).astype(np.float64)
-            samples.append(core.sampler._build_sample(u_coords))
+        else:
+            samples = core.sampler.draw_check_samples(n_samples)
 
         if not samples:
-            raise RuntimeError(
-                "Jarvis check could not build any smoke samples: "
-                "CSV missing and sampler produced no points"
-            )
+            method = sampling_method(core.config)
+            raise ValueError(f"Jarvis check found no usable rows from {method} sampler")
         return samples
 
     def run_distributed_scan(self, *, timeout: float = 3600.0) -> int:
