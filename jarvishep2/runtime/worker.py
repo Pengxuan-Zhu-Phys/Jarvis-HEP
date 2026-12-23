@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import threading
 import time
@@ -824,20 +823,6 @@ class Worker(Process):
             sample_config["bucket_id"] = payload["bucket_id"]
         if payload.get("bucket_name"):
             sample_config["bucket_name"] = payload["bucket_name"]
-        if (not self._sample_buckets_enabled and store_samples
-                and self.worker_config.get("_checkpoint_scan_id") and self._claimed_task is task):
-            # Only replayed work can reuse a flat SAMPLE/<uuid>. Even a lazy
-            # Sample with no new files would otherwise archive old products.
-            root = sample_config["sample_dirs"]
-            uid = sample.uuid
-            if uid.casefold() in ("", ".", "..", "test") or os.path.basename(uid) != uid:
-                raise ValueError("unsafe checkpoint Sample directory")
-            previous = os.path.join(root, uid)
-            if os.path.isdir(previous):
-                if os.path.islink(root) or os.path.islink(previous):
-                    raise ValueError("unsafe checkpoint Sample directory")
-                if not task.get("_retry_count"):
-                    shutil.rmtree(previous)
         if task.get("_retry_count") and self._claimed_task is task:
             sample_config["_worker_retry"] = True
         # Sample detail is terminal-visible at ERROR for normal runs and at

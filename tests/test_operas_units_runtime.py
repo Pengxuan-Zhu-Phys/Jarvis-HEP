@@ -252,7 +252,7 @@ def test_real_unit_interrupt_resume(tmp_path, method):
         cfg["Sampling"]["Variables"][0]["distribution"]["parameters"]["num"] = 4
     elif method == "CSV":
         source = tmp_path / "points.csv"
-        source.write_text("uuid,mass\n" + "".join(f"point{i},0.2\n" for i in range(4)))
+        source.write_text("uuid,mass\npoint0,0.2\npoint1,0.2\n000001,0.2\ntest,0.2\n")
         cfg["Sampling"]["Bounds"] = {"path": str(source)}
         cfg["EnvReqs"]["V2"].update(store_samples=True, sample_directory={"enabled": False})
     elif method == "Bridson":
@@ -272,20 +272,18 @@ def test_real_unit_interrupt_resume(tmp_path, method):
     assert process.returncode == 130, result
     if method == "CSV":
         root = tmp_path / "outputs" / scan / "SAMPLE"
-        # Point 3 is beyond the snapshot and will be proposed again.
-        stale = root / "point3" / "old-result.dat"
-        stale.parent.mkdir(parents=True, exist_ok=True)
-        stale.touch()
-        keep = root / "test" / "keep.dat"
-        keep.parent.mkdir(exist_ok=True)
-        keep.touch()
+        # Both new UUIDs collide with existing directory names after resume.
+        products = [root / "000001" / "prior" / "keep.dat", root / "test" / "keep.dat"]
+        for product in products:
+            product.parent.mkdir(parents=True, exist_ok=True)
+            product.write_text("preserve")
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
     rows = _records(tmp_path / "outputs" / scan / "DATABASE")
     if method == "CSV":
-        assert keep.exists() and not stale.exists()
+        assert all(product.read_text() == "preserve" for product in products)
+        assert {row["uuid"] for row in rows} == {"point0", "point1", "000001", "test"}
         assert not list(root.glob(".retry-*"))
-        assert all("old-result.dat" not in row.get("product_list", []) for row in rows)
     expected = 4
     if method == "Bridson":
         expected = len(read_pickle(str(next((tmp_path / "checkpoints" / scan / "Bridson").glob("points-*.pickle"))))["coordinates"])
