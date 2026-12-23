@@ -203,6 +203,13 @@ class CalculatorSpecV1YamlTests(unittest.TestCase):
 
 
 class CalculatorSelectionExecuteTests(unittest.TestCase):
+    def test_yaml_booleans_and_upstream_values(self):
+        info = {"params": {"x": 1}, "observables": {"x": 8}}
+        for selection in (False, True):
+            module = CalculatorModule("Cut", {"selection": selection})
+            self.assertIs(module.should_run(info), selection)
+        self.assertTrue(CalculatorModule("Cut", {"selection": "x > 5"}).should_run(info))
+
     def test_selection_false_skips_execute_without_scheduler(self) -> None:
         module = CalculatorModule(
             "Cut",

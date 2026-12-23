@@ -144,7 +144,7 @@ class CalculatorSpec:
     source: str = ""
     symlink_name: str = ""
     env_setup: tuple[Mapping[str, Any], ...] = ()
-    selection: str | None = None
+    selection: str | bool | None = None
     mode_parent: str | None = None
     mode_name: str | None = None
     shared_mode_pack: bool = False
@@ -160,13 +160,9 @@ class CalculatorSpec:
         execution_path = str(execution.get("path") or basepath)
         # V2 module fields are already closed by the task schema; pools consume
         # make_parallel via worker_config.
-        selection_raw = cfg.get("selection")
-        selection: str | None
-        if selection_raw is None or selection_raw is False:
-            selection = None
-        else:
-            text = str(selection_raw).strip()
-            selection = text or None
+        selection = cfg.get("selection")
+        if isinstance(selection, str):
+            selection = selection.strip() or None
         return cls(
             name=module_name,
             clone_shadow=bool(cfg.get("clone_shadow", False)),

@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Preserve YAML booleans in Calculator selection. A false condition skips
+  PackID acquisition and shared-mode scheduling. A true condition runs normally.
 - Honor Opera module selections during scans and Profile1D reevaluation.
   A skipped call leaves observables and unit provenance untouched.
 - Remove `Operas.Modules[].timeout_sec` and its background thread. Delete

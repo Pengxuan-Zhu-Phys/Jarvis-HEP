@@ -269,3 +269,5 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 - **R15**　移除 Opera 的 timeout_sec 配置、超时线程和结果队列。普通调用和带单位的调用均在当前执行线程等待 call 或 acall 完成。旧卡片显式设置该字段时由 YAML 校验提示删除。Calculator 和 Jarvis check 的超时设置保留。22 项定向回归及 25 个子用例通过，另核对调用线程、手册和导出 schema。
 
 - **R17**　Opera 在执行前判断布尔值或表达式，使用当前参数及上游结果。普通扫描和 Profile1D 重算共用判断，跳过时保留单位来源，不生成调用记录。19 项定向回归和 9 个子用例通过。
+
+- **R18**　Calculator 保留 YAML 布尔值，和 Opera 共用筛选判断。普通模块及共享模式都在 PackID 申请前完成判断。8 项定向回归通过，覆盖模式继承及覆盖、跳过时无 Redis 调用、双 Worker 共用单目录互斥。

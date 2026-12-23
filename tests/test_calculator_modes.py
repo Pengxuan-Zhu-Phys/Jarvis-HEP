@@ -19,6 +19,7 @@ from jarvishep2.calculator_modes import (
 )
 from jarvishep2.calculator_pools import register_calculator_pools, resolve_calculator_pools
 from jarvishep2.core import Jarvis2Core
+from jarvishep2.calculators.calculator import CalculatorModule
 from jarvishep2.Module.calculator_spec import CalculatorSpec
 from jarvishep2.Module.runtime_preparer import (
     RuntimePreparer,
@@ -611,7 +612,10 @@ class CalculatorModesTests(unittest.TestCase):
         self.assertEqual(worker._redis.busy_modes, ["fast", "full"])
 
     def test_selection_skips_mode_before_redis_acquire_and_greedy_ordering(self) -> None:
-        modules = expand_calculator_modes([_mode_card()["Calculators"]["Modules"][0]])
+        parent = _mode_card()["Calculators"]["Modules"][0]
+        parent["selection"] = False
+        parent["modes"][1]["selection"] = True
+        modules = expand_calculator_modes([parent])
 
         class Counts:
             def __init__(self) -> None:
@@ -626,14 +630,7 @@ class CalculatorModesTests(unittest.TestCase):
 
         worker = Worker(0, {"host": "127.0.0.1", "port": 6379}, {})
         worker._redis = Counts()
-        worker._calculators = {
-            "Prep.fast": SimpleNamespace(
-                config=modules[0], should_run=lambda sample_info: False,
-            ),
-            "Prep.full": SimpleNamespace(
-                config=modules[1], should_run=lambda sample_info: True,
-            ),
-        }
+        worker._calculators = {m["name"]: CalculatorModule(m["name"], m) for m in modules}
         ran: list[tuple[str, bool]] = []
         worker._run_calculator_step = (  # type: ignore[method-assign]
             lambda name, sample, selection_checked=False:
@@ -657,10 +654,7 @@ class CalculatorModesTests(unittest.TestCase):
         worker = Worker(0, {"host": "127.0.0.1", "port": 6379}, {})
         worker._redis = RedisMustNotBeUsed()
         worker._calculators = {
-            "Prep.fast": SimpleNamespace(
-                config={"name": "Prep.fast"},
-                should_run=lambda sample_info: False,
-            )
+            "Prep.fast": CalculatorModule("Prep.fast", {"selection": False})
         }
         worker._run_calculator_step(
             "Prep.fast", Sample(uuid="skip", u_coords=np.array([0.0])),

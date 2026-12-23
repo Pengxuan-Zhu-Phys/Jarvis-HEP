@@ -24,7 +24,7 @@ from jarvishep2.calculators.calculator_spec import (
     next_cwd_from_command,
 )
 from jarvishep2.calculators.runtime_preparer import RuntimePreparer
-from jarvishep2.Sampling.sampling_utils import BoolConversionError, evaluate_selection
+from jarvishep2.sampling.sampling_utils import evaluate_module_selection
 
 
 class CalculatorPointError(RuntimeError):
@@ -556,36 +556,12 @@ class CalculatorModule:
                 timeout_sec=timeout_sec,
             )
 
-    def _selection_values(self, sample_info: Mapping[str, Any]) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        params = sample_info.get("params")
-        if isinstance(params, Mapping):
-            values.update({str(key): value for key, value in params.items()})
-        observables = sample_info.get("observables")
-        if isinstance(observables, Mapping):
-            values.update({str(key): value for key, value in observables.items()})
-        return values
-
-    def _should_run(self, sample_info: Mapping[str, Any]) -> bool:
-        """V1 module-level selection: skip this calculator when the cut is false."""
-        if not self.selection:
-            return True
-        try:
-            return bool(
-                evaluate_selection(
-                    self.selection,
-                    self._selection_values(sample_info),
-                    context=self._expression_context,
-                )
-            )
-        except BoolConversionError as exc:
-            raise BoolConversionError(
-                f"Calculator selection for '{self.name}' failed: {exc}"
-            ) from exc
-
     def should_run(self, sample_info: Mapping[str, Any]) -> bool:
         """Return whether this sample passes the module selection gate."""
-        return self._should_run(sample_info)
+        return self.selection is None or evaluate_module_selection(
+            self.selection, sample_info, sample_info.get("observables", {}),
+            context=self._expression_context, kind="Calculator", name=self.name,
+        )
 
     def execute(
         self, sample_info: Mapping[str, Any], *,
