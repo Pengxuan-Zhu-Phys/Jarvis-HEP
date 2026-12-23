@@ -309,6 +309,9 @@ class JarvisArgumentParser(argparse.ArgumentParser):
 
     _RICH_CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
+    def error(self, message: str) -> None:
+        self.exit(2, f"{self.prog}: {message}. See {self.prog} --help.\n")
+
     @staticmethod
     def _metavar(action: argparse.Action) -> str:
         if not action.option_strings and action.choices:
@@ -461,8 +464,8 @@ def build_parser() -> argparse.ArgumentParser:
             "  Jarvis portal …            # same CLI as jportal (V2 registry)\n"
             "  Jarvis operas …            # same CLI as jopera\n"
             "  Jarvis project create|pack|browse|fetch|info …\n"
-            "  Jarvis ps                  # list running Jarvis* processes\n"
-            "  Jarvis kill [--yes]        # kill them (asks for confirmation)\n"
+            "  Jarvis ps [SCAN] [--json]  # list process groups\n"
+            "  Jarvis kill SCAN [--yes]   # terminate one selected group\n"
             "  Jarvis -v / --version      # logo + authors + ecosystem versions\n"
             "  Jarvis --refs              # framework and sampler references\n"
             "\n"
@@ -719,6 +722,8 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         help="Process-group reference (sticky R1/R2, Scan.name, control PID, or ZP)",
     )
+    ps_p.add_argument("--json", action="store_true", dest="ps_json",
+                      help="List matching process groups, owners, roles and PIDs as JSON")
 
     kill_p = sub.add_parser(
         "kill",

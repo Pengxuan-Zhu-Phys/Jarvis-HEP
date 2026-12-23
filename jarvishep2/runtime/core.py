@@ -232,7 +232,8 @@ class Jarvis2Core:
         )
         self._logger = get_jarvis_logger("core")
         try:
-            self._logger.warning("\n" + render_logo_with_version())
+            color = sys.stderr.isatty() and "NO_COLOR" not in os.environ
+            self._logger.warning("\n" + render_logo_with_version(color=color))
             self._logger.warning("Jarvis-HEP V2 logging system initialized successfully!")
             self._logger.info(
                 "component logs under %s "

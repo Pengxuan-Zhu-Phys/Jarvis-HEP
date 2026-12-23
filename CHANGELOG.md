@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Return exit 2 when a stop is declined or `kill --yes` lacks a target.
+  Confirmation hints preserve the selector and `--no-force`. Use `ps --json`
+  for process groups. Piped banners omit color and CLI errors point to help.
 - Rename a sealed SAMPLE bucket atomically after its archive is durable,
   before deleting its files. Interrupted cleanup can leave a hidden
   .pruning directory without blocking checkpoint verification.

@@ -455,6 +455,7 @@ class JarvisContextFormatter(logging.Formatter):
         terminal = sys.stderr
         if (
             self.colorize
+            and "NO_COLOR" not in os.environ
             and terminal is not None
             and not getattr(terminal, "closed", False)
             and terminal.isatty()

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import signal
 import tempfile
@@ -328,9 +329,38 @@ class CliPsKillTests(_StickyRefTestCase):
                 ) as confirm, mock.patch(
                     "jarvishep2.process_cleanup.kill_jarvis_processes"
                 ) as kill_fn, redirect_stdout(io.StringIO()):
-                    self.assertEqual(main(argv), 0)
+                    self.assertEqual(main(argv), 0 if len(argv) == 1 else 2)
                 kill_fn.assert_not_called()
                 self.assertEqual(confirm.called, len(argv) == 2)
+
+    def test_noninteractive_refusal_keeps_target_and_force_policy(self):
+        from jarvishep2.client import main
+
+        fake = [JarvisProcess(pid=99, command="Jarvis:Alpha")]
+        with mock.patch("jarvishep2.process_cleanup.list_jarvis_processes", return_value=fake), \
+             mock.patch("jarvishep2.process_cleanup.kill_jarvis_processes") as kill, \
+             mock.patch("sys.stdin", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err, \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["kill", "Alpha", "--no-force"]), 2)
+            self.assertIn("Jarvis kill Alpha --yes --no-force", err.getvalue())
+            self.assertEqual(main(["kill", "--yes"]), 2)
+            kill.assert_not_called()
+
+    def test_ps_json_can_select_one_scan_or_zp(self):
+        from jarvishep2.client import main
+
+        fake = [JarvisProcess(pid=99, command="Jarvis:Alpha"),
+                JarvisProcess(pid=98, command="Jarvis-Worker-0:Alpha"),
+                JarvisProcess(pid=97, command="Jarvis-FileOperation")]
+        with mock.patch("jarvishep2.process_cleanup.list_jarvis_processes", return_value=fake):
+            for refs, pids in (([], {97, 98, 99}), (["Alpha"], {98, 99}), (["ZP"], {97})):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main(["ps", *refs, "--json"]), 0)
+                groups = json.loads(out.getvalue())["groups"]
+                self.assertEqual({p["pid"] for g in groups for p in g["processes"]}, pids)
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["ps", "missing", "--json"]), 2)
+            self.assertFalse(json.loads(out.getvalue())["ok"])
 
     def test_kill_yes_skips_confirm(self) -> None:
         from jarvishep2.client import main

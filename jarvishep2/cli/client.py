@@ -9,8 +9,11 @@ Help chrome lives in ``jarvishep2.cli.help``, project tools in
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
+import shlex
 import sys
 from typing import Any
 
@@ -181,7 +184,8 @@ def dispatch_refs(*, as_json: bool = False) -> int:
                           "framework": [asdict(item) for item in FRAMEWORK_REFERENCES],
                           "samplers": [asdict(item) for item in SAMPLER_REFERENCES]}, indent=2))
     else:
-        sys.stdout.write(f"{render_logo_with_version()}\n\n{render_references()}")
+        color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+        sys.stdout.write(f"{render_logo_with_version(color=color)}\n\n{render_references()}")
     return EXIT_OK
 
 
@@ -204,7 +208,7 @@ def dispatch_version(*, as_json: bool = False) -> int:
         from rich.table import Table
         from rich.text import Text
 
-        color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
         buffer = StringIO()
         console = Console(file=buffer, force_terminal=color, color_system="truecolor" if color else None)
         logo = render_logo_with_version(color=color)
@@ -531,7 +535,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if intent == "ps":
         from jarvishep2.process_cleanup import list_running_jarvis_cli
 
-        return int(list_running_jarvis_cli(getattr(args, "scan_ref", None)))
+        return int(list_running_jarvis_cli(args.scan_ref, as_json=args.ps_json))
     if intent == "kill":
         from jarvishep2.process_cleanup import kill_running_jarvis_cli
 
@@ -604,7 +608,8 @@ def _emit_json_usage(argv: list[str], message: str) -> None:
             example="Jarvis validate path/to/task.yaml --json", as_json=True,
         )
     else:
-        print(json.dumps({"ok": False, "error": {"code": "usage_error", "message": message}}))
+        print(json.dumps({"ok": False, "command": argv[0], "exit_code": EXIT_USAGE,
+                          "error": {"code": "usage_error", "message": message}}))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -638,8 +643,16 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_USAGE
         normalized = normalize_argv(raw)
         command = _command_token(normalized)
+        wants_json = any(t == "--json" or t.startswith("--json=") for t in normalized)
         if command is not None and command not in _SUBCOMMANDS:
-            print(f"Unknown command {command!r}. See Jarvis -h.", file=sys.stderr)
+            message = f"Unknown command {command!r}."
+            if command.lower().endswith((".yaml", ".yml")):
+                message += f" To run a task, use Jarvis run {shlex.quote(command)}."
+            message += " See Jarvis -h."
+            if wants_json:
+                _emit_json_usage(normalized, message)
+            else:
+                print(message, file=sys.stderr)
             return EXIT_USAGE
         # Dependency CLI tails are opaque. For HEP commands detect legacy intent
         # conflicts before argparse rejects flags placed after the subcommand.
@@ -652,7 +665,7 @@ def main(argv: list[str] | None = None) -> int:
                 modes.add(command)
             if len(modes) > 1:
                 message = _mode_conflict_message(sorted(modes))
-                if any(t == "--json" or t.startswith("--json=") for t in normalized) and normalized[0] in {"validate", "monitor", "redis"}:
+                if wants_json:
                     _emit_json_usage(normalized, message)
                 else:
                     print(message, file=sys.stderr)
@@ -681,11 +694,13 @@ def main(argv: list[str] | None = None) -> int:
             from jarvishep2.cli.sampler import dispatch_sampler
 
             return dispatch_sampler(normalized[1:])
+        diagnostics = io.StringIO()
         try:
-            args = build_parser().parse_args(normalized)
+            with contextlib.redirect_stderr(diagnostics) if wants_json else contextlib.nullcontext():
+                args = build_parser().parse_args(normalized)
         except SystemExit as exc:
-            if exc.code and any(t == "--json" or t.startswith("--json=") for t in normalized) and normalized[0] in {"validate", "monitor", "redis"}:
-                _emit_json_usage(normalized, f"Invalid arguments; see Jarvis {normalized[0]} --help.")
+            if exc.code and wants_json:
+                _emit_json_usage(normalized, diagnostics.getvalue().strip())
                 return EXIT_USAGE
             raise
         status = dispatch(args)

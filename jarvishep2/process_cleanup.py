@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -831,16 +832,19 @@ def print_scan_processes(
     )
 
 
-def confirm_kill(count: int, *, yes: bool = False) -> bool:
+def confirm_kill(count: int, *, yes: bool = False, scan_ref: str = "", force: bool = True) -> bool:
     """Ask the user before killing. ``--yes`` skips the prompt."""
     if count <= 0:
         return False
     if yes:
         return True
     if not sys.stdin.isatty():
+        argv = ["Jarvis", "kill", scan_ref, "--yes"]
+        if not force:
+            argv.append("--no-force")
         print(
-            "Refusing to kill without confirmation in non-interactive mode; "
-            "re-run with: Jarvis kill --yes",
+            "Refusing to kill without confirmation in non-interactive mode. "
+            f"To confirm, run {shlex.join(argv)}",
             file=sys.stderr,
         )
         return False
@@ -941,11 +945,32 @@ def kill_jarvis_processes(
     }
 
 
-def list_running_jarvis_cli(scan_ref: str | None = None) -> int:
+def list_running_jarvis_cli(scan_ref: str | None = None, *, as_json: bool = False) -> int:
     """``Jarvis ps [R#|ZP]`` — inspect one scan or unscoped processes."""
     procs = list_jarvis_processes()
     scans = list_active_scans(procs)
     zombies = list_zombie_processes(procs)
+    if as_json:
+        groups = list(scans)
+        if zombies:
+            groups.append(JarvisScan(reference=ZP_REFERENCE, name=ZP_LABEL, processes=tuple(zombies)))
+        if scan_ref:
+            if scan_ref.strip().upper() == ZP_REFERENCE:
+                groups = [group for group in groups if group.reference == ZP_REFERENCE]
+            else:
+                try:
+                    groups = [resolve_scan_reference(scan_ref, scans)]
+                except ValueError as exc:
+                    print(json.dumps({"ok": False, "error": {"message": str(exc)}}))
+                    return 2
+        print(json.dumps({"ok": True, "command": "ps", "groups": [
+            {"reference": group.reference, "scan_name": group.name,
+             "control_pid": _control_pid_for_processes(group.processes),
+             "processes": [{"pid": p.pid, "role": _process_role_and_detail(p, group.name)[0],
+                            "owner": _owner_name(p.uid)} for p in group.processes]}
+            for group in groups
+        ]}))
+        return 0
     if not scan_ref:
         print_scan_table(scans, zombies)
         return 0
@@ -975,6 +1000,9 @@ def kill_running_jarvis_cli(
     force: bool = True,
 ) -> int:
     """``Jarvis kill [R#|ZP]`` — terminate one scan or unscoped processes."""
+    if not scan_ref and (yes or not force):
+        print("Specify a scan to stop. Use Jarvis ps to choose a target.", file=sys.stderr)
+        return 2
     procs = list_jarvis_processes()
     scans = list_active_scans(procs)
     zombies = list_zombie_processes(procs)
@@ -996,7 +1024,7 @@ def kill_running_jarvis_cli(
             print(f"Skipping {skipped} ZP process(es) owned by other users ({owners}).")
         if not targets:
             print("None of the ZP processes belong to you; only their owner or root can stop them.")
-            return 0
+            return 1
         scan = None
         print_zombie_processes(targets, kill_warning=True)
     else:
@@ -1023,9 +1051,9 @@ def kill_running_jarvis_cli(
             print(f"Note: you are root and are stopping a scan owned by {', '.join(others)}.")
     if not targets:
         return 0
-    if not confirm_kill(len(targets), yes=yes):
-        print("Aborted.")
-        return 0
+    if not confirm_kill(len(targets), yes=yes, scan_ref=scan_ref, force=force):
+        print("Aborted. No signals sent.", file=sys.stderr)
+        return 2
     result = kill_jarvis_processes(targets, force=force)
     print(
         "kill: "
