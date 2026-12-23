@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Honor Opera module selections during scans and Profile1D reevaluation.
+  A skipped call leaves observables and unit provenance untouched.
 - Remove `Operas.Modules[].timeout_sec` and its background thread. Delete
   this field from existing cards. Workers wait for each Opera call to finish.
   Calculator and `Jarvis check` timeouts are unchanged.

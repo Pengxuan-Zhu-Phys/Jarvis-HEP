@@ -50,6 +50,40 @@ class ResolveOperatorTests(unittest.TestCase):
 
 
 class OperasModuleBridgeTests(unittest.TestCase):
+    def test_selection_uses_current_values_and_skips_before_dispatch(self):
+        from jarvishep2.runtime.worker import Worker
+        from jarvishep2.workflow import build_opera_execution_plan
+
+        worker = Worker(0, {}, {})
+        cfg = dict(name="Egg", operator="jarvishep2.testing.eggbox.eggbox2d_numpy",
+                   selection="x > threshold", output=[dict(name="z", entry="z")])
+        module = OperasModule("Egg", cfg)
+        worker._operas = {"Egg": module}
+        sample = Sample.from_params({"x": 0.15, "y": 0.2})
+        sample.enable_units("test")
+        sample.merge_observables({"threshold": 0.8, "masses": [1.0]})
+        units = sample.info["unit_execution"]["observable_units"]
+        units["/masses"] = "GeV"
+        sample.execution_plan = build_opera_execution_plan([cfg], include_likelihood=False)
+        worker._run_layer(sample.execution_plan, sample)
+        self.assertNotIn("z", sample.observables)
+        self.assertEqual(units, {"/masses": "GeV"})
+        sample.merge_observables({"threshold": 0.1})
+        worker._get_executor()._rerun_physics_pipeline(sample)
+        self.assertIn("z", sample.observables)
+        self.assertEqual(units, {})
+
+    def test_direct_selection_boolean_and_missing_variable(self):
+        from jarvishep2.sampling.sampling_utils import BoolConversionError
+
+        cfg = dict(operator="jarvishep2.testing.eggbox.eggbox2d_numpy", output=[dict(name="z")])
+        values = {"x": 0.15, "y": 0.2}
+        for flag in (True, False):
+            module = OperasModule("Egg", dict(cfg, selection=flag))
+            self.assertEqual("z" in module.execute(values, {}), flag)
+        with self.assertRaisesRegex(BoolConversionError, "Egg"):
+            OperasModule("Egg", dict(cfg, selection="missing > 0")).execute(values, {})
+
     def test_module_importlib_operator_still_works(self) -> None:
         module = OperasModule(
             "TrivialEggbox",

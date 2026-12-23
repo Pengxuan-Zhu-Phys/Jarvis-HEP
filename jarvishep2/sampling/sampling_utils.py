@@ -56,6 +56,30 @@ def evaluate_selection(
         ) from exc
 
 
+def evaluate_module_selection(
+    selection: str | bool | None,
+    sample_info: Mapping[str, Any],
+    observables: Mapping[str, Any],
+    *,
+    context: ExpressionContext | None,
+    kind: str,
+    name: str,
+) -> bool:
+    """Evaluate a module gate against the latest upstream values."""
+    if isinstance(selection, bool):
+        return selection
+    if not selection or not selection.strip():
+        return True
+    params = sample_info.get("params")
+    values = dict(params) if isinstance(params, Mapping) else {}
+    if isinstance(observables, Mapping):
+        values.update(observables)
+    try:
+        return evaluate_selection(selection, values, context=context)
+    except BoolConversionError as exc:
+        raise BoolConversionError(f"{kind} selection for '{name}' failed: {exc}") from exc
+
+
 def map_u_to_physical(u_coords, variables: list[Variable]) -> dict[str, float]:
     """Distribution-only mapping (no derive). Prefer :class:`MapperPipeline.map`.
 

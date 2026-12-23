@@ -451,12 +451,15 @@ class SampleExecutor:
         module = worker._operas.get(step_name)
         if module is None:
             raise KeyError(f"unknown opera module '{step_name}'")
-        if sample.info.get("unit_execution") is not None and not module.units_enabled:
-            sample.invalidate_mutable_unit_sources()
         try:
+            if not module.should_run(sample.observables, sample.info):
+                return
+            if sample.info.get("unit_execution") is not None and not module.units_enabled:
+                sample.invalidate_mutable_unit_sources()
             updated = module.execute_result(
                 sample.observables,
                 sample.info,
+                selection_checked=True,
                 sample_logger=sample.child_logger(
                     module=f"{sample.info.get('logger_name', f'Sample@{sample.uuid}')} (Operas:{step_name})"
                 ),

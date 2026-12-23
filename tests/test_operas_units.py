@@ -58,6 +58,12 @@ def sample():
     return s
 
 
+def test_skipped_unit_operator_does_not_bind_inputs_or_record_a_call():
+    module = OperasModule("Limit", module_config(selection=False))
+    result = module.execute_result({}, {})
+    assert result == OperaResult({})
+
+
 def test_equivalent_units_and_original_records(subtests):
     for mode, operator in [("call", "limit"), ("acall", "limit"), ("acall", "alimit")]:
         for value, unit in [(200.0, "GeV"), (0.2, "TeV"), (200000.0, "MeV")]:

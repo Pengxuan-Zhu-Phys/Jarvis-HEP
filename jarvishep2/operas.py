@@ -24,6 +24,7 @@ from jarvishep2.expression import (
 from jarvishep2.operas_units import (
     OperaResult, UnitBridgeError, enabled, prepare_plan, entry_pointer, read_entry,
 )
+from jarvishep2.sampling.sampling_utils import evaluate_module_selection
 
 
 def _resolve_dotted_callable(path: str) -> Callable[..., Any]:
@@ -218,6 +219,7 @@ class OperasModule:
         self.yaml_path = yaml_path
         self.config = dict(config)
         self.operator = str(config["operator"])
+        self.selection = config.get("selection")
         self.input = list(config.get("input", []) or [])
         self.output = list(config.get("output", []) or [])
         self.kwargs = dict(config.get("kwargs", {}) or {})
@@ -234,7 +236,7 @@ class OperasModule:
 
             expression_context = (
                 build_operas_expression_context(required=True)
-                if expression_uses_operas_function(self.input)
+                if expression_uses_operas_function(self.input) or expression_uses_operas_function(self.selection)
                 else ExpressionContext()
             )
         self._expression_context = expression_context
@@ -360,10 +362,19 @@ class OperasModule:
                                         else _resolve_entry(payload, src_key))
         return payload
 
-    def execute_result(self, observables, sample_info, *, sample_logger=None) -> OperaResult:
+    def should_run(self, observables, sample_info) -> bool:
+        return self.selection is None or evaluate_module_selection(
+            self.selection, sample_info, observables,
+            context=self._expression_context, kind="Opera", name=self.name,
+        )
+
+    def execute_result(self, observables, sample_info, *, sample_logger=None,
+                       selection_checked=False) -> OperaResult:
         """Independent per-call envelope; only the Worker commits its contents."""
+        if not selection_checked and not self.should_run(observables, sample_info):
+            return OperaResult({})
         if not self.units_enabled:
-            return OperaResult(self.execute(observables, sample_info, sample_logger=sample_logger))
+            return OperaResult(self._execute_plain(observables, sample_info, sample_logger=sample_logger))
         self.preload()
         plan = self._unit_plan
         logger = sample_logger if sample_logger is not None else self._sample_logger(sample_info)
@@ -446,8 +457,9 @@ class OperasModule:
         module-global logger.  It is forwarded to Jarvis-Operas NumPy
         implementations under their established ``logger`` keyword.
         """
-        if self.units_enabled:
-            return self.execute_result(observables, sample_info, sample_logger=sample_logger).values
+        return self.execute_result(observables, sample_info, sample_logger=sample_logger).values
+
+    def _execute_plain(self, observables, sample_info, *, sample_logger):
         if self._func is None:
             self.preload()
         assert self._func is not None
