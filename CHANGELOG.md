@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Recheck the Calculator wait allowance for outstanding samples when a
+  concurrent reader delivers part of a nested sampling batch at timeout.
 - Defer a failed Sample's final submission to the next management tick when
   the archive is full, keeping the manager responsive and the attempt tracked.
 - Let managed feedback samplers resume after temporary pauses without consuming

@@ -151,6 +151,35 @@ class FeedbackSamplerUnitTests(unittest.TestCase):
                 pool._wait_feedback(["missing"], pool._register_waiters(["missing"]))
         pool.close()
 
+    def test_pool_rechecks_remaining_waiters_after_concurrent_dispatch(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from jarvishep2.runtime.dispatch_wait import DispatchWait
+        from jarvishep2.sampling.redis_evaluation_pool import RedisEvaluationPool
+
+        queue = make_fakeredis_queue()
+        pool = RedisEvaluationPool(queue, build_sample=mock.Mock())
+        futures = pool._register_waiters(["a", "b", "c"])
+        queue.publish_feedback({"uuid": "a", "logL": -1.0})
+        queue.publish_feedback({"uuid": "c", "logL": -3.0})
+
+        def remaining(pending):
+            if pending == {"a", "b"}:
+                # C's reader also dispatches A during the batch's deadline check.
+                other = thread.submit(pool._wait_feedback, ["c"], futures[2:])
+                self.assertEqual(other.result(timeout=2), [-3.0])
+                return -0.1
+            if pending == {"b"}:
+                # Only B still has Calculator wait credit.
+                queue.publish_feedback({"uuid": "b", "logL": -2.0})
+            return 1.0
+
+        with ThreadPoolExecutor(1) as thread, mock.patch.object(
+            DispatchWait, "remaining", side_effect=remaining
+        ):
+            self.assertEqual(pool._wait_feedback(["a", "b"], futures[:2]), [-1.0, -2.0])
+        self.assertFalse(pool._waiters)
+        pool.close()
+
     def test_unmatched_feedback_is_logged(self) -> None:
         queue = make_fakeredis_queue()
         sampler = _ToyFeedbackSampler()

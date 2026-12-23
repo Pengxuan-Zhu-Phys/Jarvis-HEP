@@ -335,16 +335,19 @@ class RedisEvaluationPool:
                 remaining = wait.remaining(pending)
                 if self._pump_lock.acquire(blocking=remaining <= 0):
                     try:
-                        if all(self._waiter_done(uid) for uid in pending):
-                            break
                         if remaining <= 0:
+                            # Another reader may have dispatched part of this
+                            # batch. Recompute credits outside the lock for
+                            # just the remaining UUIDs before declaring expiry.
+                            if any(self._waiter_done(uid) for uid in pending):
+                                continue
                             record = self.redis.pull_feedback(block=False)
                             if record is None:
                                 raise TimeoutError(
                                     f"RedisEvaluationPool timed out with {len(pending)} pending"
                                 )
                             self._dispatch_feedback(record)
-                        else:
+                        elif not all(self._waiter_done(uid) for uid in pending):
                             self._pump_one_feedback(
                                 timeout=max(1, min(5, int(remaining)))
                             )
