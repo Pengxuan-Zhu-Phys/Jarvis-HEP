@@ -445,7 +445,7 @@ class CheckModulesColumnTests(unittest.TestCase):
         self.assertEqual(cols, ["m0", "m12"])
 
     def test_columns_from_csv_headers_when_no_variables(self) -> None:
-        cols = coordinate_columns_for_check_modules({}, ["uuid", "a", "b"])
+        cols = coordinate_columns_for_check_modules({}, ["uuid", "a", "b", "_jarvis_units"])
         self.assertEqual(cols, ["a", "b"])
 
     def test_build_u_coords_order(self) -> None:

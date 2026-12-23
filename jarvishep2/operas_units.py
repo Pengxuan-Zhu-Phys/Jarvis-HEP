@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 DATABASE_KEY = "_jarvis_units"
-RESULT_KEY = "unit_execution"
 BRIDGE_VERSION = 1
 
 
@@ -198,8 +197,7 @@ def static_issues(config: Mapping[str, Any]) -> list[Any]:
                 )
             )
     if active:
-        # A collision anywhere in user-authored keys/names cannot be fixed by
-        # silently replacing the user's value when Archiver injects metadata.
+        # Keep the historical CSV audit key reserved on replay.
         def walk(value: Any, path: str) -> None:
             if isinstance(value, Mapping):
                 for k, v in value.items():
@@ -287,6 +285,25 @@ def digest(value: Any) -> str:
     ).hexdigest()
 
 
+def _binding_units(module, plan, contract):
+    """Yield column units known before evaluation. Skip nested records and formulas."""
+    for binding in module.get("input", []):
+        if "unit" not in binding:
+            continue
+        if "expression" in binding:
+            column = binding["expression"].strip()
+            if column.isidentifier():
+                yield column, binding["unit"]
+        else:
+            pointer = entry_pointer(binding.get("entry", binding["name"]))
+            if pointer.count("/") == 1:
+                yield pointer[1:].replace("~1", "/").replace("~0", "~"), binding["unit"]
+    outputs = contract.get("outputs", {})
+    for column, pointer in plan.output_bindings.items():
+        canonical = outputs.get(pointer, {}).get("unit")
+        yield column, plan.output_units.get(column, canonical)
+
+
 def execution_identity(config: Mapping[str, Any]) -> dict[str, Any] | None:
     active = [m for m in modules(config) if enabled(m)]
     if not active:
@@ -301,6 +318,8 @@ def execution_identity(config: Mapping[str, Any]) -> dict[str, Any] | None:
 
     owners: dict[tuple[int, str], str] = {}
     declarations = []
+    units: dict[str, str | None] = {}
+
     calculators = config.get("Calculators") or {}
     calc_modules = (
         specs(calculators, "Modules") if isinstance(calculators, Mapping) else []
@@ -333,7 +352,13 @@ def execution_identity(config: Mapping[str, Any]) -> dict[str, Any] | None:
             owners[key] = name
         if enabled(module):
             try:
-                declarations.append(plan_identity(prepare_plan(module)))
+                plan = prepare_plan(module)
+                declaration = plan_identity(plan)
+                declarations.append(declaration)
+                for column, unit in _binding_units(module, plan, declaration["contract"]):
+                    # Conflicting declarations cannot describe a whole column.
+                    if units.setdefault(column, unit) != unit:
+                        units[column] = None
             except UnitBridgeError as exc:
                 raise UnitBridgeError(
                     str(exc),
@@ -355,8 +380,9 @@ def execution_identity(config: Mapping[str, Any]) -> dict[str, Any] | None:
             code="JV2-UNIT-001",
         ) from exc
     return dict(
-        schema_version=1,
+        schema_version=2,
         mode="units",
         execution_identity=identity,
+        observable_units={k: v for k, v in units.items() if v is not None},
         identity_payload=payload,
     )

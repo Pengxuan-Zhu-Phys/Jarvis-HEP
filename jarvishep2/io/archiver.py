@@ -249,15 +249,6 @@ class ArchiveProcessor:
         self._last_flush = time.monotonic()
         return written
 
-    @staticmethod
-    def _attach_units(record, result):
-        from jarvishep2.operas_units import DATABASE_KEY, UnitBridgeError
-        state = result.get("unit_execution")
-        if state is not None:
-            if DATABASE_KEY in record:
-                raise UnitBridgeError(f"{DATABASE_KEY} is reserved", code="JV2-UNIT-005")
-            record[DATABASE_KEY] = state
-
     def _archive_one(self, result: Mapping[str, Any]) -> bool:
         uuid = str(result.get("uuid", "")).strip()
         if not uuid:
@@ -279,7 +270,6 @@ class ArchiveProcessor:
         record.pop("bucket_id", None)
         if self.store_samples and result.get("store_samples", True):
             self._archive_products(result, uuid, record)
-        self._attach_units(record, result)
         self.writer.add_record(record)
         self.records_written += 1
         return True

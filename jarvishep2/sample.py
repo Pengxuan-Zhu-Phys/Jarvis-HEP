@@ -344,6 +344,7 @@ class Sample:
     def to_info_dict(self) -> dict[str, Any]:
         """Result/monitor projection without live handles (invariant #8).
 
+        Unit sources belong to the live workflow. The scan owns the unit table.
         MCMC: ensure chain identity columns are present in the archived
         observables bag even when the physics mapper overwrote diagnostics.
         """
@@ -377,8 +378,6 @@ class Sample:
                 if key in self.info:
                     projection[key] = self.info[key]
         projection.pop("logger", None)
-        if "unit_execution" in self.info:
-            projection["unit_execution"] = copy.deepcopy(self.info["unit_execution"])
         if not self.info.get("store_samples", True):
             projection["store_samples"] = False
             for key in ("save_dir", "run_log", "staging_path", "product_list", "bucket_id", "bucket_dir", "bucket_name"):
@@ -657,8 +656,7 @@ class Sample:
         self._unit_lock = threading.RLock()
         self._unit_producer = threading.local()
         self._unit_layer_writes = {}
-        self.info["unit_execution"] = dict(schema_version=1, execution_identity=identity,
-                                            observable_units={}, calls=[], failures=[])
+        self.info["unit_execution"] = dict(execution_identity=identity, observable_units={})
         self._mirror_fields_to_info()
 
     def invalidate_unit(self, key: str) -> None:
@@ -712,8 +710,6 @@ class Sample:
             for name, unit in result.units.items():
                 if unit is not None:
                     state["observable_units"]["/" + pointer_token(name)] = unit
-            if result.call is not None:
-                state["calls"].append(copy.deepcopy(result.call))
 
     def invalidate_mutable_unit_sources(self) -> None:
         # Ordinary Python functions may mutate arrays/lists in place without a
@@ -757,11 +753,6 @@ class Sample:
         elif not self.info.get("failed_module") and self.execution_plan:
             last = self.execution_plan[-1]
             self.info["failed_module"] = str(getattr(last, "name", "") or "")
-        from jarvishep2.operas_units import UnitBridgeError
-        state = self.info.get("unit_execution")
-        if state is not None and isinstance(error, UnitBridgeError):
-            if not any(item.get("message") == str(error) for item in state["failures"]):
-                state["failures"].append(dict(module=self.info.get("failed_module"), **error.diagnostic()))
 
     def record_handoff(
         self,
@@ -871,7 +862,6 @@ class Sample:
                 "priority",
                 "sample_index",
                 "created_at",
-                "unit_execution",
             )
             if key in info
         }

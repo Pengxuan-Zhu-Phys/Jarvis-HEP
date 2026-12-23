@@ -207,20 +207,18 @@ def test_real_units_yaml_spawn_archive_and_resume(tmp_path, store, mode):
         assert row["rate_fb"] == pytest.approx(38.332)
         assert row["record"]["mass_received"] == pytest.approx(row["mass"] * 1000)
         assert row["record"]["unit"] == "pb"
-        assert row[DATABASE_KEY]["observable_units"] == {"/rate_fb": "fb"}
-        assert len(row[DATABASE_KEY]["calls"]) == 1
+        assert DATABASE_KEY not in row and "unit_execution" not in row
     manifest = json.loads((directory / "unit_execution.json").read_text())
-    assert all(
-        r[DATABASE_KEY]["execution_identity"] == manifest["execution_identity"]
-        for r in rows
-    )
+    assert manifest["observable_units"] == {"rate_fb": "fb", "mass": "TeV"}
+    assert "identity_payload" not in manifest
     exported = [row for file in sorted(directory.glob("samples*.csv")) for row in csv.DictReader(file.open())]
-    assert json.loads(exported[0][DATABASE_KEY]) == rows[0][DATABASE_KEY]
+    assert len(exported) == 4 and DATABASE_KEY not in exported[0]
     if not store:
         assert not (directory.parent / "SAMPLE").exists()
     from jarvishep2.runtime.checkpoint_store import load
     final = load(tmp_path / "checkpoints" / scan / "Random/checkpoint.sqlite")
     assert final["_archive_boundary"]["rows"] == 4
+    assert final["integrity"]["unit_execution"] == manifest["execution_identity"]
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
     _assert_unique_indices(_records(directory), 4)
@@ -237,6 +235,9 @@ def test_real_units_yaml_spawn_archive_and_resume(tmp_path, store, mode):
     assert json.loads((directory / "unit_execution.json").read_text()) == manifest
     tests = SimpleHDF5Writer(str(directory / "test/samples.hdf5")).read_records()
     assert tests and tests[0]["rate_fb"] == pytest.approx(0.038332)
+    check = json.loads((directory / "test/unit_execution.json").read_text())
+    assert check["batches"][0]["observable_units"]["rate_fb"] == "pb"
+    assert DATABASE_KEY not in tests[0]
 
 
 @pytest.mark.slow
@@ -353,7 +354,8 @@ def test_real_unit_shared_checkpoint_interrupt_resume(tmp_path, method):
         assert len(rows) == len({row["uuid"] for row in rows})
     assert rows[:len(rows_before)] == rows_before
     assert len(rows) > len(rows_before)
-    assert all(row[DATABASE_KEY]["execution_identity"] == identity for row in rows)
+    assert all(DATABASE_KEY not in row for row in rows)
+    assert manifest["observable_units"]["rate_fb"] == "fb"
     assert all(row["rate_fb"] == pytest.approx(38.332) for row in rows)
     if "progress" in after["sampler_state"]:
         assert after["sampler_state"]["progress"]["finished"]

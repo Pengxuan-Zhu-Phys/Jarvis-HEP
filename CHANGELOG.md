@@ -4,6 +4,12 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Store Opera column units once per scan in `DATABASE/unit_execution.json`.
+  Worker results, HDF5 rows and CSV exports omit the per-sample unit audit.
+  CSV replay ignores the old `_jarvis_units` column. Check batches keep their
+  own unit table in `DATABASE/test`. Resume checks the task and checkpoint
+  against the table without reading every row for units. Use a new scan
+  name for checkpoints created with the previous unit format.
 - Remove the retired `five` argument and duplicate EggBox scan from archive
   tests. Keep the restart assertion in the existing Factory test.
 - Stream Grid candidates and seek directly by index during checks, scans

@@ -335,6 +335,8 @@ class _ScanDriver:
         if not samples:
             raise RuntimeError("Jarvis check produced an empty sample list")
         samples = self._ensure_unique_check_identities(samples, start_from)
+        from jarvishep2.unit_runtime import publish_check_units
+        publish_check_units(database_dir, core.config, samples[0].sample_index)
         # DATABASE/test is kept across checks. Wait for this run's new rows.
         start_records = core._archiver_records_written()
         core.submit_samples(samples)

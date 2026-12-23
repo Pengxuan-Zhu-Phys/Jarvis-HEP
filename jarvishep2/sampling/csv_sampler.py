@@ -12,6 +12,7 @@ from typing import Any
 from jarvishep2.sampling.completion_sampler import CompletionSampler
 from jarvishep2.sampling.sampling_utils import evaluate_selection
 from jarvishep2.logging import get_jarvis_logger
+from jarvishep2.operas_units import DATABASE_KEY
 from jarvishep2.sample import Sample
 from jarvishep2.task_config import resolve_sampling_path
 from jarvishep2.sampling.sample_checkpoint import file_fingerprint
@@ -155,12 +156,15 @@ class CSVSampler(CompletionSampler):
         except ValueError:
             return text
 
+    def input_columns(self, fields, uuid_column):
+        # Older Jarvis exports contain a JSON audit column, never a parameter.
+        return [name for name in (self._selected_variables or fields)
+                if name != uuid_column and name != DATABASE_KEY]
+
     def _iter_records(self, rows=None, start=1) -> Iterator[dict[str, Any]]:
         uuid_idx = self._columns.get(self._uuid_column_resolved)
         selected_idx = []
-        for col in self._selected_variables or self._columns:
-            if col == self._uuid_column_resolved:
-                continue
+        for col in self.input_columns(self._columns, self._uuid_column_resolved):
             if col not in self._columns:
                 raise ValueError(f"CSV required column not found: {col}")
             selected_idx.append((col, self._columns[col]))

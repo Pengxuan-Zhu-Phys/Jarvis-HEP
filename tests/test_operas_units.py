@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import csv
-import json
 from pathlib import Path
 
 import numpy as np
@@ -161,7 +160,7 @@ def test_sources_alias_expression_conflict_and_overwrite():
         OperasModule("C", consumer).execute(s.observables, s.info)
     s.observables["stored_rate"] = s.observables["stored_rate"]
     assert "/stored_rate" not in s.info["unit_execution"]["observable_units"]
-    assert len(s.info["unit_execution"]["calls"]) == 1
+    assert "unit_execution" not in s.to_info_dict()
 
 
 def test_nullable_and_missing_projection_do_not_commit():
@@ -173,7 +172,7 @@ def test_nullable_and_missing_projection_do_not_commit():
         s.commit_opera_result(
             OperasModule("M", cfg).execute_result(s.observables, s.info)
         )
-    assert s.info["unit_execution"]["calls"] == []
+    assert not s.info["unit_execution"]["observable_units"]
     assert "limit" not in s.observables
 
 
@@ -241,7 +240,7 @@ def test_schema_accepts_only_opera_unit_fields():
     assert not validate_task_config(card).ok
 
 
-def test_all_archive_branches_keep_units(subtests, tmp_path_factory):
+def test_unit_tracking_stays_local_to_worker(subtests, tmp_path_factory):
     for store_samples in [False, True]:
         with subtests.test(store_samples=store_samples):
             tmp_path = tmp_path_factory.mktemp("case")
@@ -268,6 +267,8 @@ def test_all_archive_branches_keep_units(subtests, tmp_path_factory):
             )
             try:
                 row = s.to_info_dict()
+                assert "unit_execution" not in row
+                assert row["observables"]["limit"] == pytest.approx(38.332)
                 row["store_samples"] = store_samples
                 proc.ingest(row)
                 row = dict(
@@ -275,18 +276,51 @@ def test_all_archive_branches_keep_units(subtests, tmp_path_factory):
                     status="Failed",
                     observables={},
                     store_samples=store_samples,
-                    unit_execution=s.info["unit_execution"],
                 )
                 proc.ingest(row)
                 proc.flush_batch(force=True)
             finally:
                 writer.close()
             rows = SimpleHDF5Writer(str(path)).read_records()
-            assert len(rows) == 2 and all(r[DATABASE_KEY]["schema_version"] == 1 for r in rows)
-            assert rows[0][DATABASE_KEY]["observable_units"] == {"/limit": "fb"}
+            assert len(rows) == 2 and all(DATABASE_KEY not in r for r in rows)
+            assert rows[0]["raw"]["unit"] == "pb"
             convert_hdf5_to_csv(str(path))
             exported = list(csv.DictReader(path.with_suffix(".csv").open()))
-            assert json.loads(exported[0][DATABASE_KEY]) == rows[0][DATABASE_KEY]
+            assert DATABASE_KEY not in exported[0]
+
+
+def test_old_csv_audit_is_not_an_input(tmp_path):
+    from jarvishep2.check_modules import build_check_module_samples
+    from jarvishep2.sampling.csv_sampler import CSVSampler
+
+    path = tmp_path / "old.csv"
+    path.write_text("uuid,mass,_jarvis_units\nold,0.2,{}\n")
+    cfg = {"Sampling": {"Method": "CSV", "Bounds": {"path": str(path)}}}
+    sampler = CSVSampler()
+    sampler.set_config(cfg)
+    replay = sampler.propose_next()
+    with path.open() as stream:
+        rows = csv.DictReader(stream)
+        checked, = build_check_module_samples(
+            sampler=sampler, config=cfg, rows=list(rows), csv_fieldnames=rows.fieldnames
+        )
+    for point in (replay, checked):
+        assert point.uuid == "old"
+        assert point.opera_params == {"mass": 0.2}
+        point.enable_units("unit-id")
+        point.adopt_params(point.opera_params)
+        result = OperasModule("Limit", module_config()).execute(point.observables, point.info)
+        assert result["limit"] == pytest.approx(38.332)
+
+
+def test_conflicting_input_units_are_not_assigned_to_a_column():
+    other = module_config(
+        name="Other",
+        input=[dict(name="mass_GeV", expression="mass", unit="GeV")],
+        output=[dict(name="alternate", entry="value")],
+    )
+    cfg = {"Operas": {"Modules": [module_config(), other]}}
+    assert execution_identity(cfg)["observable_units"] == {"limit": "fb", "alternate": "pb"}
 
 
 def test_identity_changes_only_with_unit_semantics():
@@ -367,7 +401,7 @@ def test_reserved_mapper_field_remains_an_archivable_failure():
     s.record_failure(failure.value)
     result = s.to_info_dict()
     assert result["status"] == "Failed" and DATABASE_KEY not in result["observables"]
-    assert result["unit_execution"]["failures"][0]["code"] == "JV2-UNIT-005"
+    assert "unit_execution" not in result and "JV2-UNIT-005" in result["error"]
 
 
 def test_whole_bag_rebind_and_mutable_ordinary_stage_clear_sources():

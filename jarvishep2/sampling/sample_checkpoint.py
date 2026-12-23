@@ -117,6 +117,11 @@ def load_runtime(path: str, config: Mapping[str, Any], *, hydrate_cloud: bool = 
         payload = read_pickle(path)
     if payload.get("format") != FORMAT or payload.get("version") != VERSION:
         raise ValueError("unsupported sampler checkpoint format; use a fresh scan")
+    integrity = payload.get("integrity", {})
+    expected_units = (config.get("_unit_execution") or {}).get("execution_identity")
+    if not isinstance(integrity, Mapping) or integrity.get("unit_execution") != expected_units:
+        from jarvishep2.operas_units import UnitBridgeError
+        raise UnitBridgeError("checkpoint and unit manifest disagree", code="JV2-UNIT-004")
     if payload.get("config_id") != config_identity(config):
         raise ValueError("sampler checkpoint configuration differs from the current scan")
     if payload.get("method") != _method_name(config):

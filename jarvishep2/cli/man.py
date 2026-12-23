@@ -2531,7 +2531,7 @@ def _operas_page() -> dict[str, Any]:
             "• unit_policy: strict requires confirmed input sources; it is independent of validate --strict.\n"
             "• Unit entry: dot path or JSON Pointer; output entry '' preserves the canonical result.\n"
             "• validate checks structure; run/check preflight verifies registered JO contracts.\n"
-            "• DATABASE stores units/audit in _jarvis_units even with store_samples: false."
+            "• DATABASE/unit_execution.json maps columns to units once per scan. Jarvis check uses DATABASE/test/."
         ),
         "keys": keys,
         "examples": [_OPERAS_EXAMPLE],

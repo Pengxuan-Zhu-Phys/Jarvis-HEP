@@ -8,7 +8,8 @@ import pytest
 
 from jarvishep2.io.database import SimpleHDF5Writer
 from jarvishep2.operas_units import UnitBridgeError
-from jarvishep2.unit_runtime import preflight_units, publish_unit_manifest
+from jarvishep2.sampling.sample_checkpoint import load_runtime
+from jarvishep2.unit_runtime import preflight_units, publish_unit_manifest, publish_check_units
 
 
 @pytest.fixture
@@ -59,20 +60,12 @@ def _checkpoint(core, *, cursor=1):
     )
 
 
-def _row(core, index=0):
-    descriptor = core.config["_unit_execution"]
+def _row(index=0):
     return dict(
         uuid=f"u{index}",
         sample_index=index,
         status="Completed",
         rate=38.332,
-        _jarvis_units=dict(
-            schema_version=1,
-            execution_identity=descriptor["execution_identity"],
-            observable_units={"/rate": "fb"},
-            calls=[],
-            failures=[],
-        ),
     )
 
 
@@ -89,7 +82,7 @@ def test_semantic_changes_refuse_without_writing(core, change, monkeypatch):
     preflight_units(core)
     publish_unit_manifest(core)
     _checkpoint(core)
-    database = _database(core, [_row(core)])
+    database = _database(core, [_row()])
     original = database.read_bytes()
     mod = core.config["Operas"]["Modules"][0]
     if change == "unit":
@@ -144,7 +137,7 @@ def test_semantic_changes_refuse_without_writing(core, change, monkeypatch):
         "bad_manifest",
         "missing_checkpoint",
         "missing_checkpoint_without_rows",
-        "mixed_row",
+        "wrong_table",
         "bad_schema",
     ],
 )
@@ -152,19 +145,21 @@ def test_missing_or_mixed_identity_refuses(core, damage):
     preflight_units(core)
     publish_unit_manifest(core)
     _checkpoint(core)
-    row = _row(core)
+    row = _row()
     manifest = Path(core._unit_manifest_path)
     if damage == "missing_manifest":
         manifest.unlink()
-        core.config.pop("Operas")
     if damage == "bad_manifest":
         manifest.write_text("{}")
     if damage in {"missing_checkpoint", "missing_checkpoint_without_rows"}:
         Path(core.checkpoint_file()).unlink()
-    if damage == "mixed_row":
-        row["_jarvis_units"]["execution_identity"] = "other"
-    if damage == "bad_schema":
-        row["_jarvis_units"]["schema_version"] = 2
+    if damage in {"wrong_table", "bad_schema"}:
+        value = json.loads(manifest.read_text())
+        if damage == "wrong_table":
+            value["observable_units"]["rate"] = "pb"
+        else:
+            value["schema_version"] = 99
+        manifest.write_text(json.dumps(value))
     has_rows = damage != "missing_checkpoint_without_rows"
     path = _database(core, [row]) if has_rows else None
     before = path.read_bytes() if path else None
@@ -180,30 +175,67 @@ def test_unit_resume_identity_applies_to_every_builtin_sampler(core, subtests):
 
     preflight_units(core)
     publish_unit_manifest(core)
-    _database(core, [_row(core)])
+    _database(core, [_row()])
     for spec in builtin_specs():
         with subtests.test(method=spec.name):
             core.config["Sampling"]["Method"] = spec.name
             _checkpoint(core)
             preflight_units(core, resume=True)
+            load_runtime(core.checkpoint_file(), core.config)
 
             payload = load(core.checkpoint_file())
             payload["integrity"]["unit_execution"] = "other"
             publish(core.checkpoint_file(), payload, payload.pop("_archive_boundary"))
             with pytest.raises(UnitBridgeError, match="checkpoint and unit manifest disagree"):
-                preflight_units(core, resume=True)
+                load_runtime(core.checkpoint_file(), core.config)
 
 
-def test_resume_verifies_rows_above_the_checkpoint_cursor(core):
-    # DATABASE is append-only: rows past the cursor stay and are checked too.
+def test_missing_manifest_and_removed_units_still_rejected_by_checkpoint(core):
     preflight_units(core)
     publish_unit_manifest(core)
-    _checkpoint(core, cursor=1)
-    _database(
-        core, [_row(core), dict(uuid="stale", sample_index=1, status="Completed")]
-    )
-    with pytest.raises(UnitBridgeError, match="unverified/mixed"):
-        preflight_units(core, resume=True)
+    _checkpoint(core)
+    Path(core._unit_manifest_path).unlink()
+    core.config.pop("Operas")
+    preflight_units(core, resume=True)
+    with pytest.raises(UnitBridgeError, match="JV2-UNIT-004"):
+        load_runtime(core.checkpoint_file(), core.config)
+
+
+def test_failed_worker_row_needs_no_units_or_row_scan(core, monkeypatch):
+    preflight_units(core)
+    publish_unit_manifest(core)
+    _database(core, [_row(), dict(uuid="retired", sample_index=1, status="Failed")])
+    _checkpoint(core, cursor=2)
+    monkeypatch.setattr("jarvishep2.io.database._open_hdf5_readonly",
+                        lambda *a, **kw: pytest.fail("scanned HDF5 for units"))
+    preflight_units(core, resume=True)
+    load_runtime(core.checkpoint_file(), core.config)
+
+
+def test_unit_table_uses_declared_or_canonical_units_without_guessing_expressions(core):
+    mod = core.config["Operas"]["Modules"][0]
+    mod["input"] = [dict(name="mass_GeV", expression="mass * 1000", unit="GeV")]
+    mod["output"] += [dict(name="canonical", entry="value"), dict(name="raw", entry="")]
+    preflight_units(core)
+    publish_unit_manifest(core)
+    table = json.loads(Path(core._unit_manifest_path).read_text())
+    assert table["observable_units"] == {"rate": "fb", "canonical": "pb"}
+    assert "identity_payload" not in table
+
+
+def test_check_units_append_only_on_unit_change(core, tmp_path):
+    check = tmp_path / "DATABASE" / "test"
+    preflight_units(core, check=True)
+    publish_check_units(check, core.config, 0)
+    publish_check_units(check, core.config, 10)
+    core.config["Operas"]["Modules"][0]["output"][0]["unit"] = "pb"
+    preflight_units(core, check=True)
+    publish_check_units(check, core.config, 20)
+    batches = json.loads((check / "unit_execution.json").read_text())["batches"]
+    assert [(b["first_sample_index"], b["observable_units"]["rate"]) for b in batches] == [
+        (0, "fb"), (20, "pb")
+    ]
+    assert not (check.parent / "unit_execution.json").exists()
 
 
 def test_explicit_fresh_can_replace_unit_policy_and_manifest(core):

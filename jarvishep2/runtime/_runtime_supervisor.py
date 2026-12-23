@@ -109,13 +109,6 @@ class _RuntimeSupervisor:
                     exc,
                 )
         if core._resume_policy == "resume":
-            if not core.config.get("_unit_execution") and not os.path.exists(
-                os.path.join(os.path.dirname(db_path), "unit_execution.json")
-            ):
-                # A historical file may have required read-only recovery before
-                # its missing unit marker could be diagnosed. Never reuse it.
-                preflight_units(core, resume=True,
-                                check=bool(core.config.get("_check_modules_sample_layout")))
             core._load_persisted_database_state(os.path.dirname(db_path))
         # Preflight remains before command setup, Redis, Workers, and Archiver,
         # while init_logger above ensures all outcomes reach core.log.

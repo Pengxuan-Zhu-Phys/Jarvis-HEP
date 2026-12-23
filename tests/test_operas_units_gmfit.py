@@ -164,6 +164,8 @@ def test_gmfit_three_units_through_real_worker_and_database(tmp_path):
     rows = SimpleHDF5Writer(str(database)).read_records()
     assert len(rows) == 1
     row = rows[0]
+    assert "_jarvis_units" not in row
+    units = json.loads(database.with_name("unit_execution.json").read_text())["observable_units"]
     canonical = row["gev_canonical"]
     for tag in ("gev", "tev", "mev"):
         actual = row[tag + "_canonical"]
@@ -177,7 +179,7 @@ def test_gmfit_three_units_through_real_worker_and_database(tmp_path):
         record = actual["quantities"]["xs_ggH"]
         assert record["unit"] == "pb"
         assert row[tag + "_xs_fb"] == pytest.approx(1000 * record["value"], rel=1e-13)
-        assert row["_jarvis_units"]["observable_units"]["/" + tag + "_xs_fb"] == "fb"
+        assert units[tag + "_xs_fb"] == "fb"
     assert row["mismatch_canonical"]["ready"] == 0
     assert row["mismatch_canonical"]["loglike"] is None
     assert "disagree" in row["mismatch_canonical"]["diagnostics"][0]["message"]
@@ -190,4 +192,4 @@ def test_gmfit_three_units_through_real_worker_and_database(tmp_path):
             exported = list(csv.DictReader(stream))
     finally:
         csv.field_size_limit(previous_limit)
-    assert json.loads(exported[0]["_jarvis_units"]) == row["_jarvis_units"]
+    assert "_jarvis_units" not in exported[0]

@@ -451,28 +451,19 @@ class SampleExecutor:
         module = worker._operas.get(step_name)
         if module is None:
             raise KeyError(f"unknown opera module '{step_name}'")
-        try:
-            if not module.should_run(sample.observables, sample.info):
-                return
-            if sample.info.get("unit_execution") is not None and not module.units_enabled:
-                sample.invalidate_mutable_unit_sources()
-            updated = module.execute_result(
-                sample.observables,
-                sample.info,
-                selection_checked=True,
-                sample_logger=sample.child_logger(
-                    module=f"{sample.info.get('logger_name', f'Sample@{sample.uuid}')} (Operas:{step_name})"
-                ),
-            )
-            sample.commit_opera_result(updated)
-        except Exception as exc:
-            state = sample.info.get("unit_execution")
-            if state is not None:
-                from jarvishep2.operas_units import UnitBridgeError
-                diagnostic = (exc.diagnostic() if isinstance(exc, UnitBridgeError)
-                              else dict(code="JV2-UNIT-003", message=str(exc)))
-                state["failures"].append(dict(module=step_name, **diagnostic))
-            raise
+        if not module.should_run(sample.observables, sample.info):
+            return
+        if sample.info.get("unit_execution") is not None and not module.units_enabled:
+            sample.invalidate_mutable_unit_sources()
+        updated = module.execute_result(
+            sample.observables,
+            sample.info,
+            selection_checked=True,
+            sample_logger=sample.child_logger(
+                module=f"{sample.info.get('logger_name', f'Sample@{sample.uuid}')} (Operas:{step_name})"
+            ),
+        )
+        sample.commit_opera_result(updated)
 
     def _run_likelihood(self, sample: Sample) -> None:
         worker = self._worker

@@ -249,17 +249,22 @@ there is no card migration. Adding any unit enables JO processing. Optional
 `unit_policy: strict` requires confirmed sources for supplied contracted values.
 Dimensionless units use the string `"1"`.
 
-Unit-enabled entries accept dot paths or JSON Pointers; output `entry: ""`
-preserves a separate canonical result. Numeric projections do not rewrite its
-unit, record ID or provenance. DATABASE adds `_jarvis_units` with source units
-and per-call audit, including with `store_samples: false`. A downstream Opera
-must enable unit processing to consume the recorded units automatically.
+Unit-enabled entries accept dot paths or JSON Pointers. Output `entry: ""`
+keeps the original record, including its unit, ID and provenance. Within a
+sample, downstream unit-enabled Operas can use the current output units.
 
-Unit-enabled scans support checkpoint resume with Grid, Random, CSV and Bridson.
-Changing unit bindings, policy, contract or JO version refuses resume. Other
-samplers support fresh unit execution; their unit-enabled resume is rejected.
-`Jarvis check` appends independent test batches. Validate checks unit syntax;
-run/check preflight verifies the actual registered contract before evaluation.
+Each unit-enabled scan writes one `outputs/<scan>/DATABASE/unit_execution.json`.
+Its `observable_units` table maps columns to declared units, for example
+`{"mass": "TeV", "rate_fb": "fb"}`. It includes canonical output units when
+no conversion is requested. Conflicting declarations and compound input
+expressions do not establish a column unit. HDF5 and CSV rows omit the unit
+audit. CSV replay ignores the old `_jarvis_units` column.
+
+Resume checks the unit table and checkpoint against the current YAML,
+registered contracts and Jarvis-Operas version. Start a new scan name for
+older unit-enabled checkpoints. `Jarvis check` keeps a separate table in
+`DATABASE/test/unit_execution.json`, with the first sample index of each
+change in unit configuration.
 See [Units](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/package/units/).
 
 ## CLI workflow

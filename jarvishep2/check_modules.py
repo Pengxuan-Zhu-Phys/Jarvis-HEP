@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from jarvishep2.database import SimpleHDF5Writer
+from jarvishep2.operas_units import DATABASE_KEY
 from jarvishep2.sample import Sample
 from jarvishep2.sampling.csv_sampler import CSVSampler
 from jarvishep2.Sampling.variables import load_variables
@@ -137,7 +138,7 @@ def coordinate_columns_for_check_modules(
     config: Mapping[str, Any],
     csv_fieldnames: Sequence[str] | None,
 ) -> list[str]:
-    """Infer u-coord CSV columns from Sampling.Variables, else CSV headers minus uuid."""
+    """Use Sampling.Variables or CSV data columns without internal metadata."""
     try:
         variables = load_variables(config)
         names = [str(var.name) for var in variables if str(getattr(var, "name", "")).strip()]
@@ -146,7 +147,7 @@ def coordinate_columns_for_check_modules(
     except Exception:
         pass
     if csv_fieldnames:
-        return [name for name in csv_fieldnames if str(name).strip() and str(name) != "uuid"]
+        return [name for name in csv_fieldnames if str(name).strip() not in ("", "uuid", DATABASE_KEY)]
     return ["x", "y"]
 
 
@@ -168,7 +169,7 @@ def _build_csv_replay_check_samples(
     fieldnames = csv_fieldnames or (list(rows[0]) if rows else [])
     fields = [name.strip() for name in fieldnames if name.strip()]
     uuid_column = sampler._resolve_uuid_column(fields)
-    columns = [name for name in (sampler._selected_variables or fields) if name != uuid_column]
+    columns = sampler.input_columns(fields, uuid_column)
 
     samples: list[Sample] = []
     for row in rows:
