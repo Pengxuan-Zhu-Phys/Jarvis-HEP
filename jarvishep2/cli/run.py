@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shlex
 import sys
 
@@ -16,26 +18,29 @@ from jarvishep2.run_outcome import (
     RunOutcome,
 )
 
-def _log_outcome(outcome: RunOutcome) -> None:
+def _log_outcome(outcome: RunOutcome) -> str:
     """Write the final run summary through the configured process logger."""
     logger = get_jarvis_logger("core")
     ncall = None
     if isinstance(outcome.extras, dict):
         ncall = outcome.extras.get("ncall")
     ncall_bit = f" ncall={ncall}" if ncall is not None else ""
-    logger.warning(
+    summary = (
         f"RunOutcome status={outcome.status} "
         f"submitted={outcome.submitted} completed={outcome.completed} "
         f"failed={outcome.failed} archived={outcome.archived}"
         f"{ncall_bit} "
-        f"exit={outcome.exit_code}",
+        f"exit={outcome.exit_code}"
     )
+    log = logger.warning if outcome.exit_code else logger.info
+    log(summary)
     if outcome.error:
         logger.error(
             "RunOutcome error_type=%s error=%s",
             outcome.error_type,
             outcome.error,
         )
+    return summary
 
 
 def _manual_navigation(code: str) -> dict[str, object]:
@@ -263,6 +268,23 @@ def dispatch_convert(task_yaml: str) -> int:
     return EXIT_RUN_FAILED
 
 
+@contextlib.contextmanager
+def _runtime_output():
+    """Reserve stdout for the final JSON, including when a child inherits fd 1."""
+    saved = None
+    if sys.stdout is sys.__stdout__ and sys.stdout.fileno() == 1:
+        sys.stdout.flush()
+        saved = os.dup(1)
+        os.dup2(2, 1)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if saved is not None:
+            os.dup2(saved, 1)
+            os.close(saved)
+
+
 def dispatch_run(
     task_yaml: str,
     *,
@@ -275,86 +297,91 @@ def dispatch_run(
     strict: bool = False,
     skip_library_installation: bool = False,
     check_timeout: float | None = None,
+    as_json: bool = False,
+    skip_render_plots: bool = False,
 ) -> int:
-    if not task_yaml:
-        print("Task YAML is required.", file=sys.stderr)
-        return EXIT_USAGE
-
     from jarvis_hep_sampler.errors import PluginError
+    from jarvishep2.cli.scan_result import database_dir, guard_fresh_run, save_execution
     from jarvishep2.core import Jarvis2Core
     from jarvishep2.sampler_catalog import SamplerRegistryPreflightError
     from jarvishep2.task_config import TaskCardLoadError
 
-    try:
-        core = Jarvis2Core()
-        core.load_task_yaml(
-            task_yaml,
-            validate=True,
-            strict=strict,
-            check_modules=check_modules if check_modules else None,
-            **({"resume": True} if resume else {}),
-        )
-    except FileNotFoundError as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_RUN_FAILED
-    except TaskCardLoadError as exc:
-        _emit_load_diagnostic(
-            task_yaml=task_yaml, code=exc.code, message=str(exc),
-            suggestion=exc.suggestion, example=exc.example, as_json=False,
-        )
-        return EXIT_USAGE
-    except ValueError as exc:
-        # Includes ConfigValidationError (subclass of ValueError).
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-
-    except SamplerRegistryPreflightError as exc:
-        print(f"Run failed: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    except PluginError as exc:
-        print(f"Run failed: {exc}", file=sys.stderr)
-        return EXIT_RUN_FAILED
-
+    command = "check" if check_modules else "run"
+    details = {"command": command, "task_yaml": task_yaml}
     if debug:
         console_level = "DEBUG"
 
-    core.set_logging_options(
-        console_level=console_level,
-        silence=silence,
-    )
-    core.set_skip_library_installation(skip_library_installation)
-
-    if skip_draw_flowchart:
-        core.config["skip_draw_flowchart"] = True
-        core.info["skip_draw_flowchart"] = True
-
     try:
-        if check_modules:
-            outcome = core.check_modules(timeout=check_timeout)
-        else:
-            outcome = core.run(resume=resume)
-    except UnitBridgeError as exc:
-        # A refused unit resume is already on the console as CRITICAL.
-        if not getattr(exc, "logged", False):
-            print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    except NotImplementedError as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    except SamplerRegistryPreflightError as exc:
-        print(f"Run failed: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    except (RuntimeError, TimeoutError, OSError, PluginError) as exc:
-        print(f"Run failed: {exc}", file=sys.stderr)
-        return EXIT_RUN_FAILED
+        with _runtime_output() if as_json else contextlib.nullcontext():
+            if not task_yaml:
+                raise ValueError("Task YAML is required.")
+            core = Jarvis2Core()
+            core.load_task_yaml(
+                task_yaml, validate=True, strict=strict,
+                check_modules=check_modules if check_modules else None,
+                **({"resume": True} if resume else {}),
+            )
+            if isinstance(core.config, dict) and core.config.get("task_result_dir"):
+                details.update(scan_name=core.config.get("scan_name"),
+                               database_dir=str(database_dir(core.config, check_modules)),
+                               logs_dir=core.info.get("logs_dir"))
+            if not check_modules and not resume:
+                guard_fresh_run(core)
+            core.set_logging_options(console_level=console_level, silence=silence or as_json)
+            core.set_skip_library_installation(skip_library_installation)
+            if skip_draw_flowchart:
+                core.config["skip_draw_flowchart"] = True
+                core.info["skip_draw_flowchart"] = True
+            if skip_render_plots:
+                core.config["skip_render_plots"] = True
 
-    if not isinstance(outcome, RunOutcome):
-        # Backward safety if a test double returns a bare int.
-        try:
-            count = int(outcome)  # type: ignore[arg-type]
-        except Exception:
-            count = 0
-        return EXIT_OK if count > 0 else EXIT_RUN_FAILED
+            if check_modules:
+                outcome = core.check_modules(timeout=check_timeout)
+            else:
+                outcome = core.run(resume=resume)
+            if not isinstance(outcome, RunOutcome):
+                count = int(outcome or 0)
+                outcome = RunOutcome(submitted=count, completed=count,
+                                     status="success" if count > 0 else "failed")
+            summary = _log_outcome(outcome)
+            try:
+                details.update(save_execution(core, outcome, check_modules))
+            except OSError as exc:
+                get_jarvis_logger("core").warning("Cannot save CLI execution outcome -> %s", exc)
+                details["warning"] = str(exc)
+    except (Exception, KeyboardInterrupt) as exc:
+        usage = isinstance(exc, (ValueError, NotImplementedError, SamplerRegistryPreflightError))
+        if not as_json:
+            if isinstance(exc, TaskCardLoadError):
+                _emit_load_diagnostic(
+                    task_yaml=task_yaml, code=exc.code, message=str(exc),
+                    suggestion=exc.suggestion, example=exc.example, as_json=False,
+                )
+            elif not isinstance(exc, (ValueError, RuntimeError, TimeoutError, OSError, PluginError)):
+                raise
+            elif not (isinstance(exc, UnitBridgeError) and getattr(exc, "logged", False)):
+                print(str(exc) if usage else f"Run failed: {exc}", file=sys.stderr)
+            return EXIT_USAGE if usage else EXIT_RUN_FAILED
+        outcome = RunOutcome.from_exception(exc)
+        code = EXIT_USAGE if usage else outcome.exit_code
+        print(json.dumps({**details, "ok": False, "status": outcome.status, "exit_code": code,
+                          "finished_normally": False,
+                          "error": {"type": outcome.error_type, "message": outcome.error}}))
+        return code
 
-    _log_outcome(outcome)
+    if as_json:
+        payload = {**details, **outcome.to_dict(), "resumed": core._resume_policy == "resume"}
+        if not outcome.ok:
+            payload["error"] = {
+                "type": outcome.error_type or outcome.status,
+                "message": outcome.error or f"{outcome.failed} failed samples. Inspect the Worker logs.",
+            }
+        print(json.dumps(payload, allow_nan=False))
+        return outcome.exit_code
+
+    if not silence and not outcome.exit_code and console_level == "WARNING":
+        print(summary, file=sys.stderr)
+    if not silence and outcome.archived and isinstance(getattr(core, "config", None), dict):
+        from jarvishep2.cli.agent_results import show_result_hint
+        show_result_hint(core.config, task_yaml, check=check_modules)
     return int(outcome.exit_code)

@@ -282,7 +282,7 @@ def emit_contract(page: dict[str, Any], *, as_json: bool) -> None:
 
 def dispatch_agent(argv: list[str] | None = None) -> int:
     raw = list(argv or [])
-    helpers = {"schema", "template", "request", "search", "inspect"}
+    helpers = {"schema", "template", "request", "search", "inspect", "results"}
     if len(raw) > 1 and raw[0] == "--json" and raw[1] in helpers:
         raw = [raw[1], "--json", *raw[2:]]
     # Auxiliary command tails belong to their own parser, just as Portal does.
@@ -298,6 +298,9 @@ def dispatch_agent(argv: list[str] | None = None) -> int:
     if raw[:1] == ["search"]:
         from jarvishep2.cli.agent_search import dispatch_search
         return dispatch_search(raw[1:])
+    if raw[:1] == ["results"]:
+        from jarvishep2.cli.agent_results import dispatch_results
+        return dispatch_results(raw[1:])
     if raw[:1] == ["inspect"]:
         from jarvishep2.cli.agent_inspect import dispatch_inspect
         return dispatch_inspect(raw[1:])

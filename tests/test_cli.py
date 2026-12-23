@@ -288,7 +288,7 @@ class CliDispatchTests(unittest.TestCase):
         with mock.patch("jarvishep2.cli.run.get_jarvis_logger", return_value=logger):
             _log_outcome(outcome)
 
-        logger.warning.assert_called_once_with(
+        logger.info.assert_called_once_with(
             "RunOutcome status=success submitted=10 completed=10 "
             "failed=0 archived=10 ncall=42 exit=0"
         )

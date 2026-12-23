@@ -4,6 +4,11 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Add `run --json`, `check --json` and optional `run --skip-render-plots`.
+  Refuse a fresh run over existing samples without a checkpoint. Keep the
+  final CLI outcome in DATABASE/run_outcome.json (DATABASE/test for checks).
+  Agent results flag interrupted or incomplete archives and summarize
+  common failure messages from bounded Worker and Factory log excerpts.
 - Return exit 2 when a stop is declined or `kill --yes` lacks a target.
   Confirmation hints preserve the selector and `--no-force`. Use `ps --json`
   for process groups. Piped banners omit color and CLI errors point to help.

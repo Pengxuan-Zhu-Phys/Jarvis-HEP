@@ -35,6 +35,10 @@ def test_result_checks_each_calculator_mode(tmp_path, capsys, complete):
         row["value_full"] = 3
     with h5py.File(root / "samples.hdf5", "w") as db:
         db["records"] = [json.dumps(row).encode()]
+    (root / "run_outcome.json").write_text(json.dumps({
+        "scan_name": card["Scan"]["name"], "method": "Random", "mode": "run",
+        "archived": 1, "planned_points": 1, "status": "success", "finished_normally": True,
+    }))
 
     assert dispatch_results([str(task), "--json"]) == (0 if complete else 1)
     report = json.loads(capsys.readouterr().out)

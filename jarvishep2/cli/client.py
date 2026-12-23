@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import os
 import shlex
 import sys
@@ -569,12 +570,17 @@ def dispatch(args: argparse.Namespace) -> int:
             check_timeout = float(raw_timeout) if raw_timeout is not None else None
         except (TypeError, ValueError):
             check_timeout = None
-        if check_timeout is not None and check_timeout <= 0:
-            print("--timeout must be a positive number of seconds.", file=sys.stderr)
+        if check_timeout is not None and (not math.isfinite(check_timeout) or check_timeout <= 0):
+            message = "--timeout must be a positive finite number of seconds."
+            if args.run_json:
+                _emit_json_usage(["check"], message)
+            else:
+                print(message, file=sys.stderr)
             return EXIT_USAGE
         return dispatch_run(
             str(task or ""),
             check_modules=True,
+            as_json=args.run_json,
             skip_draw_flowchart=bool(getattr(args, "skip_draw_flowchart", False)),
             console_level=str(getattr(args, "console_level", "DEBUG") or "DEBUG"),
             silence=bool(getattr(args, "silence", False)),
@@ -588,6 +594,8 @@ def dispatch(args: argparse.Namespace) -> int:
             str(task or ""),
             resume=bool(args.resume),
             check_modules=False,
+            as_json=args.run_json,
+            skip_render_plots=args.skip_render_plots,
             skip_draw_flowchart=bool(getattr(args, "skip_draw_flowchart", False)),
             console_level=str(getattr(args, "console_level", "WARNING") or "WARNING"),
             silence=bool(getattr(args, "silence", False)),

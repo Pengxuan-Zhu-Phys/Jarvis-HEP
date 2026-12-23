@@ -1,0 +1,135 @@
+"""CLI execution and results without starting any processes or services."""
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import h5py
+import pytest
+import yaml
+
+from jarvishep2.cli.client import main
+from jarvishep2.run_outcome import RunOutcome
+
+
+@pytest.fixture
+def task(tmp_path, monkeypatch):
+    monkeypatch.setattr("jarvishep2.redis_notice.emit_first_run_redis_notice", lambda: None)
+    card = yaml.safe_load((Path(__file__).parents[1] / "jarvishep2" / "project_template"
+                           / "bin" / "quickstart_random_operas.yaml").read_text())
+    card["EnvReqs"] = {}
+    card["Scan"]["name"] = "cli-probe"
+    card["Sampling"]["Bounds"]["point_number"] = 4
+    (tmp_path / ".jarvis-project.json").write_text("{}")
+    path = tmp_path / "my card.yaml"
+    path.write_text(yaml.safe_dump(card))
+    return str(path)
+
+
+def archive(tmp_path, count, *, check=False, failed=False, shard="samples.hdf5"):
+    base = tmp_path / "outputs" / "cli-probe" / "DATABASE"
+    root = base / "test" if check else base
+    root.mkdir(parents=True, exist_ok=True)
+    with h5py.File(root / shard, "w") as handle:
+        handle["records"] = [json.dumps(dict(uuid=f"p{i}", z=1.0, LogL=0.0,
+                                status="Failed" if failed else "Completed")).encode() for i in range(count)]
+    return root
+
+
+def invoke(capsys, status, *args):
+    assert main([*args, "--json"]) == status
+    out = capsys.readouterr()
+    assert "\x1b[" not in out.out
+    result = json.loads(out.out)
+    assert result["ok"] == (status == 0)
+    return result
+
+
+def test_cli_usage_errors(task, capsys):
+    assert main([task]) == 2
+    assert f"Jarvis run '{task}'" in capsys.readouterr().err
+    for args in (["run"], ["check", task, "--timeout", "nan"], ["ps", "--bad"],
+                 ["run", task, "--bad"], ["check", task, "--plot"]):
+        result = invoke(capsys, 2, *args)
+        assert result["error"]["message"] and result["exit_code"] == 2
+    result = invoke(capsys, 1, "run", task + ".missing")
+    assert result["error"]["type"] == "FileNotFoundError"
+    assert main(["--refs"]) == 0
+    assert "\x1b[" not in capsys.readouterr().out
+
+
+def test_no_fresh_append_but_keep_check_and_resume(task, tmp_path, capsys):
+    root = archive(tmp_path, 2, shard="samples.0001.hdf5")
+    old = (root / "samples.0001.hdf5").read_bytes()
+    with patch("jarvishep2.core.Jarvis2Core.run") as run:
+        report = invoke(capsys, 2, "run", task)
+        assert "already has results" in report["error"]["message"]
+        assert "Scan.name" in report["error"]["message"]
+        run.assert_not_called()
+        assert (root / "samples.0001.hdf5").read_bytes() == old
+        assert not (root / "run_outcome.json").exists()
+        checkpoint = tmp_path / "checkpoints" / "cli-probe" / "Random" / "checkpoint.sqlite"
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.touch()
+        run.return_value = RunOutcome(submitted=2, completed=2, archived=2)
+        invoke(capsys, 0, "run", task)
+        run.assert_called_once_with(resume=False)
+        invoke(capsys, 0, "run", task, "--resume")
+        run.assert_called_with(resume=True)
+
+
+def test_completion_is_separate_from_check_and_rejection_counts(task, tmp_path, capsys):
+    def execute(**kwargs):
+        print("unexpected operator output")
+        archive(tmp_path, 2)
+        return RunOutcome(submitted=2, completed=2, archived=2, run_id="r1")
+
+    card = yaml.safe_load(Path(task).read_text())
+    card["Sampling"]["selection"] = "x > 2"
+    Path(task).write_text(yaml.safe_dump(card))
+    with patch("jarvishep2.core.Jarvis2Core.run", side_effect=execute):
+        data = invoke(capsys, 0, "run", task, "--skip-render-plots")
+        assert data["planned_points"] == 4 and data["archived"] == 2
+    archive(tmp_path, 5, check=True)
+    with patch("jarvishep2.core.Jarvis2Core.check_modules",
+               return_value=RunOutcome(submitted=3, completed=3, archived=3, run_id="c1")):
+        assert invoke(capsys, 0, "check", task)["planned_points"] == 3
+    normal = invoke(capsys, 0, "agent", "results", task)
+    assert normal["run_id"] == "r1" and normal["finished_normally"] is True
+    assert normal["result_quality"] == "passed"
+    smoke = invoke(capsys, 0, "agent", "results", task, "--check")
+    assert smoke["run_id"] == "c1" and smoke["planned_points"] == 3 and smoke["archived"] == 5
+
+
+def test_interrupted_and_stale_outcomes(task, tmp_path, capsys):
+    def interrupt(**kwargs):
+        archive(tmp_path, 2)
+        return RunOutcome(submitted=4, archived=2, status="interrupted", run_id="r2")
+
+    with patch("jarvishep2.core.Jarvis2Core.run", side_effect=interrupt):
+        data = invoke(capsys, 130, "run", task)
+        assert data["exit_code"] == 130 and data["finished_normally"] is False
+    partial = invoke(capsys, 1, "agent", "results", task)
+    assert partial["planned_points"] == 4 and partial["execution_status"] == "interrupted"
+    assert partial["error"]["type"] == "incomplete"
+    archive(tmp_path, 3)
+    stale = invoke(capsys, 1, "agent", "results", task)
+    assert stale["execution_status"] == "incomplete" and not stale["run_id"]
+
+
+def test_failure_examples_and_read_only_reports(task, tmp_path, capsys):
+    root = archive(tmp_path, 4, failed=True)
+    worker = tmp_path / "logs" / "cli-probe" / "worker-00.log"
+    worker.parent.mkdir(parents=True)
+    worker.write_text("sample failed ->\nold reason\n" + " " * 140000
+                      + "\nsample failed ->\nmissing zz\n" * 3 + "sample failed ->\nother reason\n")
+    report = invoke(capsys, 1, "agent", "results", task)
+    assert report["result_quality"] == "failed"
+    assert report["failure_examples"][0] == dict(message="missing zz", occurrences=3, log_path=str(worker))
+    assert len(report["failure_examples"]) == 2
+    assert not (root / "run_outcome.json").exists()
+
+
+def test_archive_alone_does_not_prove_normal_exit(task, tmp_path, capsys):
+    archive(tmp_path, 4)
+    report = invoke(capsys, 0, "agent", "results", task)
+    assert report["finished_normally"] is None and report["result_quality"] == "review"

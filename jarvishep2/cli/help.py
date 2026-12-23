@@ -451,8 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Intents (preferred):\n"
-            "  Jarvis run TASK.yaml [--resume]\n"
-            "  Jarvis check TASK.yaml\n"
+            "  Jarvis run TASK.yaml [--resume] [--json]\n"
+            "  Jarvis check TASK.yaml [--json]\n"
             "  Jarvis validate TASK.yaml [--strict] [--json]\n"
             "  Jarvis man [yaml|sampler|calculator|…]  # YAML writing manuals\n"
             "  Jarvis download-manual [--release TAG] [--output PATH]\n"
@@ -498,6 +498,8 @@ def build_parser() -> argparse.ArgumentParser:
     def _add_logging_flags(
         p: argparse.ArgumentParser, *, default_console_level: str = "WARNING"
     ) -> None:
+        p.add_argument("--json", action="store_true", dest="run_json",
+                       help="Emit one final JSON outcome. Keep runtime logs in files.")
         p.add_argument(
             "--console-level",
             default=default_console_level,
@@ -529,6 +531,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip workflow flowchart.json / flowchart.png export",
     )
+    run_p.add_argument("--skip-render-plots", action="store_true",
+                       help="Keep plot YAML and skip automatic Jarvis-PLOT rendering and cache maintenance")
     run_p.add_argument(
         "--strict",
         action="store_true",
@@ -544,6 +548,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     check_p = sub.add_parser("check", help="Run fixed-point calculator smoke")
     check_p.add_argument("task_yaml", help="Path to the task YAML to smoke-test")
+    check_p.add_argument("--skip-draw-flowchart", action="store_true",
+                         help="Skip workflow flowchart.json / flowchart.png export")
     check_p.add_argument(
         "--skip-library-installation",
         action="store_true",
