@@ -32,6 +32,26 @@ def _write_records(path: str, records: list[dict]) -> None:
 
 
 class ConvertHdf5HelpersTests(unittest.TestCase):
+    def test_empty_live_shard_does_not_plot_previous_csv(self) -> None:
+        import h5py
+        from jarvishep2.database import ensure_samples_csv_shards
+        from jarvishep2.plot_scene import emit_jplot_scan_levelset_yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = os.path.join(tmp, "DATABASE")
+            os.makedirs(directory)
+            live = os.path.join(directory, "samples.hdf5")
+            _write_records(live, [{"x": 1, "y": 2, "LogL": -1}])
+            old = convert_hdf5_to_csv(live)["csv"]
+            with h5py.File(live, "w"):
+                pass
+            self.assertEqual(ensure_samples_csv_shards(directory), [])
+            self.assertIsNone(emit_jplot_scan_levelset_yaml(tmp, project_root=tmp))
+            self.assertTrue(os.path.isfile(old))
+            sealed = os.path.join(directory, "samples.0001.hdf5")
+            _write_records(sealed, [{"x": 3}])
+            self.assertEqual(ensure_samples_csv_shards(directory), [os.path.join(directory, "samples.0001.csv")])
+
     def test_convert_hdf5_to_csv_writes_full_columns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             hdf5 = os.path.join(tmp, "samples.hdf5")

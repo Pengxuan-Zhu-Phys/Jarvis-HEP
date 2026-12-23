@@ -404,11 +404,13 @@ def ensure_samples_csv_shards(
     for hdf5_path in paths:
         csv_path = os.path.splitext(hdf5_path)[0] + ".csv"
         if os.path.abspath(hdf5_path) == active or not os.path.isfile(csv_path):
-            convert_hdf5_to_csv(
+            result = convert_hdf5_to_csv(
                 hdf5_path,
                 csv_path,
                 preferred_columns=preferred_columns,
             )
+            if result["status"] in {"empty", "missing"}:
+                continue  # An earlier export may still exist at the same path.
         if os.path.isfile(csv_path):
             csv_paths.append(os.path.abspath(csv_path))
     return csv_paths
