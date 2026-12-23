@@ -1057,6 +1057,39 @@ def test_checkpoint_feedback_is_not_dispatched_again(tmp_path):
     assert sampler._submit.call_count == len(samples) - 1
 
 
+@pytest.mark.parametrize("method", ["MCMC", "AMMCMC", "DRAM"])
+def test_local_rejections_service_checkpoint_without_worker_feedback(tmp_path, method):
+    from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
+
+    cfg = _mcmc_config(method=method, tmpdir=str(tmp_path), nchains=2, niters=8)
+    cfg["Sampling"]["selection"] = "x < 0"
+    sampler = Distributor.set_method(method)
+    sampler.set_config(cfg)
+    sampler.set_redis(make_fakeredis_queue())
+    writer = Mock()
+    writer.available.side_effect = lambda: writer.available.call_count > 1
+    writer.requested.side_effect = lambda: not writer.submit.called
+    policy = CheckpointPolicy(lambda: writer, Mock(), resumed=True)
+    sampler._checkpoint_policy = policy
+    sampler.configure_checkpoint(checkpoint_file=str(tmp_path / "checkpoint.sqlite"), writer=policy)
+    policy.begin()
+    assert sampler.run_adaptive(timeout=1) == 0
+    snapshot = writer.submit.call_args_list[0].args[0]
+    state = snapshot["sampler_state"]
+    assert not state["pending"] and not state["progress"]["finished"]
+    assert 0 < state["progress"]["generation"] < 8
+    assert state["progress"]["generation"] == max(c["iter"] for c in state["chains"])
+    assert snapshot["_history_end"] > 0
+
+    restored = Distributor.set_method(method)
+    restored.set_config(dict(cfg, task_result_dir=str(tmp_path / "resume")))
+    restored.set_redis(make_fakeredis_queue())
+    restored.restore_checkpoint(state)
+    assert restored.run_adaptive(timeout=1) == 0
+    assert restored._total_proposed == sampler._total_proposed
+    assert [c.iter for c in restored._ensure_registry().all()] == [8, 8]
+
+
 def test_checkpoint_progress_reuses_chain_traversal(tmp_path):
     from jarvishep2.runtime.checkpoint_policy import CheckpointPolicy
     sampler = Distributor.set_method("ToyMCMC")

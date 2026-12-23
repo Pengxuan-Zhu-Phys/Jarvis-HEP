@@ -1268,6 +1268,12 @@ class MCMCBaseSampler(FeedbackSampler):
                         f"feedback and no ready chains while work remains "
                         f"(chain_id, iterations, n_iterations, open_stage)={iters}"
                     )
+                # Local rejections advanced the chains without Worker feedback.
+                # Flush history only when the writer actually takes a snapshot.
+                if self._pickle_writer is not None:
+                    self._sync_generation_from_chains()
+                    self._observed_progress()
+                    self.save_checkpoint()
                 continue
 
             record = self.wait_for_any_feedback(

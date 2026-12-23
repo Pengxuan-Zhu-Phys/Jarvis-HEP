@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Service checkpoint requests when independent MCMC chains reject all
+  proposals locally. Save the chain progress and history boundary even
+  when no Worker feedback arrives.
 - Stop waiting for a PackID when a parallel Calculator on the same Worker
   requires recovery. Active writers still finish before Worker exit, and
   normal contention still waits for a free pack.
