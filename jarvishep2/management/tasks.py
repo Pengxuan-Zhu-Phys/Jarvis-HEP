@@ -194,18 +194,20 @@ class ManagedQueue(RedisQueue):
         if script not in (_ATOMIC_OCCUPANCY_LUA, _COMMIT_INFLIGHT, _REQUEUE):
             raise RuntimeError("unsupported managed task mutation")
         try:
-            result = self._guarded(
+            return self._guarded(
                 script, numkeys, values, claim=script == _ATOMIC_OCCUPANCY_LUA
             )
         except Exception as exc:
             # The legacy adapter falls back on unknown-command errors. Never
             # allow an unguarded Python operation for a managed client.
             raise RuntimeError("managed transaction unavailable") from exc
-        # The archive reservation returned before changing the attempt. Only
-        # Workers may sleep in budget.publish; recovery runs on the manager.
-        if self.recovery and script == _COMMIT_INFLIGHT and result == -1:
+
+    def _archive_full(self):
+        # Only Workers can wait. Recovery retries on the next manager tick.
+        if self.recovery:
             raise Full("archive budget exhausted")
-        return result
+        if _redis_text(self._ctrl().get(PERMIT)) != self.identity.epoch:
+            raise InterruptedError("management stopped while waiting for archive space")
 
     def _dispatch_eval(self, source, numkeys, *values):
         if source == _CLAIM:

@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Keep a completed result while the archive is full and management is
+  running. Retry the guarded commit without recomputing the point or
+  blocking the recovery loop.
 - Keep a running scan alive when a replacement Worker fails to initialize
   or disconnects during activation. Wait for exit before retrying the slot.
   Initial pool startup still fails fast.

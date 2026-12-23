@@ -77,6 +77,8 @@ return 1
 class _TaskBroker:
     """Private RedisQueue mixin (D25.4)."""
 
+    _archive_full = None
+
     def push_task(self, task: Mapping[str, Any]) -> None:
         self._require_client()
         _validate_task_payload(task)
@@ -358,7 +360,7 @@ class _TaskBroker:
                 INFLIGHT_UUIDS, op_count, destination, budget.BUDGET, BUCKET_META, BUCKET_READY_QUEUE,
                 raw, uuid, counter, result, reply, str(info.get("bucket_id") or ""),
                 BUCKET_STATE.format(id=""),
-            ))
+            ), on_full=self._archive_full)
         except Exception as exc:
             if not _lua_unavailable(exc):
                 raise

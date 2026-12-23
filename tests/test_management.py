@@ -1011,6 +1011,56 @@ def test_claim_reuses_exact_wire_and_rejects_changed_attempt(rig):
     assert not w.commit_inflight_result("0", task, reply, None)
 
 
+@pytest.mark.parametrize("outcome", ["space", "revoked", "stopped"])
+def test_full_archive_preserves_completed_attempt(rig, monkeypatch, outcome):
+    from jarvishep2.queue import archive_budget
+    from jarvishep2.runtime.worker import Worker
+    from jarvishep2.sample import Sample
+
+    q, m = rig
+    w = activate(q, m)
+    q.init_archive_budget("run", rows=1)
+    q.submit_result(dict(uuid="previous", status="Completed"))
+    q.push_task(dict(uuid="slow", sample_index=0, u_coords=[0.5]))
+    worker = Worker(0, {}, {"completion_feedback": True})
+    worker._redis = w
+    worker._claimed_task = w.pull_task_to_inflight("0")
+    point = Sample(uuid="slow", sample_index=0, status="Completed", observables={"x": 42})
+    clock = Mock()
+    clock.monotonic.return_value = 0
+
+    def wait(delay):
+        clock.monotonic.return_value += 35
+        assert clock.monotonic.return_value <= 105
+        if clock.monotonic.return_value < 105:
+            return
+        assert q.inflight_tasks("0") == [worker._claimed_task]
+        assert q.pull_feedback(block=False) is None
+        if outcome == "revoked":
+            q.r.hset(BOARD, "worker/0", "revoked/session")
+        elif outcome == "stopped":
+            m.command(m.state.version, "stopping")
+        else:
+            charges = []
+            assert q.pull_result(block=False, charge=charges.append)["uuid"] == "previous"
+            archive_budget.release_batch(q.r, "run", 1, charges[0])
+
+    clock.sleep.side_effect = wait
+    monkeypatch.setattr(archive_budget, "time", clock)
+    if outcome != "space":
+        with pytest.raises((RuntimeError, InterruptedError)):
+            worker._stage_and_submit(point)
+        assert not worker._inflight_acked and q.inflight_tasks("0") == [worker._claimed_task]
+        assert q.pull_feedback(block=False) is None
+        return
+    worker._stage_and_submit(point)
+    assert worker._inflight_acked and not q.inflight_tasks("0")
+    result = q.pull_result(block=False)
+    assert result["status"] == "Completed" and result["observables"]["x"] == 42
+    assert q.pull_feedback(block=False)["terminal_status"] == "Completed"
+    assert q.pull_result(block=False) is None and q.pull_feedback(block=False) is None
+
+
 def test_full_archive_defers_exhausted_attempt_without_releasing_next_owner(rig, tmp_path, monkeypatch):
     from jarvishep2.logging import setup_jarvis_logging, shutdown_jarvis_logging
     from jarvishep2.management.recovery import Recovery

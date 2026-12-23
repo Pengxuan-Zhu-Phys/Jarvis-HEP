@@ -41,14 +41,16 @@ def wire_size(raw):
     return len(raw.encode("utf8") if isinstance(raw, str) else raw)
 
 
-def publish(attempt, *, timeout=60):
+def publish(attempt, *, timeout=60, on_full=None):
     """Back off only when full. Every retry repeats the ownership checks."""
     result = attempt()
     if result == -1:
         deadline = time.monotonic() + timeout
         delay = 0.005
         while result == -1:
-            if time.monotonic() >= deadline:
+            if on_full is not None:
+                on_full()
+            elif time.monotonic() >= deadline:
                 raise TimeoutError("archive budget exhausted, result not published")
             time.sleep(delay)
             delay = min(0.25, delay * 2)
