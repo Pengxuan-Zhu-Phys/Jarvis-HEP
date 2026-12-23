@@ -35,6 +35,8 @@ SAMPLE_DIRECTORY_DEFAULTS: dict[str, Any] = {
     "width": 6,
     "pack": True,
     "start_bucket": 1,
+    # gzip level 0..9. Higher levels cost far more CPU for little less space.
+    "compress_level": 1,
 }
 
 
@@ -59,6 +61,11 @@ def normalize_sample_directory(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         except (TypeError, ValueError):
             value = int(default)
         cfg[key] = max(1, value)
+    if "compress_level" in raw:
+        try:
+            cfg["compress_level"] = min(9, max(0, int(raw["compress_level"])))
+        except (TypeError, ValueError):
+            pass
     return cfg
 
 
@@ -148,6 +155,7 @@ def pack_bucket_dir(
     manifest_jsonl_path: str | None = None,
     prune: bool = True,
     cancelled: Callable[[], bool] | None = None,
+    compress_level: int = SAMPLE_DIRECTORY_DEFAULTS["compress_level"],
 ) -> str | None:
     """Tar a sealed SAMPLE bucket directory. Returns archive path or None if skipped."""
     from jarvishep2.runtime.checkpoint_store import sync_dir
@@ -160,7 +168,7 @@ def pack_bucket_dir(
     out_path = resolve_archive_tar_path(root, bucket_name)
     tmp_path = out_path + ".tmp"
     try:
-        with gzip.open(tmp_path, "wb") as compressed:
+        with gzip.open(tmp_path, "wb", compresslevel=compress_level) as compressed:
             with tarfile.open(fileobj=_BucketOutput(compressed, cancelled), mode="w|") as tar:
                 tar.add(source, arcname=bucket_name)
         if cancelled is not None and cancelled():

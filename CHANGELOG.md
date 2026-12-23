@@ -10,6 +10,9 @@ the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 - Keep a completed result while the archive is full and management is
   running. Retry the guarded commit without recomputing the point or
   blocking the recovery loop.
+- Use gzip level 1 by default for SAMPLE buckets to reduce compression
+  time. Archives may be larger. Set `EnvReqs.V2.sample_directory.compress_level`
+  to an integer from 0 to 9 to override the default.
 - Keep a running scan alive when a replacement Worker fails to initialize
   or disconnects during activation. Wait for exit before retrying the slot.
   Initial pool startup still fails fast.

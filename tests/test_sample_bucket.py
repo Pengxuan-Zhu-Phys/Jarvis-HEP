@@ -31,6 +31,13 @@ class SampleBucketDefaultsTests(unittest.TestCase):
         sample_dir = get_sample_directory_config({})
         self.assertTrue(sample_dir["enabled"])
         self.assertEqual(sample_dir["limit"], 200)
+        self.assertEqual(sample_dir["compress_level"], 1)
+        self.assertEqual(normalize_sample_directory({"compress_level": 0})["compress_level"], 0)
+        # Supported in task cards, but left out of the default YAML on purpose.
+        root = Path(__file__).parents[1] / "jarvishep2"
+        for name in ("card", "project_template/deps"):
+            text = (root / name / "environment_default.yaml").read_text(encoding="utf-8")
+            self.assertNotIn("compress_level", text)
         self.assertTrue(pack_buckets_enabled({}))
 
     def test_envreqs_default_yaml_merges_sample_directory(self) -> None:
@@ -191,6 +198,8 @@ class SampleBucketRedisTests(unittest.TestCase):
             )
             self.assertTrue(tar_path and tar_path.endswith("000001.tar.gz"))
             self.assertTrue(os.path.isfile(str(tar_path)))
+            # The gzip header records the fastest level as 4 and the slowest as 2.
+            self.assertEqual(Path(str(tar_path)).read_bytes()[8], 4)
             self.assertFalse(os.path.isdir(ready["bucket_dir"]))
             with tarfile.open(str(tar_path), "r:gz") as tar:
                 names = tar.getnames()
@@ -201,7 +210,8 @@ class SampleBucketRedisTests(unittest.TestCase):
             new_sample = Path(ready["bucket_dir"]) / "new-uuid"
             new_sample.mkdir(parents=True)
             (new_sample / "result.txt").write_text("new output", encoding="utf-8")
-            new_tar = pack_bucket_dir(ready["bucket_dir"])
+            new_tar = pack_bucket_dir(ready["bucket_dir"], compress_level=9)
+            self.assertEqual(Path(str(new_tar)).read_bytes()[8], 2)
             self.assertEqual(new_tar, ready["bucket_dir"] + "__0001.tar.gz")
             self.assertEqual(Path(str(tar_path)).read_bytes(), old_archive)
             with tarfile.open(str(new_tar), "r:gz") as tar:

@@ -497,6 +497,18 @@ def _validate_sample_directory(raw: Any, path: str) -> list[ValidationIssue]:
                     f"expected integer ≥ 1, got {raw.get(key)!r}",
                 )
             )
+    if "compress_level" in raw:
+        level = raw["compress_level"]
+        val = try_int(level) if isinstance(level, (int, str)) else None
+        if val is None or not 0 <= val <= 9:
+            issues.append(
+                issue(
+                    "error",
+                    "JV2-ENV-052",
+                    f"{path}.compress_level",
+                    f"expected integer from 0 to 9, got {level!r}",
+                )
+            )
     return issues
 
 

@@ -33,7 +33,11 @@ from jarvishep2.redis_queue import (
     next_control_lock_watch,
 )
 from jarvishep2.runtime_config import ARCHIVER_DEFAULTS
-from jarvishep2.io.sample_bucket import archive_manifest_path, pack_bucket_dir
+from jarvishep2.io.sample_bucket import (
+    SAMPLE_DIRECTORY_DEFAULTS,
+    archive_manifest_path,
+    pack_bucket_dir,
+)
 
 Process = get_spawn_context().Process
 
@@ -427,6 +431,7 @@ class SimpleArchiver:
         self._pack_cancel = cancel_packing if cancel_packing is not None else threading.Event()
         self._pack_threads: list[threading.Thread] = []
         self._pack_stats_lock = threading.Lock()
+        self._pack_level = int(cfg.get("compress_level", SAMPLE_DIRECTORY_DEFAULTS["compress_level"]))
         self._manifest_jsonl = archive_manifest_path(self.sample_root)
         # DATABASE / samples.hdf5 row counter → separate DataRecorder sink.
         self._datarecorder_logger = get_jarvis_logger("datarecorder")
@@ -663,6 +668,7 @@ class SimpleArchiver:
                     manifest_jsonl_path=self._manifest_jsonl,
                     prune=True,
                     cancelled=cancelled if self._pack_owner else self._pack_cancel.is_set,
+                    compress_level=self._pack_level,
                 )
                 if archive is None:
                     continue

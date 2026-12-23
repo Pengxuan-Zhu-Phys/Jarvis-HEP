@@ -145,7 +145,7 @@ _ENVREQS_V2_HELP: dict[str, str] = {
     "batch_size": "Runtime batch size. Project default: 256.",
     "monitor": "Reserved monitor configuration. The interface is reserved; runtime monitor behavior is not active yet.",
     "sample_directory": (
-        "Sample bucket layout: enabled, limit, width, pack, start_bucket. "
+        "Sample bucket layout: enabled, limit, width, pack, start_bucket, compress_level. "
         "Configure it only under EnvReqs.V2; project defaults are inherited there."
     ),
     "archiver": (
@@ -210,6 +210,7 @@ _ENVREQS_NESTED_PAGES: dict[str, tuple[str, dict[str, str], str]] = {
             "width": "Zero-padding width for bucket names.",
             "pack": "Pack sealed buckets into tar.gz archives; use YAML true or false, not a quoted string.",
             "start_bucket": "First bucket number.",
+            "compress_level": "Optional gzip level for packed buckets, from 0 (no compression) to 9 (maximum compression). Defaults to 1.",
         },
         "sample_directory:\n  enabled: true\n  limit: 200\n  width: 6\n  pack: true\n  start_bucket: 1",
     ),
@@ -316,6 +317,7 @@ _ENVREQS_FIELD_TYPES: dict[str, str] = {
     "limit": "integer",
     "width": "integer",
     "start_bucket": "integer",
+    "compress_level": "integer",
     "strategy": "enum",
     "mode": "enum",
     "batch_size": "integer",
@@ -1430,6 +1432,9 @@ def _envreqs_nested_page(
     for name, description in fields.items():
         field_type = _ENVREQS_FIELD_TYPES.get(name, "any")
         keys.append(_env_key(name, field_type, description))
+        if name == "compress_level":
+            from jarvishep2.io.sample_bucket import SAMPLE_DIRECTORY_DEFAULTS
+            keys[-1].update(default=SAMPLE_DIRECTORY_DEFAULTS[name], minimum=0, maximum=9)
     if path == "$.EnvReqs.V2.checkpoint":
         from jarvishep2.runtime_config import CHECKPOINT_DEFAULTS, CHECKPOINT_HEARTBEAT_MIN_SEC
         for key in keys:

@@ -1125,6 +1125,7 @@ class _RuntimeSupervisor:
         resolved_db_path = db_path or os.path.join(database_dir, "samples.hdf5")
         archiver_config = dict(get_archiver_config(core.config))
         archiver_config["pack_buckets"] = pack_buckets_enabled(core.config)
+        archiver_config["compress_level"] = get_sample_directory_config(core.config)["compress_level"]
         archiver_config["archive_backpressure"] = get_archive_backpressure_config(core.config)["enabled"]
         if bool(core.config.get("_check_modules_sample_layout")):
             # Belt-and-suspenders: never tar SAMPLE/test during check smoke.

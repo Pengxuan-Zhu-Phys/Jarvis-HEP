@@ -318,6 +318,20 @@ class TaskValidationKernelTests(unittest.TestCase):
                 self.assertFalse(report.ok)
                 self.assertIn(code, {item.code for item in report.errors()})
 
+    def test_sample_directory_compress_level(self) -> None:
+        for level in (0, 1, 9, -1, 10, 9.8, -0.5, True):
+            with self.subTest(level=level):
+                cfg = _minimal_dynesty_config()
+                cfg["EnvReqs"]["V2"]["sample_directory"] = {"compress_level": level}
+                report = validate_task_config(cfg)
+                if type(level) is int and 0 <= level <= 9:
+                    self.assertTrue(report.ok, report.errors())
+                else:
+                    self.assertTrue(any(
+                        item.code == "JV2-ENV-052" and item.path == "EnvReqs.V2.sample_directory.compress_level"
+                        for item in report.errors()
+                    ))
+
     def test_envreqs_boolean_fields_reject_strings(self) -> None:
         cases = (
             (
