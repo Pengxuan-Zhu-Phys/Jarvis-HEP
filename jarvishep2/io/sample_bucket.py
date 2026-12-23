@@ -150,6 +150,8 @@ def pack_bucket_dir(
     cancelled: Callable[[], bool] | None = None,
 ) -> str | None:
     """Tar a sealed SAMPLE bucket directory. Returns archive path or None if skipped."""
+    from jarvishep2.runtime.checkpoint_store import sync_dir
+
     source = os.path.abspath(str(bucket_dir))
     if not os.path.isdir(source):
         return None
@@ -167,12 +169,7 @@ def pack_bucket_dir(
         with open(tmp_path, "rb") as stream:
             os.fsync(stream.fileno())
         os.replace(tmp_path, out_path)
-        if os.name == "posix":
-            fd = os.open(root, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        sync_dir(root)
     except Exception:
         try:
             if os.path.exists(tmp_path):
@@ -182,7 +179,13 @@ def pack_bucket_dir(
         raise
 
     if prune:
-        shutil.rmtree(source, ignore_errors=True)
+        # Hide the whole sealed bucket before removing any files. A crash
+        # during cleanup must never expose a partial copy beside the tar.
+        parent = os.path.dirname(source)
+        pruning = os.path.join(parent, f".{os.path.basename(out_path)}.pruning")
+        os.rename(source, pruning)
+        sync_dir(parent)
+        shutil.rmtree(pruning, ignore_errors=True)
 
     if manifest_jsonl_path:
         parent = os.path.dirname(manifest_jsonl_path)

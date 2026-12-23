@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Rename a sealed SAMPLE bucket atomically after its archive is durable,
+  before deleting its files. Interrupted cleanup can leave a hidden
+  .pruning directory without blocking checkpoint verification.
 - Keep a completed result while the archive is full and management is
   running. Retry the guarded commit without recomputing the point or
   blocking the recovery loop.

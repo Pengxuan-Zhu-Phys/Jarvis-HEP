@@ -100,6 +100,33 @@ def test_checkpoint_products_survive_packing_and_reject_missing_files(tmp_path):
         check_products(handle, tmp_path)
 
 
+def test_checkpoint_survives_interrupted_bucket_pruning(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from jarvishep2.io import sample_bucket
+    from jarvishep2.runtime.checkpoint_store import check_products
+
+    bucket = tmp_path / "000001"
+    folder = bucket / "abc"
+    folder.mkdir(parents=True)
+    for name in ("a", "b"):
+        (folder / name).write_text(name)
+    records = {"records": [json.dumps(dict(uuid="abc", bucket_dir=str(bucket), product_list=["a", "b"]))]}
+    original = check_products(records, tmp_path, sync=True)
+
+    def interrupted(path, **kwargs):
+        next(Path(path).rglob("a")).unlink()
+        raise InterruptedError("pruning interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sample_bucket.shutil, "rmtree", interrupted)
+        with pytest.raises(InterruptedError, match="pruning interrupted"):
+            sample_bucket.pack_bucket_dir(str(bucket))
+    assert check_products(records, tmp_path, sync=True) == original
+    assert not bucket.exists()
+    assert sample_bucket.resume_bucket_start(str(tmp_path), start_bucket=1) == 2
+
+
 @pytest.mark.parametrize("pragma", ["user_version=0", "user_version=3", "application_id=0"])
 def test_unknown_sqlite_rejected_before_unpickle(tmp_path, monkeypatch, pragma):
     import sqlite3
