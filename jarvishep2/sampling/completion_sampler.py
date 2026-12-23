@@ -34,6 +34,7 @@ class CompletionSampler(SamplingVirtual, ABC):
     """
 
     uses_sample_checkpoint = True
+    uses_point_indices = False
     uuid_prefix = "sample"
 
     def __init__(self) -> None:
@@ -282,7 +283,7 @@ class CompletionSampler(SamplingVirtual, ABC):
         if next_index > self._source_position():
             raise ValueError("sample count is ahead of the source cursor")
         for entry in unfinished.values():
-            if isinstance(self, PointSetSampler):
+            if self.uses_point_indices:
                 point_index = entry.get("point_index")
                 if type(point_index) is not int or not 0 <= point_index < self._index:
                     raise ValueError("unfinished point is outside the generated point set")
@@ -376,7 +377,9 @@ class CompletionSampler(SamplingVirtual, ABC):
 
 
 class PointSetSampler(CompletionSampler):
-    """Immutable Grid/Bridson coordinates and UUIDs live in the fixed point dataset once."""
+    """Store the immutable Bridson point cloud once per scan."""
+
+    uses_point_indices = True
 
     def __init__(self) -> None:
         super().__init__()

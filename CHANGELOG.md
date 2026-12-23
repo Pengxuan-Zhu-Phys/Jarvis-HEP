@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Stream Grid candidates and seek directly by index during checks, scans
+  and resume. Grid checkpoints no longer write a point cloud. Start a new
+  scan name for older Grid snapshots containing a fixed data set.
 - Use fixed CSV points or sampler proposals for `Jarvis check`. Keep short
   batches, report empty selections and propagate sampler errors. Feedback
   samplers draw check points from the configured priors with selection applied.

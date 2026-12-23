@@ -168,7 +168,17 @@ class DistributorDispatchTests(unittest.TestCase):
 
 
 class GridAlgorithmTests(unittest.TestCase):
+    def test_coordinate_order_matches_clipped_linspace(self):
+        from itertools import product
+
+        eps = np.finfo(np.float64).eps
+        dims = [3, 1, 7, 50]
+        axes = [np.clip(np.linspace(0., 1., n), eps, 1. - eps) if n > 1 else [0.5]
+                for n in dims]
+        np.testing.assert_array_equal(grid_sampling(np.array(dims)), list(product(*axes)))
+
     def test_grid_sampling_cartesian_product_size(self) -> None:
+        self.assertEqual(grid_sampling(np.array([])).shape, (1, 0))
         points = grid_sampling(np.array([2, 3], dtype=np.int64))
         self.assertEqual(points.shape, (6, 2))
 
@@ -208,6 +218,27 @@ def _grid_test_config(**overrides: object) -> dict:
 
 
 class GridSamplerUnitTests(unittest.TestCase):
+    def test_check_and_resume_seek_without_allocating_grid_or_axes(self):
+        cfg = _grid_test_config()
+        for var in cfg["Sampling"]["Variables"]:
+            var["distribution"]["parameters"]["num"] = 10**6
+        core = Jarvis2Core(cfg)
+        core.sampler = Grid()
+        core.sampler.set_config(core.config)
+        with mock.patch("numpy.linspace", side_effect=AssertionError("allocated full axis")):
+            first, = core._sample_check_module_points_from_sampler(1)
+            self.assertEqual(core.sampler.info["NSamples"], 10**12)
+            self.assertEqual(first.sample_index, 0)
+            state = core.sampler.checkpoint_state()
+            state["source_state"]["index"] = 10**12 - 1
+            restored = Grid()
+            restored.set_config(cfg)
+            restored.restore_checkpoint(state)
+            last = restored.propose_next()
+            self.assertEqual(last.uuid, restored._uuid_for_accepted_index(10**12 - 1))
+            np.testing.assert_array_equal(last.u_coords, [1.0 - np.finfo(float).eps] * 2)
+            self.assertIsNone(restored.propose_next())
+
     def test_grid_requires_num_per_variable(self) -> None:
         sampler = Grid()
         sampler.set_config(

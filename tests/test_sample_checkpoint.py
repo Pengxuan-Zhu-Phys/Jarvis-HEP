@@ -231,8 +231,33 @@ def test_random_resume_does_not_depend_on_global_numpy_state(tmp_path):
     np.testing.assert_array_equal(restored.propose_next().u_coords, expected.u_coords)
 
 
-@pytest.mark.parametrize("method", ["Grid", "Bridson"])
-def test_fixed_dataset_is_written_once_and_resume_never_generates_points(tmp_path, method, monkeypatch):
+def test_grid_checkpoint_seeks_past_rejections_without_point_file(tmp_path):
+    cfg = config(tmp_path, "Grid", selection="x > 0.4")
+    sampler = make_sampler(cfg)
+    path = tmp_path / "checkpoint.sqlite"
+    prepare_points(sampler, path)
+    first = sampler.propose_next()
+    state = snapshot(sampler, path)
+    assert state["source_state"] == {"index": 11}
+    assert state["unfinished"][0] == {"point_index": 10, "uuid": first.uuid}
+    assert not list(tmp_path.glob("points-*.pickle"))
+    restored = make_sampler(cfg)
+    restored.restore_checkpoint(state)
+    np.testing.assert_array_equal(restored._rebuild_unfinished(0).u_coords, first.u_coords)
+    expected, actual = sampler.propose_next(), restored.propose_next()
+    assert (actual.uuid, actual.sample_index) == (expected.uuid, 1)
+    np.testing.assert_array_equal(actual.u_coords, expected.u_coords)
+    altered = deepcopy(state)
+    altered["unfinished"][0]["point_index"] = 9
+    with pytest.raises(ValueError, match="unfinished UUID"):
+        make_sampler(cfg).restore_checkpoint(altered)
+    state["source_state"]["index"] = 26
+    with pytest.raises(ValueError, match="Grid cursor"):
+        make_sampler(cfg).restore_checkpoint(state)
+
+
+def test_bridson_fixed_dataset_is_written_once_and_resume_never_generates_points(tmp_path, monkeypatch):
+    method = "Bridson"
     sampler = make_sampler(config(tmp_path, method))
     path = tmp_path / method / "checkpoint.sqlite"
     prepare_points(sampler, path)
@@ -379,7 +404,7 @@ def test_worker_reports_terminal_identity_independently_of_archive_ack(status):
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "different-dataset"])
 def test_missing_or_damaged_fixed_dataset_refuses_resume(tmp_path, damage):
-    sampler = make_sampler(config(tmp_path, "Grid"))
+    sampler = make_sampler(config(tmp_path, "Bridson"))
     path = tmp_path / "checkpoint.sqlite"
     prepare_points(sampler, path)
     sampler.shutdown_checkpointing()

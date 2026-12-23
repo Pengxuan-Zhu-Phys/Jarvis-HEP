@@ -406,42 +406,27 @@ logs/my_scan/
 If a scan was interrupted, or you want to regenerate `samples.csv`, run
 `Jarvis convert TASK.yaml`.
 
-Grid, Random, Bridson, CSV, AdaptiveBridson, Dynesty and MultiNest save
-periodic snapshots under `checkpoints/<scan>/<sampler>/runtime.pickle`. Grid
-and Bridson also write their fixed coordinates and UUIDs once to `all.pickle`.
-A completion snapshot stores the generation cursor and the bounded set of
-unfinished points. Workers for Grid, Random, Bridson and CSV return terminal
-feedback even when checkpointing is disabled; only that feedback marks a point
-completed in the sampler. AdaptiveBridson, Dynesty and MultiNest still return
-the physics values those samplers store. Resume recalculates unfinished points
-with their original coordinates and UUIDs before generating new points.
-Dynesty and MultiNest resume the vendored engine from `runtime.pickle`;
-`nested_engine.pkl` beside it is only a copy for dynesty tools. Completions
-after the last saved snapshot can be recalculated too. These snapshots neither
-inspect nor synchronize the HDF5 output; existing output rows are retained.
-The archived counter reports this run's writer output; sampler completion
-counts are not added as presumed historical HDF5 rows.
-Control starts a separate non-daemon `spawn` process named
-`Jarvis-Checkpoint:<scan>`. It requests snapshots periodically and writes them
-through a bounded, local IPC channel. A busy or failed checkpoint process
-does not block sampling. Redis exposes its PID, heartbeat, last save and error
-under `hep:proc:checkpoint`; it never carries snapshot data. `Jarvis ps` and
-`Jarvis kill` include the checkpoint process, and its log is `checkpoint.log`.
-Missing, damaged or mismatched resume files are errors,
-and the previous `state.pkl` / `points.npy` formats are not imported for these
-samplers. Random and CSV keep only unfinished point data in the runtime
-snapshot; they do not store their full scan history.
+Built-in samplers store checkpoints in
+`checkpoints/<scan>/<sampler>/checkpoint.sqlite`. Fresh scans enable
+periodic snapshots after ten minutes of active scanning if progress is
+below halfway or the total is unknown. Keep the checkpoint directory
+and scan output together. To resume, use `Jarvis run TASK.yaml --resume`
+with the same task definition. Work after the saved boundary can repeat.
 
-All eight built-in MCMC methods also save `runtime.pickle` through this
-process. The snapshot holds per-chain engine and random state, pending
-proposals, and any cross-chain state such as temperature exchanges. Independent
-chains can save with evaluations in flight. Coupled methods save after a full
-round. Resume requeues pending proposals with their original UUIDs and
-coordinates. For scans without Operas units, a compatible MCMC `state.pkl`
-can be imported if `runtime.pickle` is absent. Subsequent saves use the new format.
-Press `Ctrl+C` to stop a scan cleanly;
-Jarvis stops all of its worker processes and any Redis server it started
-itself. Continue later with `Jarvis run TASK.yaml --resume`.
+Grid generates one candidate at a time, with the last axis changing fastest.
+It restores the next candidate index and reconstructs unfinished coordinates
+directly from their original indices. No Grid point file is needed. Start a
+new scan name for older Grid checkpoints that stored the full point set.
+Bridson still saves its point cloud once in `points-<id>.pickle`. Keep the
+original input file unchanged for CSV replay.
+
+Grid, Random, Bridson and CSV track unfinished samples by UUID. A terminal
+Worker result completes each sample. MCMC checkpoints also preserve chain
+state, random generators and pending proposals. Independent chains can save
+with evaluations in flight. Coupled methods save after a full round.
+
+Press `Ctrl+C` to stop the scan. Resume requires a valid saved snapshot.
+Jarvis checks the configuration and archived results before continuing.
 
 **Saving disk space.** By default Jarvis keeps a folder of files for every
 point under `SAMPLE/`. Bucket compression runs alongside HDF5 writes. On

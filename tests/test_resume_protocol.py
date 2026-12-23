@@ -145,7 +145,7 @@ def test_fresh_interrupt_resume_recalculates_only_snapshot_unfinished_and_new_po
     assert {int(row["sample_index"]) for row in rows[rows_at_interrupt:]} == redo
     assert all(float(row["z"]) != -999 for row in rows)
     assert not checkpoint.with_name("state.pkl").exists()
-    assert bool(list(checkpoint.parent.glob("points-*.pickle"))) == (method in {"Grid", "Bridson"})
+    assert bool(list(checkpoint.parent.glob("points-*.pickle"))) == (method == "Bridson")
 
 
 NESTED_DRIVER = r"""
