@@ -287,9 +287,9 @@ Jarvis check TASK.yaml             # quick test of calculators on a few points
 Jarvis run TASK.yaml               # execute a distributed scan
 Jarvis run TASK.yaml --resume      # resume from a checkpoint
 Jarvis convert TASK.yaml           # refresh DATABASE/samples.csv from HDF5
-Jarvis monitor                     # read one live monitor snapshot
-Jarvis ps                          # list Jarvis process groups
-Jarvis kill --yes                  # terminate selected runtime processes
+Jarvis monitor SCAN --json         # read one live monitor snapshot
+Jarvis ps --json                   # list process groups, owners and PIDs
+Jarvis kill SCAN                   # confirm before stopping the selected group
 Jarvis --refs                      # print framework and sampler references
 ```
 
@@ -308,6 +308,9 @@ Jarvis plot path/to/plot.yaml      # Jarvis-PLOT is installed by default
 ```
 
 A finished scan writes `images/<scan>/plot.yaml` and, by default, renders it.
+Add `--skip-render-plots` to keep the YAML and skip automatic rendering.
+This avoids the plotting engine's cache maintenance across registered projects.
+Use `--skip-draw-flowchart` separately to skip the workflow diagram.
 The card plots each pair of scan parameters, colored by `LogL` when available.
 A one-parameter scan plots the parameter against `LogL`. A level-set contour
 appears on its parameter plane, and Dynesty or MultiNest results add a runplot
@@ -334,6 +337,8 @@ Jarvis agent schema --json         # bundled schemas; all references resolve loc
 Jarvis agent template --json       # list task cards and Sampling fragments
 Jarvis agent template random-operas --json
 Jarvis validate bin/task.yaml --json
+Jarvis agent --section workflows --json
+Jarvis agent search "stop a running scan" --json
 ```
 
 The contract includes the installed version, question routes, argument arrays,
@@ -373,6 +378,46 @@ configured code and create runtime resources. A scan starts only with
 does not authorize execution, dependency installation or process termination.
 CLI onboarding and dependency imports may initialize user caches even during
 queries. JSON command output uses stdout; advisory diagnostics use stderr.
+
+### Running and inspecting an authorized scan
+
+Use `Jarvis check TASK.yaml --json` for a short execution test. Inspect those
+rows with `Jarvis agent results TASK.yaml --check --json`. Each check appends
+to `DATABASE/test`, so its row count can exceed the latest check's budget.
+
+For a background run in a POSIX shell, keep diagnostics separate from the
+final JSON object and retain the process ID to collect the exit status.
+
+```bash
+session=$(mktemp -d)
+Jarvis run TASK.yaml --json --skip-render-plots >"$session/outcome.json" 2>"$session/stderr.log" &
+control=$!
+Jarvis ps --json
+# Once startup completes, replace SCAN with the actual Scan.name.
+Jarvis monitor SCAN --json
+wait "$control"
+```
+
+Prefer Ctrl+C on a foreground scan for a graceful interruption. Before
+stopping a group, verify its name, owner and control PID with `Jarvis ps SCAN
+--json`. For an authorized non-interactive stop, `Jarvis kill SCAN --yes` can
+escalate to SIGKILL. Add `--no-force` to allow only SIGTERM. Refusing a stop
+returns 2. Verify termination before restarting. A forced stop can leave no
+final JSON or usable checkpoint.
+
+An interrupted run returns 130. Preserve the stopped scan, then use
+`Jarvis run TASK.yaml --resume --json` with its matching checkpoint.
+When a short scan has results but no checkpoint, choose a new `Scan.name`
+or move the previous results aside before starting again.
+
+Read `Jarvis agent results TASK.yaml --json` after execution. The CLI writes
+one `run_outcome.json` in the corresponding database directory on return.
+`finished_normally` distinguishes a finished run from an interruption.
+Inspect `execution_status` and `result_quality` separately. A finished run
+can contain failed samples. Unknown completion requires review. Interrupted,
+incomplete and all-failed archives return 1. `planned_points` counts candidates
+before selection and can be null for adaptive methods. `failure_examples`
+summarizes recent log excerpts and gives the source paths.
 
 For a missing capability, produce an email draft with:
 

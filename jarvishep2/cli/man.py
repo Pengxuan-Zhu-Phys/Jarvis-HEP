@@ -279,9 +279,14 @@ _ENVREQS_NESTED_PAGES: dict[str, tuple[str, dict[str, str], str]] = {
         "check_modules:\n  data: \"&J/data/check_modules_points.csv\"\n  n_samples: 10\n  timeout_sec: 120",
     ),
     "checkpoint": (
-        "Resume checkpoint policy. File path and --resume stay outside YAML.",
+        "Resume checkpoint policy. File path and --resume stay outside YAML. "
+        "Before Jarvis run TASK.yaml --resume, preserve the stopped scan's checkpoint directory "
+        "and outputs together. Built-in samplers use checkpoint.sqlite. Keep the input CSV "
+        "unchanged for replay. Incompatible checkpoints stop startup. A short run may leave "
+        "no checkpoint. If it already has results, choose a new Scan.name or move the old "
+        "results aside. Verify the outcome with Jarvis agent results TASK.yaml --json.",
         {
-            "enabled": "Write the resume checkpoint when true. Default true.",
+            "enabled": "Enable checkpoint writes for supported samplers. Default true.",
             "heartbeat": "Write interval in seconds (sec). Minimum 30. Default 30.",
         },
         "checkpoint:\n  enabled: true\n  heartbeat: 30",
@@ -1175,6 +1180,10 @@ def _method_page(method: str) -> dict[str, Any]:
     resume = spec.resume if spec is not None else "unknown"
 
     summary = _clean_man_prose(root.get("description") or f"Sampling.Method = {canonical}")
+    if canonical == "Grid":
+        summary += " Set distribution.parameters.num for every variable. The grid size is the product of these counts."
+    elif canonical == "Bridson":
+        summary += " Set distribution.parameters.length for every variable."
     if status == "unstable":
         summary = (
             f"STATUS: not finalised — {canonical} Bounds knobs are not locked yet. "
@@ -1268,6 +1277,10 @@ def _sampler_index(*, full: bool = False) -> dict[str, Any]:
             "type": _sampler_type(name),
             "summary": _sampler_index_summary(str(root.get("description") or "")),
         }
+        if name == "Grid":
+            row["summary"] = "Regular grid. Each variable requires num."
+        elif name == "Bridson":
+            row["summary"] = "Bridson sampling. Each variable requires length."
         if full:
             row["status"] = status
         rows.append(row)

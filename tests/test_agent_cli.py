@@ -52,6 +52,19 @@ def test_catalog_covers_actual_cli_and_describes_execution_boundaries():
     ):
         assert entries[command]["output_formats"] == ["text", "json"]
         assert any("--json" in row["flags"] for row in entries[command]["arguments"])
+    assert "--brief" in {flag for row in entries["agent"]["arguments"] for flag in row["flags"]}
+    assert "--code" in {flag for row in entries["man"]["arguments"] for flag in row["flags"]}
+    assert argparse.SUPPRESS not in json.dumps(entries)
+    for helper in ("search", "inspect", "results", "template", "request", "schema"):
+        entry = entries[f"agent {helper}"]
+        assert entry["arguments_complete"]
+        assert any("--json" in row["flags"] for row in entry["arguments"])
+        assert entry["effect"] == ("draft" if helper == "request" else "query")
+        status, text = invoke(*entry["help_argv"][1:], "--json")
+        assert status == 0
+        payload = json.loads(text)
+        usage = payload["data"]["usage"] if helper == "request" else payload["help"]
+        assert "--json" in usage
     assert entries["validate"]["effect"] == "validate"
     assert entries["kill"]["effect"] == "terminate"
     for command in ("man", "plot", "portal", "operas"):

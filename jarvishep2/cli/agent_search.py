@@ -94,6 +94,13 @@ def search(query: str, limit: int = 8) -> dict[str, Any]:
             continue
         score = sum(8 * (term == name) + 4 * (term in name) + 2 * (term in path) + (term in description) + (term in context) for term in matched)
         matches.append({**entry, "score": score, "matched_terms": matched})
+    if len(terms) > 1:
+        # Avoid unrelated partial hits such as num_chains for "Grid num".
+        complete = [item for item in matches if len(item["matched_terms"]) == len(terms)]
+        if complete:
+            matches = complete
+        else:
+            notes.append("No entry matched all terms. Showing partial matches.")
     matches.sort(key=lambda entry: (-len(entry["matched_terms"]), -entry["score"], entry["name"], json.dumps(entry["context"], sort_keys=True)))
     return {"ok": True, "kind": "agent.search", "contract_version": 1,
             "installed_version": get_runtime_version(), "query": query,
@@ -112,13 +119,18 @@ class _Parser(argparse.ArgumentParser):
         raise _UsageError(message)
 
 
-def dispatch_search(argv: list[str] | None = None) -> int:
+def build_search_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="Jarvis agent search", add_help=False, allow_abbrev=False,
                      description="Find installed manual topics/fields and command help by English keywords or literal YAML names; next_argv only queries documentation.")
     parser.add_argument("query", nargs="?", help="Quote multiple keywords, e.g. 'checkpoint heartbeat'")
     parser.add_argument("--limit", type=int, default=8, help="Maximum results, 1..50 (default 8)")
     parser.add_argument("--json", action="store_true", help="Machine-readable bounded results")
     parser.add_argument("-h", "--help", action="store_true")
+    return parser
+
+
+def dispatch_search(argv: list[str] | None = None) -> int:
+    parser = build_search_parser()
     raw = list(argv or [])
     as_json = any(token == "--json" or token.startswith("--json=") for token in raw)
     try:

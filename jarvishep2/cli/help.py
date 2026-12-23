@@ -446,6 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Command help: Jarvis COMMAND -h\n"
             "See each command's arguments and options, e.g. Jarvis run -h\n"
             "AI agents: start with Jarvis agent --brief --json\n"
+            "Minimal checklist: Jarvis agent --section start --json\n"
             "Full contract: Jarvis agent --json"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -520,7 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_p = sub.add_parser("run", help="Run a distributed scan task YAML")
     run_p.add_argument("task_yaml", help="Path to scan task YAML")
-    run_p.add_argument("--resume", action="store_true", help="Resume from checkpoint")
+    run_p.add_argument("--resume", action="store_true", help="Request checkpoint recovery. Back up the stopped scan first. See Jarvis man yaml.EnvReqs.V2.checkpoint")
     run_p.add_argument(
         "--skip-library-installation",
         action="store_true",
@@ -589,7 +590,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "agent",
-        help="AI agent contract, schema, YAML templates and request drafts; start with --json",
+        help="AI agent contract, schema, YAML templates and request drafts; start with --brief --json",
         add_help=False,
     )
 
@@ -634,7 +635,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         dest="monitor_json",
-        help="With --once, emit JSON instead of text",
+        help="Emit one JSON snapshot (implies --once)",
     )
 
     redis_p = sub.add_parser(

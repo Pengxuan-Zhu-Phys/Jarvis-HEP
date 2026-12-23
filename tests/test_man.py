@@ -861,6 +861,8 @@ class ManCliTests(unittest.TestCase):
             self.assertTrue(nested["keys"], msg=topic)
             self.assertTrue(all(key.get("description") for key in nested["keys"]))
         checkpoint = resolve_man_request(["yaml.EnvReqs.V2.checkpoint"])
+        self.assertIn("checkpoint.sqlite", checkpoint["summary"])
+        self.assertIn("Jarvis agent results", checkpoint["summary"])
         self.assertEqual(
             {key["name"] for key in checkpoint["keys"]},
             {"enabled", "heartbeat"},

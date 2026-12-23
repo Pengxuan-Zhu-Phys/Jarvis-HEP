@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Document background runs, progress checks, targeted stops and checkpoint
+  recovery in the agent contract. Search for `stop a running scan` to find
+  the termination command and its help.
 - Warn about expression variables with no declared source (JV2-EXP-002).
   The normal validation gate accepts warnings. Use `--strict` to reject them.
 - Add `run --json`, `check --json` and optional `run --skip-render-plots`.

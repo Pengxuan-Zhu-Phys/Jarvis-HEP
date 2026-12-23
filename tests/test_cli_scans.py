@@ -163,3 +163,21 @@ def test_declared_expression_bindings_and_csv_headers(task, tmp_path, capsys):
     data = invoke(capsys, 0, "validate", task)
     problems = [i for i in data["issues"] if i["code"] == "JV2-EXP-002"]
     assert len(problems) == 1 and "unexpected" in problems[0]["message"]
+
+
+def test_agent_documents_runtime_and_searches_without_stopping(capsys):
+    with patch("jarvishep2.process_cleanup.kill_jarvis_processes") as stop:
+        entry = invoke(capsys, 0, "agent", "search", "stop a running scan")["results"][0]
+        assert entry["next_argv"] == ["Jarvis", "kill", "--help"]
+        assert entry["effect"] == "terminate"
+        contract = invoke(capsys, 0, "agent")
+        steps = contract["workflows"]["run_scan"]
+        commands = [step["argv"][1] for step in steps]
+        assert all(command in commands for command in ("run", "check", "ps", "monitor", "kill"))
+        assert "--resume" in steps[-1]["argv"]
+        assert "finished_normally" in str(contract["workflows"]["verify_results"])
+        catalog = {r["command"]: r for r in contract["command_catalog"]}
+        for name in ("run", "check", "ps", "agent results"):
+            assert "json" in catalog[name]["output_formats"]
+            assert any("--json" in a["flags"] for a in catalog[name]["arguments"])
+        stop.assert_not_called()

@@ -189,7 +189,7 @@ class _RequestParser(argparse.ArgumentParser):
         raise _RequestUsageError(message)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def build_request_parser() -> argparse.ArgumentParser:
     parser = _RequestParser(
         prog="Jarvis agent request",
         description=(
@@ -237,7 +237,7 @@ def dispatch_request(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else []
     json_output = any(arg == "--json" or arg.startswith("--json=") for arg in raw_argv)
     try:
-        parser = _build_parser()
+        parser = build_request_parser()
         args = parser.parse_args(raw_argv)
         if args.help:
             if args.json:

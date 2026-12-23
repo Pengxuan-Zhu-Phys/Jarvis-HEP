@@ -31,6 +31,9 @@ def test_short_bootstrap_keeps_all_rules_and_workflows_with_far_less_output():
     assert status == full_status == alias_status == 0
     assert short == json.loads(alias)
     assert len(text.encode()) < len(full_text.encode()) / 3
+    status, start = invoke("agent", "--section", "start", "--json")
+    assert status == 0 and len(start) < len(text) / 3
+    assert json.loads(start)["start"]["verify"][0]["argv"][2] == "results"
     assert short["rules"] == full["rules"]
     assert short["workflows"] == full["workflows"]
     assert short["output_contract"] == full["output_contract"]
@@ -85,6 +88,10 @@ def test_search_can_answer_checkpoint_question_through_real_parent_manual():
             assert heartbeat["minimum"] == heartbeat["default"] == 30
             found = True
     assert found
+    status, text = invoke("agent", "search", "Grid num", "--json")
+    assert status == 0
+    names = [item["name"] for item in json.loads(text)["results"]]
+    assert "Grid" in names and "num_chains" not in names
 
 
 def test_searching_execution_points_to_help_and_never_executes():

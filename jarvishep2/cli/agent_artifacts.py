@@ -130,8 +130,7 @@ def _schema_index(bundle: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def dispatch_schema(argv: list[str] | None = None) -> int:
-    """Print a local schema bundle, small index, or exact document/fragment."""
+def build_schema_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="Jarvis agent schema",
         description=(
@@ -146,6 +145,12 @@ def dispatch_schema(argv: list[str] | None = None) -> int:
     selector.add_argument("--id", metavar="URI", help="Select an exact bundled $id, optionally followed by #/... JSON Pointer")
     selector.add_argument("--list", action="store_true", help="Print a small local schema ID/method/IO index")
     parser.add_argument("-h", "--help", action="store_true", help="Show this help")
+    return parser
+
+
+def dispatch_schema(argv: list[str] | None = None) -> int:
+    """Print a local schema bundle, small index, or exact document/fragment."""
+    parser = build_schema_parser()
     raw_argv = list(argv or [])
     try:
         args = parser.parse_args(raw_argv)
@@ -342,8 +347,7 @@ def template_catalog() -> dict[str, Any]:
     }
 
 
-def dispatch_template(argv: list[str] | None = None) -> int:
-    """List templates or print exact YAML; JSON adds metadata and prerequisites."""
+def build_template_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="Jarvis agent template", add_help=False, allow_abbrev=False,
         description="List shipped templates, or print exact YAML without writing or executing it. Sampling fragments must be composed into complete task cards.",
@@ -351,6 +355,12 @@ def dispatch_template(argv: list[str] | None = None) -> int:
     parser.add_argument("name", nargs="?", metavar="NAME", help="Exact shipped template name")
     parser.add_argument("--json", action="store_true", help="Include metadata, artifact and prerequisites")
     parser.add_argument("-h", "--help", action="store_true", help="Show this help")
+    return parser
+
+
+def dispatch_template(argv: list[str] | None = None) -> int:
+    """List templates or print exact YAML; JSON adds metadata and prerequisites."""
+    parser = build_template_parser()
     raw_argv = list(argv or [])
     as_json = any(token == "--json" or token.startswith("--json=") for token in raw_argv)
     try:

@@ -289,8 +289,7 @@ def _explain(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def dispatch_inspect(argv: list[str] | None = None) -> int:
-    """Emit one JSON response for an explicit card; never initialize execution."""
+def build_inspect_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="Jarvis agent inspect", add_help=False, allow_abbrev=False,
                      description="Explain loaded task defaults, planned paths and validation without starting a scan. JSON is the default.")
     parser.add_argument("task_yaml", nargs="?", help="Explicit path to the user's task YAML")
@@ -299,6 +298,12 @@ def dispatch_inspect(argv: list[str] | None = None) -> int:
     parser.add_argument("--section", choices=tuple(_SECTION_FIELDS),
                         help="Return only this section plus validation/navigation metadata; the full card is still validated")
     parser.add_argument("-h", "--help", action="store_true", help="Show this help")
+    return parser
+
+
+def dispatch_inspect(argv: list[str] | None = None) -> int:
+    """Emit one JSON response for an explicit card; never initialize execution."""
+    parser = build_inspect_parser()
     raw_argv = list(argv or [])
     payload = _base_payload("")
     section = None
