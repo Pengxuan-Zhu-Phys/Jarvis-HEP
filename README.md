@@ -224,6 +224,13 @@ Jarvis man calculator.execution.output --type JSON
 `Jarvis validate` checks a card for mistakes without starting a scan (and
 without needing Redis). Run it before every `Jarvis run`.
 
+Define each sample variable once in the YAML. Multiple modules can read the
+same input. Give their outputs distinct names, even when their selections
+are mutually exclusive or one module runs after the other. For example, two
+Operas returning `entry: value` can use `name: rate_a` and `name: rate_b`.
+If a variable is defined twice, validation reports both YAML locations and
+stops before the scan starts.
+
 ### Optional Opera units
 
 Opera input/output bindings accept an optional `unit`. Input units describe the

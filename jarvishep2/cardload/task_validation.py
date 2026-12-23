@@ -16,7 +16,7 @@ from jarvishep2.cardload.contracts.expressions import validate_expressions
 from jarvishep2.cardload.contracts.mapper import validate_mapper
 from jarvishep2.cardload.contracts.methods import validate_method_sampling
 from jarvishep2.cardload.contracts.operational import validate_operational_blocks
-from jarvishep2.cardload.contracts.variables import validate_variables
+from jarvishep2.cardload.contracts.variables import duplicate_variable_issue, validate_variables
 from jarvishep2.calculator_modes import validate_calculator_modes
 from jarvishep2.diagnostic_guidance import guidance_for
 from jarvishep2.sampler_catalog import available_methods
@@ -462,6 +462,11 @@ def validate_task_config(
     )
 
     if report.ok:
+        duplicate = duplicate_variable_issue(raw_task_card)
+        if duplicate is not None:
+            report.add(duplicate)
+            return _finalize_report(report, strict=strict)
+
         from jarvishep2.workflow import dependency_layers, resolve_workflow
 
         try:

@@ -23,55 +23,6 @@ _MAPPER_EXAMPLE = """Sampling:
       expression: "sin(t)" """
 
 
-def _opera_output_names(config: Mapping[str, Any]) -> set[str]:
-    names: set[str] = set()
-    operas = config.get("Operas") if isinstance(config.get("Operas"), Mapping) else {}
-    modules = operas.get("Modules") if isinstance(operas, Mapping) else None
-    if not isinstance(modules, list):
-        return names
-    for mod in modules:
-        if not isinstance(mod, Mapping):
-            continue
-        for out in mod.get("output") or []:
-            if isinstance(out, Mapping):
-                name = str(out.get("name") or "").strip()
-                if name:
-                    names.add(name)
-            elif isinstance(out, str) and out.strip():
-                names.add(out.strip())
-    return names
-
-
-def _calculator_dump_names(config: Mapping[str, Any]) -> set[str]:
-    """Best-effort dump variable names from calculator execution.input actions."""
-    names: set[str] = set()
-    calcs = config.get("Calculators") if isinstance(config.get("Calculators"), Mapping) else {}
-    modules = calcs.get("Modules") if isinstance(calcs, Mapping) else None
-    if not isinstance(modules, list):
-        return names
-    for mod in modules:
-        if not isinstance(mod, Mapping):
-            continue
-        execution = mod.get("execution") if isinstance(mod.get("execution"), Mapping) else {}
-        for io in list(execution.get("input") or []) + list(execution.get("output") or []):
-            if not isinstance(io, Mapping):
-                continue
-            for action in io.get("actions") or []:
-                if not isinstance(action, Mapping):
-                    continue
-                for var in action.get("variables") or []:
-                    if isinstance(var, Mapping):
-                        name = str(var.get("name") or "").strip()
-                        if name:
-                            names.add(name)
-            for var in io.get("variables") or []:
-                if isinstance(var, Mapping):
-                    name = str(var.get("name") or "").strip()
-                    if name:
-                        names.add(name)
-    return names
-
-
 def validate_mapper(
     config: Mapping[str, Any],
     *,
@@ -160,24 +111,6 @@ def validate_mapper(
                     ),
                 )
             )
-
-    collide = set(spec.derive_order) & (
-        _opera_output_names(config) | _calculator_dump_names(config)
-    )
-    if collide:
-        issues.append(
-            issue(
-                "warning",
-                "JV2-MAP-052",
-                "Sampling.Mapper",
-                (
-                    f"Mapper name(s) {sorted(collide)} also appear as Opera output / "
-                    "calculator dump names; merge_observables will overwrite the "
-                    "observable while Sample.params keeps the mapper value"
-                ),
-                suggestion="Rename the Mapper parameter or the Opera/calculator output.",
-            )
-        )
 
     return issues
 

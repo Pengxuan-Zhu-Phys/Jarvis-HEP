@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Reject duplicate sample variable definitions in task YAML before running
+  a scan or check. The diagnostic identifies the variable and both YAML
+  locations. Repeated input references and local Opera aliases remain valid.
 - Store Opera column units once per scan in `DATABASE/unit_execution.json`.
   Worker results, HDF5 rows and CSV exports omit the per-sample unit audit.
   CSV replay ignores the old `_jarvis_units` column. Check batches keep their

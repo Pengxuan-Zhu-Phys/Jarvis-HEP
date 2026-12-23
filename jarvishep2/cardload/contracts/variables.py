@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sampling.Variables distribution contracts (D14 L1)."""
+"""Task variable definitions and Sampling.Variables distribution contracts."""
 
 from __future__ import annotations
 
@@ -58,6 +58,90 @@ PARAMS_REQUIRED: dict[str, frozenset[str]] = _PARAMS_REQUIRED
 
 _VARIABLE_ITEM_KEYS = frozenset({"name", "description", "distribution"})
 _DISTRIBUTION_KEYS = frozenset({"type", "parameters"})
+
+
+def _named_items(items, path):
+    """Keep the original YAML positions, including duplicates within a list."""
+    if isinstance(items, Mapping):
+        for key in items:
+            yield key, f"{path}.{key}"
+    elif isinstance(items, list):
+        for i, item in enumerate(items):
+            if isinstance(item, Mapping):
+                yield item.get("name"), f"{path}[{i}].name"
+            else:
+                yield item, f"{path}[{i}]"
+
+
+def _calculator_definitions(execution, path, parameters):
+    for i, spec in enumerate(execution.get("input", [])):
+        base = f"{path}.input[{i}]"
+        # load_input protects existing parameters. Plain bindings only read.
+        if spec.get("save") and spec.get("name") not in parameters:
+            yield spec.get("name"), f"{base}.name"
+        for j, action in enumerate(spec.get("actions") or []):
+            if not isinstance(action, Mapping):
+                continue
+            for k, var in enumerate(action.get("variables") or []):
+                if isinstance(var, Mapping) and "expression" in var and var.get("name") not in parameters:
+                    yield var.get("name"), f"{base}.actions[{j}].variables[{k}].name"
+    for i, spec in enumerate(execution.get("output", [])):
+        base = f"{path}.output[{i}]"
+        # The file path itself is also published under the output name.
+        yield spec.get("name"), f"{base}.name"
+        yield from _named_items(spec.get("variables"), f"{base}.variables")
+
+
+def _parameter_definitions(sampling):
+    for key in ("Variables", "Mapper"):
+        yield from _named_items(sampling.get(key), f"Sampling.{key}")
+    if str(sampling.get("Method")).strip() == "CSV":
+        bounds = sampling.get("Bounds") or {}
+        uuid = str(bounds.get("uuid_column") or "uuid").strip().lower()
+        for name, path in _named_items(bounds.get("variables"), "Sampling.Bounds.variables"):
+            if str(name).strip().lower() != uuid:
+                yield name, path
+
+
+def _sample_definitions(card):
+    sampling = card.get("Sampling") or {}
+    parameters = set()
+    for name, path in _parameter_definitions(sampling):
+        yield name, path
+        parameters.add(name.strip())
+
+    for i, module in enumerate((card.get("Calculators") or {}).get("Modules", [])):
+        base = f"Calculators.Modules[{i}]"
+        for j, mode in enumerate(module.get("modes") or [module]):
+            path = f"{base}.modes[{j}]" if "modes" in module else base
+            yield from _calculator_definitions(
+                mode.get("execution", {}), f"{path}.execution", parameters
+            )
+    for i, module in enumerate((card.get("Operas") or {}).get("Modules", [])):
+        yield from _named_items(module.get("output"), f"Operas.Modules[{i}].output")
+    nuisance = sampling.get("Nuisance") or {}
+    for key in ("variables", "log_likelihood"):
+        yield from _named_items(nuisance.get(key), f"Sampling.Nuisance.{key}")
+    yield from _named_items(sampling.get("LogLikelihood"), "Sampling.LogLikelihood")
+
+
+def duplicate_variable_issue(card: Mapping[str, Any]) -> ValidationIssue | None:
+    """Check the shared Sample namespace once, before workflow construction."""
+    from jarvishep2.task_validation import issue
+
+    first = {}
+    for name, path in _sample_definitions(card):
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        if name in first:
+            return issue(
+                "error", "JV2-MAP-003" if path.startswith("Sampling.Mapper[") else "JV2-VAR-013",
+                path, f"Duplicate variable {name!r}. First defined at {first[name]}.",
+                suggestion="Give each sample variable a unique name. Use an input binding to read an existing variable.",
+            )
+        first[name] = path
+    return None
 
 
 def validate_variables(
@@ -404,4 +488,4 @@ def validate_variables(
     return issues
 
 
-__all__ = ["DISTRIBUTION_TYPES", "validate_variables"]
+__all__ = ["DISTRIBUTION_TYPES", "duplicate_variable_issue", "validate_variables"]

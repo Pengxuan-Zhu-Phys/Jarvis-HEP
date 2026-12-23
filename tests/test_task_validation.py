@@ -53,6 +53,67 @@ def _minimal_dynesty_config(**overrides) -> dict:
 
 
 class TaskValidationKernelTests(unittest.TestCase):
+    def test_duplicate_sample_definitions_report_both_paths(self) -> None:
+        cfg = _minimal_dynesty_config()
+        x = cfg["Sampling"]["Variables"][0]
+        term = {"name": "rate", "expression": "x"}
+        op = {"name": "Read", "operator": "fixture.read", "output": [{"name": "rate"}]}
+        cases = [
+            ({"Variables": [x, x]}, [], "Variables[0].name", "Sampling.Variables[1].name"),
+            ({"Mapper": [term]}, [op], "Mapper[0].name", "Operas.Modules[0].output[0].name"),
+            ({"LogLikelihood": [term, term]}, [], "LogLikelihood[0].name", "Sampling.LogLikelihood[1].name"),
+            ({"Nuisance": {"variables": [x]}}, [], "Variables[0].name", "Sampling.Nuisance.variables[0].name"),
+            ({}, [dict(op, output=[{"name": "x"}])], "Variables[0].name", "Operas.Modules[0].output[0].name"),
+            ({}, [dict(op, output=op["output"] * 2)], "output[0].name", "Operas.Modules[0].output[1].name"),
+        ]
+        for sampling, modules, first, second in cases:
+            with self.subTest(second=second, first=first):
+                card = deepcopy(cfg)
+                card["Sampling"].update(sampling)
+                card["Operas"] = {"Modules": modules}
+                errors = validate_task_config(card).errors()
+                self.assertEqual([(e.code, e.path) for e in errors], [("JV2-VAR-013", second)])
+                self.assertIn(first, errors[0].message)
+
+    def test_calculator_mode_and_opera_share_one_output_namespace(self) -> None:
+        output = {"name": "out", "type": "JSON", "path": "out.json",
+                  "variables": [{"name": "rate", "entry": "rate"}]}
+        mode = {"name": "fast", "execution": {"output": [output]}}
+        card = _minimal_dynesty_config(
+            Calculators={"Modules": [{"name": "Calc", "path": "runtime/Calc/@PackID",
+                                      "clone_shadow": True, "modes": [mode]}]},
+            Operas={"Modules": [{"name": "Next", "operator": "fixture.read",
+                                 "output": [{"name": "rate"}]}]},
+        )
+        errors = validate_task_config(card).errors()
+        self.assertEqual([e.code for e in errors], ["JV2-VAR-013"])
+        self.assertIn("Calculators.Modules[0].modes[0].execution.output[0].variables[0].name",
+                      errors[0].message)
+
+    def test_input_aliases_and_parameter_references_can_repeat(self) -> None:
+        card = _minimal_dynesty_config()
+        dump = {"type": "Dump", "variables": [{"name": "x", "expression": "x * Pi"}]}
+        source = {"type": "JSON", "name": "input", "path": "in.json", "actions": [dump]}
+        card["Calculators"] = {"Modules": [{"name": "Calc", "execution": {"input": [source]}}]}
+        card["Operas"] = {"Modules": [
+            {"name": name, "operator": "fixture.read", "input": [{"name": "x", "entry": "x"}],
+             "output": [{"name": name, "entry": "value"}]} for name in ("a", "b")
+        ]}
+        card["Sampling"]["LogLikelihood"] = [{"name": "LogL", "expression": "a + b + x"}]
+        validate_or_raise(card)
+        dump["variables"][0]["name"] = "a"
+        errors = validate_task_config(card).errors()
+        self.assertEqual([e.code for e in errors], ["JV2-VAR-013"])
+        self.assertIn("input[0].actions[0].variables[0].name", errors[0].message)
+
+    def test_explicit_csv_columns_are_checked_before_deduplication(self) -> None:
+        bounds = {"path": "points.csv", "variables": ["x", "x"]}
+        card = _minimal_dynesty_config(Sampling={"Method": "CSV", "Bounds": bounds})
+        errors = validate_task_config(card).errors()
+        self.assertEqual([e.code for e in errors], ["JV2-VAR-013"])
+        self.assertIn("Sampling.Bounds.variables[0]", errors[0].message)
+        self.assertEqual(errors[0].path, "Sampling.Bounds.variables[1]")
+
     def test_many_errors_render_reference_table_before_details(self) -> None:
         cfg = _minimal_dynesty_config()
         cfg["Scan"]["naem"] = "typo"
@@ -476,6 +537,26 @@ class TaskValidationKernelTests(unittest.TestCase):
 
 
 class TaskValidationCliTests(unittest.TestCase):
+    def test_duplicate_output_stops_validate_run_and_check_before_bootstrap(self) -> None:
+        card = _minimal_dynesty_config(Operas={"Modules": [
+            {"name": "First", "operator": "fixture.limit",
+             "output": [{"name": "rate", "entry": "value", "unit": "fb"}]},
+            {"name": "Second", "operator": "fixture.limit", "required_modules": ["First"],
+             "selection": False, "output": [{"name": "rate", "entry": "value"}]},
+        ]})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "task.yaml")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(card, handle)
+            for command in ("validate", "run", "check"):
+                with self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()) as err:
+                    code = main([command, path])
+                    self.assertEqual(code, 2)
+                    for text in ("JV2-VAR-013", "rate", "Operas.Modules[0].output[0].name",
+                                 "Operas.Modules[1].output[0].name"):
+                        self.assertIn(text, err.getvalue())
+                    self.assertFalse(os.path.exists(os.path.join(tmp, "outputs")))
+
     def test_validate_exit_codes(self) -> None:
         dynesty_card = (
             "Scan:\n  name: v\n"
