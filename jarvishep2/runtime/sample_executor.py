@@ -375,7 +375,7 @@ class SampleExecutor:
             if logger is not None:
                 try:
                     logger.info(
-                        "nuisance probe %s=%.6g LogL=%.6g pass=%s",
+                        "nuisance probe {}={:.6g} LogL={:.6g} pass={}",
                         var_name,
                         z,
                         total,
@@ -431,7 +431,7 @@ class SampleExecutor:
         if logger is not None:
             try:
                 logger.info(
-                    "nuisance profile done %s=%.6g LogL=%.6g status=%s attempts=%d",
+                    "nuisance profile done {}={:.6g} LogL={:.6g} status={} attempts={}",
                     var_name,
                     result.best_z,
                     result.best_logl,

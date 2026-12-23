@@ -407,6 +407,7 @@ def test_profile_probes_isolate_mutations_and_restore_winning_physics(tmp_path):
 
     from jarvishep2.io_portal import apply_hep_io_save
     from jarvishep2.runtime.sample_executor import SampleExecutor
+    from jarvishep2.sample_logger import BufferedSampleLogger
 
     profiler = Profile1DProfiler(
         var_name="t", zmin=0, zmax=1, max_attempt=2,
@@ -434,9 +435,18 @@ def test_profile_probes_isolate_mutations_and_restore_winning_physics(tmp_path):
 
     worker = SimpleNamespace(_nuisance_profiler=profiler, _rerun_physics_pipeline=physics)
     sample = Sample(uuid="profile", observables={"history": []}, info={"save_dir": str(saved)})
+    logger = BufferedSampleLogger()
+    sample.info["logger"] = logger
     sample.enable_units("profile")
     SampleExecutor(worker)._run_nuisance_optimize(sample)
     best = sample.params["t"]
+    path = tmp_path / "Sample_running.log"
+    logger.replay_to(str(path))
+    log = path.read_text()
+    assert log.count("nuisance probe t=") == 2
+    score = sample.observables["NuisanceLogL"]
+    assert f"nuisance probe t={best:.6g} LogL={score:.6g} pass=True" in log
+    assert f"nuisance profile done t={best:.6g} LogL={score:.6g} status=Accept attempts=2" in log
     assert len(calls) == 2 and best == calls[0]
     assert sample.observables["prediction"] == pytest.approx(10 * best)
     assert sample.observables["history"] == [best]

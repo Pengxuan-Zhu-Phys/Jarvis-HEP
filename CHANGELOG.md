@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Render Profile1D probe values, best likelihood, status and attempt count
+  with the Sample logger's formatting convention.
 - Skip stale CSV exports when a live HDF5 shard is empty or missing.
   Keep existing files and reuse valid sealed shards when plotting.
 - Use only available CSV records in Jarvis check and surface empty inputs
