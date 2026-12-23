@@ -119,6 +119,28 @@ class Profile1DUnitTests(unittest.TestCase):
         self.assertLess(result.best_logl, 1e-3)
         self.assertEqual(result.status, "Accept")
 
+    def test_nan_probes_never_displace_valid_scores(self) -> None:
+        for mode, sign in (("min", 1), ("max", -1)):
+            profiler = Profile1DProfiler(
+                var_name="z", zmin=0, zmax=1, max_attempt=30, mode=mode,
+                logl_registry=NuisanceExpressionRegistry(),
+                pass_registry=NuisancePassConditionRegistry(),
+            )
+            for target in (0.2, 0.8):
+                with self.subTest(mode=mode, target=target):
+                    def evaluate(z):
+                        score = (z - target) ** 2 * sign if abs(z - target) < 0.3 else np.nan
+                        return ProfileProbeResult(z, score)
+
+                    result = profiler.optimize(evaluate)
+                    self.assertEqual(result.status, "Accept")
+                    self.assertAlmostEqual(result.best_z, target, places=5)
+            result = profiler.optimize(lambda z: ProfileProbeResult(z, np.nan))
+            self.assertFalse(result.pass_ok)
+            self.assertEqual(result.status, "Failed")
+            result = profiler.optimize(lambda z: ProfileProbeResult(z, -np.inf))
+            self.assertTrue(result.pass_ok)
+
     def test_pass_condition_failure_status(self) -> None:
         ctx = ExpressionContext()
         logl = NuisanceExpressionRegistry(ctx)

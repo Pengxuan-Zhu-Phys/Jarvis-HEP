@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from math import sqrt
+from math import isnan, sqrt
 from typing import Any
 
 from jarvishep2.calculators.nuisance import (
@@ -127,6 +127,8 @@ class Profile1DProfiler:
 
     def _prefer(self, a: float, b: float) -> bool:
         """Return True if score ``a`` is better than ``b`` under target_mode."""
+        if isnan(b):
+            return not isnan(a)
         if self.mode in ("max", "maximize"):
             return a > b
         return a < b
@@ -163,12 +165,7 @@ class Profile1DProfiler:
         tol = 1e-12 * max(1.0, abs(a), abs(b))
 
         while attempts < self.max_attempt and abs(b - a) > tol:
-            # V1: gn = -fn for target_mode=max, else gn = fn; if gn[c] < gn[d] keep [a,d].
-            if self.mode in ("max", "maximize"):
-                gn_c, gn_d = -fc.logl, -fd.logl
-            else:
-                gn_c, gn_d = fc.logl, fd.logl
-            if gn_c < gn_d:
+            if self._prefer(fc.logl, fd.logl):
                 b, d, fd = d, c, fc
                 c = b - (b - a) * _INVPHI
                 fc = probe(c)
@@ -179,13 +176,15 @@ class Profile1DProfiler:
             attempts += 1
 
         assert best is not None
-        status = "Accept" if best.pass_ok else "Failed"
+        # If all probes were NaN, keep the first for diagnostics only.
+        passed = not isnan(best.logl) and bool(best.pass_ok)
+        status = "Accept" if passed else "Failed"
         self._logger.info(
             "Profile1D done var=%s best_z=%.6g best_logl=%.6g pass=%s attempts=%d",
             self.var_name,
             best.z,
             best.logl,
-            best.pass_ok,
+            passed,
             attempts,
         )
         return Profile1DResult(
@@ -193,7 +192,7 @@ class Profile1DProfiler:
             best_z=float(best.z),
             best_logl=float(best.logl),
             best_terms=dict(best.terms),
-            pass_ok=bool(best.pass_ok),
+            pass_ok=passed,
             pass_terms=dict(best.pass_terms),
             n_attempts=int(attempts),
             history_z=list(history_z),

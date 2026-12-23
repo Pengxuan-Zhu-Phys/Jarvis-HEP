@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Prefer valid Profile1D scores over NaN when selecting the best probe
+  and narrowing the search interval. Fail the sample if every score is NaN.
 - Include outputs declared by individual Calculator modes in agent archive
   checks. A wholly missing mode output now fails the check even when the
   other declared outputs are present.

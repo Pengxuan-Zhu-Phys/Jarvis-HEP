@@ -6,6 +6,7 @@ from __future__ import annotations
 import concurrent.futures
 import copy
 import json
+import math
 import os
 import time
 from contextlib import ExitStack
@@ -424,7 +425,9 @@ class SampleExecutor:
             sample.status = "Failed"
             if isinstance(sample.info, dict):
                 sample.info["error"] = (
-                    f"nuisance pass conditions failed for {var_name}={result.best_z}"
+                    f"all nuisance scores were NaN for {var_name}"
+                    if math.isnan(result.best_logl)
+                    else f"nuisance pass conditions failed for {var_name}={result.best_z}"
                 )
                 sample.info["error_type"] = "NuisancePassCondition"
                 sample.info["failed_module"] = "NuisanceOptimize"

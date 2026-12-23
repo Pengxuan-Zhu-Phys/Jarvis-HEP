@@ -301,3 +301,5 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 - **R33、R34（撤销 R28）**　撤掉 R28 在 Worker 中新增的目录删除和检查，恢复时复用原有 `SAMPLE/<uuid>`。同名目录中的旧文件保留，可能随重算结果归档。Worker 异常重试和 PackID 互斥流程保持原样。8 项定向回归和 8 个子用例通过，覆盖 Grid 重算、双 Worker 独立 Redis 下 CSV 中断恢复（`000001` 和 `test` 目录中的文件均保留）、分桶续号及孤儿进程退出后重装。
 
 - **R35**　Agent 归档核验读取原始 YAML 时，复用 `expand_calculator_modes()` 一次性展开 Calculator 各模式的输出声明。手动核验与自动提示共用结果，不改变运行时调度或 PackID 分配。7 项定向回归和 2 个子用例通过，含普通模块与两种 mode 混用、缺少 `value_full` 时报告失败并返回 1、输出完整时返回 0，以及跨分片 UUID 查重。
+
+- **R39**　Profile1D 的最佳结果与区间收缩共用比较规则，NaN 不能淘汰有效值，保留正负无穷的原有语义。全为 NaN 时保留首个试算供诊断并标记失败。12 项定向回归及 4 个子用例通过。另用 SampleExecutor 验证最小化、最大化各 4 种情形，单侧 NaN 时均找到 0.2 或 0.8，全 NaN 时 Sample 和 nuisance 都为 Failed。
