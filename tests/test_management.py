@@ -1261,7 +1261,8 @@ def test_bucket_survives_worker_exit(rig, tmp_path, crash):
     assert q.r.hmget(BUCKET_STATE.format(id=bid), fields) == ["1", "0", "1", "1"]
 
 
-def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path):
+@pytest.mark.parametrize("sibling_failed", [False, True])
+def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path, sibling_failed):
     from concurrent.futures import ThreadPoolExecutor
     from jarvishep2.management.execution import ManagedCalculator
     from jarvishep2.runtime.dispatch_wait import DispatchWait
@@ -1290,6 +1291,15 @@ def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path):
             assert wait.remaining(["pending"]) > 0
             assert wait.remaining(["pending", "other"]) < 0
             assert not run.done()
+            if sibling_failed:
+                # The layer joins its siblings before the Worker can exit.
+                worker._management_unresolved = True
+                with pytest.raises(InterruptedError, match="Worker stopping"):
+                    run.result(timeout=2)
+                assert worker._is_running and not worker._calculator_waits
+                module.prepare_runtime.assert_not_called()
+                assert cm.snapshot("X")[lock.pack]["instance"] == b.identity.instance
+                return
         finally:
             assert b.finish(lock) == "released"
         run.result(timeout=2)

@@ -285,3 +285,5 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 - **R21**　Grid、Random、Bridson、CSV 在 `propose_next()` 内继续筛选。每连续拒绝 256 个候选点检查暂停、停止和排空，提前提交本批已接受的点，按既有策略处理 checkpoint。写入器忙时继续筛选，拒绝点不入队、不占 Sample 编号。首次达到阈值时在屏幕提醒，此后每分钟最多一次。批量提交仍受原在途上限约束，Calculator 与 PackID 逻辑未改。20 项定向回归通过。双 Worker 独立 Redis 实测在 CSV 第 257 行保存并中断，恢复后 3 个有效点各归档一次，结果与编号一致。普通扫描两组队列调用对照一致。
 
 - **R26**　CSV 启动查重复用 `resume_index.insert` 和 `DiskSet`，前 4096 个非空 UUID 留在内存，超过阈值转入临时 SQLite。保留重复 UUID 和逻辑行号诊断，校验结束或异常退出时显式关闭。没有 UUID 列时跳过查重。大文件在启动和恢复时需临时磁盘空间，查重可能耗时更长。正式采样和断点格式不变。10 项定向回归通过。10 万行 CSV 查重的 Python 分配峰值由 11.805 MiB 降至 0.460 MiB（tracemalloc，不含 SQLite 原生缓存）。8 Worker 配置的模拟队列顺序回放全部 10 万行，UUID 和序号一致，回放阶段无新增 SQLite 连接。
+
+- **R27**　并行 Calculator 出现待接管的故障时，复用 Worker 的 `_management_unresolved` 标记中止尚未取得 PackID 的等待。已启动的写入仍按原流程等待结束，普通资源忙继续等，不增加 Redis 请求。11 项定向回归通过，覆盖等待中断、普通池和共享池旧回执、双 Worker 单目录互斥及孤儿进程退出后重装。

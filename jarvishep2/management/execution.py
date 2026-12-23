@@ -38,7 +38,10 @@ class ManagedCalculator:
                 mode=mode,
                 timeout=None,
                 uuid=sample.uuid,
-                stopped=lambda: not worker._is_running,
+                # A quarantined sibling needs Worker exit for recovery. Only
+                # interrupt acquisition, never a writer already using a pack.
+                stopped=lambda: not worker._is_running
+                or getattr(worker, "_management_unresolved", False),
                 on_wait=waiting,
                 affinity_wait_sec=float(
                     worker.worker_config.get("shared_mode_affinity_wait_sec", 3.0)
