@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Remove `Operas.Modules[].timeout_sec` and its background thread. Delete
+  this field from existing cards. Workers wait for each Opera call to finish.
+  Calculator and `Jarvis check` timeouts are unchanged.
 - Log scan state changes, Worker replacement, Calculator recovery, task
   retries and archive restarts through the existing Jarvis loggers. Include
   checkpoint replay counts and feedback timeout details without logging

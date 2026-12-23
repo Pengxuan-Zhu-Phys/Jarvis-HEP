@@ -13,8 +13,6 @@ import importlib
 import inspect
 import copy
 import time
-import queue
-import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -224,7 +222,6 @@ class OperasModule:
         self.output = list(config.get("output", []) or [])
         self.kwargs = dict(config.get("kwargs", {}) or {})
         self.call_mode = normalize_call_mode(config.get("call_mode", "call"))
-        self.timeout_sec = self._normalize_timeout(config.get("timeout_sec"))
         self._func: Callable[..., Any] | None = None
         self._unit_plan: Any | None = None
         self.units_enabled = enabled(config)
@@ -243,13 +240,6 @@ class OperasModule:
         self._expression_context = expression_context
         self._compiled_input_expressions: dict[int, CompiledExpression] = {}
         self._input_expressions_compiled = False
-
-    @staticmethod
-    def _normalize_timeout(value: Any) -> float | None:
-        if value is None:
-            return None
-        timeout = float(value)
-        return timeout if timeout > 0 else None
 
     def preload(self) -> None:
         """Compile input expressions and resolve the operator once per Worker."""
@@ -400,11 +390,10 @@ class OperasModule:
                 pointer = entry_pointer(spec.get("entry", name))
                 if pointer in source_records:
                     sources[name] = source_records[pointer]
-            def invoke():
-                if self.call_mode == "acall":
-                    return self._run_coro(plan.arun_inputs((), kwargs, source_units=sources))
-                return plan.run_inputs((), kwargs, source_units=sources)
-            result = self._run_with_timeout(invoke, self.operator)
+            if self.call_mode == "acall":
+                result = self._run_coro(plan.arun_inputs((), kwargs, source_units=sources))
+            else:
+                result = plan.run_inputs((), kwargs, source_units=sources)
             if not isinstance(result.canonical_result, Mapping):
                 raise TypeError(f"Operas module {self.name!r} requires dict output")
             call = dict(module=self.name, operator=plan.declaration.full_name,
@@ -443,33 +432,6 @@ class OperasModule:
             return loop.run_until_complete(coro)
         finally:
             loop.close()
-
-    def _run_with_timeout(self, callable_obj: Callable[[], Any], label: str) -> Any:
-        if self.timeout_sec is None:
-            return callable_obj()
-        result_queue: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
-
-        def _target() -> None:
-            try:
-                result_queue.put((True, callable_obj()))
-            except BaseException as exc:
-                result_queue.put((False, exc))
-
-        worker = threading.Thread(
-            target=_target,
-            name=f"JarvisOperasTimeout:{label}",
-            daemon=True,
-        )
-        worker.start()
-        try:
-            ok, value = result_queue.get(timeout=self.timeout_sec)
-        except queue.Empty as exc:
-            raise TimeoutError(
-                f"Operas call timed out after {self.timeout_sec:g}s -> {label}"
-            ) from exc
-        if ok:
-            return value
-        raise value
 
     def execute(
         self,
@@ -528,16 +490,9 @@ class OperasModule:
                         self._format_inline_pairs(self.kwargs),
                     )
 
+            result = self._func(**call_kwargs)
             if self.call_mode == "acall":
-                result = self._run_with_timeout(
-                    lambda: self._run_coro(self._func(**call_kwargs)),
-                    self.operator,
-                )
-            else:
-                result = self._run_with_timeout(
-                    lambda: self._func(**call_kwargs),
-                    self.operator,
-                )
+                result = self._run_coro(result)
 
             if not isinstance(result, Mapping):
                 raise TypeError(

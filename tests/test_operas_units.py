@@ -158,7 +158,7 @@ def test_sources_alias_expression_conflict_and_overwrite():
     assert len(s.info["unit_execution"]["calls"]) == 1
 
 
-def test_nullable_missing_projection_and_timeout_do_not_commit(registry):
+def test_nullable_and_missing_projection_do_not_commit():
     s = sample()
     cfg = module_config(operator="hep_unit_fixture.nullable")
     assert OperasModule("N", cfg).execute(s.observables, s.info)["limit"] is None
@@ -166,11 +166,6 @@ def test_nullable_missing_projection_and_timeout_do_not_commit(registry):
     with pytest.raises(UnitBridgeError, match="output_path_missing"):
         s.commit_opera_result(
             OperasModule("M", cfg).execute_result(s.observables, s.info)
-        )
-    cfg = module_config(timeout_sec=0.001, kwargs={"delay": 0.05})
-    with pytest.raises(UnitBridgeError, match="timed out"):
-        s.commit_opera_result(
-            OperasModule("T", cfg).execute_result(s.observables, s.info)
         )
     assert s.info["unit_execution"]["calls"] == []
     assert "limit" not in s.observables

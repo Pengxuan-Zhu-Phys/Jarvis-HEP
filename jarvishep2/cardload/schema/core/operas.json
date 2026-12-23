@@ -47,9 +47,6 @@
             "x-jarvis-zone": "delegated",
             "additionalProperties": true
           },
-          "timeout_sec": {
-            "$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/positiveNumeric"
-          },
           "input": {
             "type": "array",
             "items": {

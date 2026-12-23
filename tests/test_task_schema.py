@@ -119,6 +119,7 @@ class TaskCardSchemaTests(unittest.TestCase):
             ({"Calculators": _DELETE, "Operas": _DELETE}, "$", None),
             ({"Operas.typo": True}, "$.Operas", None),
             ({"Operas.Modules.0.typo": True}, None, None),
+            ({"Operas.Modules.0.timeout_sec": 1}, "$.Operas.Modules[0]", "timeout_sec"),
             ({"Calculators.Archiver": {"mode": "process"}}, "$.Calculators", "Archiver"),
             ({"Scan.save_dir": "outputs/custom"}, "$.Scan", "save_dir"),
             (

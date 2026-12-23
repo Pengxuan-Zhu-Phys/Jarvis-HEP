@@ -1,16 +1,13 @@
 """Portable registered operators for the HEP YAML/Worker unit contract tests."""
 
 import asyncio
-import time
 from jarvis_operas import OperaFunction
 
 CALLS = []
 
 
-def limit(mass_GeV=200.0, logger=None, source_units=None, observables=None, delay=0.0):
+def limit(mass_GeV=200.0, logger=None, source_units=None, observables=None):
     CALLS.append(mass_GeV)
-    if delay:
-        time.sleep(delay)
     if logger is not None:
         logger.info("unit fixture canonical mass {}", mass_GeV)
     return dict(
