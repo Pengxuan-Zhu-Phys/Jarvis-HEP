@@ -135,7 +135,7 @@ def test_blocked_inspection_does_not_block_permit(archive):
         a.stop()
 
 
-@pytest.mark.parametrize("case", ["thread", "egg", "admission"])
-def test_full_scan(case):
-    result = run(case, 128, 2, five=True)
+@pytest.mark.parametrize("case", ["thread", "admission"])
+def test_archive_supervision_during_scan(case):
+    result = run(case, 128, 2)
     assert result["archive_checks"] and not result["restarts"]

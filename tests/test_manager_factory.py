@@ -53,6 +53,7 @@ def running(config, count=1):
 def test_real_scan_drains_before_lease_release():
     scan = run("egg", 128, 2)
     assert scan["inspections"] > 0 and scan["archive_checks"] > 0
+    assert not scan["restarts"]
     assert scan["count"] == scan["unique"] == 128
 
 

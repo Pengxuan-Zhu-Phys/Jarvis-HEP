@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Remove the retired `five` argument and duplicate EggBox scan from archive
+  tests. Keep the restart assertion in the existing Factory test.
 - Stream Grid candidates and seek directly by index during checks, scans
   and resume. Grid checkpoints no longer write a point cloud. Start a new
   scan name for older Grid snapshots containing a fixed data set.
