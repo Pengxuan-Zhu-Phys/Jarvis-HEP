@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Let built-in samplers in normal scans wait for slow Worker feedback
+  beyond one hour. Keep short control polls, explicit timeouts and the
+  existing archive, check and plugin deadlines.
 - Prefer valid Profile1D scores over NaN when selecting the best probe
   and narrowing the search interval. Fail the sample if every score is NaN.
 - Include outputs declared by individual Calculator modes in agent archive

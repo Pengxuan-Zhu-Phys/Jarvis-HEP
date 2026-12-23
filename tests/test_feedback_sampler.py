@@ -107,6 +107,32 @@ class FeedbackSamplerUnitTests(unittest.TestCase):
         self.assertTrue(sampler.at_safe_barrier())
         self.assertEqual(sampler._generation, 2)
 
+    def test_slow_feedback_keeps_polling_after_one_hour(self) -> None:
+        from jarvishep2.sampling.redis_evaluation_pool import RedisEvaluationPool
+
+        for nested in (False, True):
+            queue = make_fakeredis_queue()
+            with mock.patch("jarvishep2.runtime.dispatch_wait.time") as clock:
+                clock.monotonic.return_value = 0
+
+                def pull(*, timeout, **kwargs):
+                    self.assertGreater(timeout, 0)
+                    self.assertLessEqual(timeout, 5)
+                    if not clock.monotonic.return_value:
+                        clock.monotonic.return_value = 3900
+                        return None
+                    return {"uuid": "slow", "logL": -1.0}
+
+                queue.pull_feedback = pull
+                if nested:
+                    pool = RedisEvaluationPool(queue, build_sample=mock.Mock(), timeout=float("inf"))
+                    self.assertEqual(pool._wait_feedback(["slow"], pool._register_waiters(["slow"])), [-1.0])
+                else:
+                    sampler = AdaptiveBridsonSampler()
+                    sampler.set_redis(queue)
+                    sampler._register_pending("slow")
+                    self.assertEqual(sampler.wait_for_generation(timeout=float("inf"))[0]["uuid"], "slow")
+
     def test_wait_timeout_raises(self) -> None:
         queue = make_fakeredis_queue()
         sampler = _ToyFeedbackSampler()

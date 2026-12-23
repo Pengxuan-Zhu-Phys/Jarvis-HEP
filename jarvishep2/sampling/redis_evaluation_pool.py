@@ -348,7 +348,7 @@ class RedisEvaluationPool:
                             self._dispatch_feedback(record)
                         elif not all(self._waiter_done(uid) for uid in pending):
                             self._pump_one_feedback(
-                                timeout=max(1, min(5, int(remaining)))
+                                timeout=max(1, int(min(5, remaining)))
                             )
                     finally:
                         self._pump_lock.release()

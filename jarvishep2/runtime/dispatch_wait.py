@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import json
+from math import inf
 from collections.abc import Collection
 
 
@@ -55,6 +56,8 @@ class DispatchWait:
         return {}
 
     def restart(self, pending: Collection[str]) -> None:
+        if self.timeout == inf:
+            return  # No deadline to extend, no pause history or Redis credits needed.
         self._pause = self.manager.pause if self.manager else None
         self.started = time.monotonic()
         self._baseline = self._credits(pending)
@@ -68,6 +71,8 @@ class DispatchWait:
         return TimeoutError(message)
 
     def remaining(self, pending: Collection[str]) -> float:
+        if self.timeout == inf:
+            return inf
         now = time.monotonic()
         remaining = self.timeout - (now - self.started)
         if remaining > 0 or not pending:

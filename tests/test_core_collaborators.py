@@ -56,6 +56,32 @@ class CoreCollaboratorTests(unittest.TestCase):
         shutdown_params = inspect.signature(Jarvis2Core.shutdown).parameters
         self.assertEqual(list(shutdown_params), ["self", "wait", "write_run_summary"])
 
+    def test_normal_scan_separates_feedback_from_archive_deadlines(self) -> None:
+        core = Jarvis2Core()
+        core.redis = mock.Mock()
+        core.redis.drain_feedback_queue.return_value = 0
+        core._archiver_records_written = mock.Mock(return_value=0)
+        core.wait_for_results = mock.Mock()
+        core._wait_for_archive_caught_up = mock.Mock()
+        core._finalize_sample_buckets = mock.Mock()
+        core.sampler = SimpleNamespace(
+            uses_sample_checkpoint=True, run_distributed=mock.Mock(return_value=1),
+            run_adaptive=mock.Mock(return_value=1),
+        )
+        core.config = {"Sampling": {"Method": "Grid"}}
+        core.run_distributed_scan()
+        core.sampler.run_distributed.assert_called_once_with(timeout=float("inf"))
+        self.assertEqual(core.wait_for_results.call_args.kwargs["timeout"], 3600)
+        core.config["Sampling"]["Method"] = "AdaptiveBridson"
+        core.run_adaptive_scan()
+        core.sampler.run_adaptive.assert_called_once_with(generation_timeout=float("inf"))
+        core._wait_for_archive_caught_up.assert_called_once_with(timeout=3600)
+        core.run_adaptive_scan(timeout=10)
+        core.sampler.run_adaptive.assert_called_with(generation_timeout=10)
+        core.config["Sampling"]["Method"] = "TestPlugin"
+        core.run_adaptive_scan()
+        core.sampler.run_adaptive.assert_called_with(generation_timeout=3600)
+
     def test_dead_archiver_process_notifies_only_archive_manager(self) -> None:
         class _DeadArchiver:
             db_path = "/tmp/samples.hdf5"

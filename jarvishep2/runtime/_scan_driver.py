@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import os
 import time
 from collections.abc import Mapping, Sequence
@@ -125,7 +126,16 @@ class _ScanDriver:
             raise ValueError(f"Jarvis check found no usable rows from {method} sampler")
         return samples
 
-    def run_distributed_scan(self, *, timeout: float = 3600.0) -> int:
+    def _feedback_timeout(self, timeout: float | None) -> float:
+        # Only explicit deadlines limit built-in scans. Keep the plugin default.
+        from jarvishep2.sampler_catalog import builtin_specs
+
+        if timeout is not None:
+            return timeout
+        method = sampling_method(self._core.config).lower()
+        return math.inf if any(s.name.lower() == method for s in builtin_specs()) else 3600.0
+
+    def run_distributed_scan(self, *, timeout: float | None = None) -> int:
         """Drive a stateless sampler through propose → Redis → Archiver."""
         core = self._core
 
@@ -139,7 +149,7 @@ class _ScanDriver:
         if core._resume_policy == "resume" and hasattr(core.sampler, "repropose_unfinished"):
             requeued = len(core.sampler.repropose_unfinished())
         if getattr(core.sampler, "uses_sample_checkpoint", False) is True:
-            pushed = int(core.sampler.run_distributed(timeout=timeout))
+            pushed = int(core.sampler.run_distributed(timeout=self._feedback_timeout(timeout)))
         elif hasattr(core.sampler, "run_distributed"):
             pushed = int(core.sampler.run_distributed())
         elif hasattr(core.sampler, "submit_all_remaining"):
@@ -153,7 +163,7 @@ class _ScanDriver:
         if expected_records > start_records:
             core.wait_for_results(
                 expected_records,
-                timeout=timeout,
+                timeout=3600.0 if timeout is None else timeout,
                 progress_total=total_work,
                 progress_base=start_records,
             )
@@ -172,7 +182,7 @@ class _ScanDriver:
     def run_adaptive_scan(
         self,
         *,
-        generation_timeout: float = 3600.0,
+        generation_timeout: float | None = None,
         timeout: float | None = None,
     ) -> int:
         """Drive feedback samplers; timeout is a per-generation wait, not a run budget."""
@@ -198,7 +208,7 @@ class _ScanDriver:
             requeued = len(core.sampler.repropose_unfinished())
         if hasattr(core.sampler, "run_adaptive"):
             pushed = int(
-                core.sampler.run_adaptive(generation_timeout=generation_timeout)
+                core.sampler.run_adaptive(generation_timeout=self._feedback_timeout(generation_timeout))
             )
         elif hasattr(core.sampler, "run_distributed"):
             pushed = int(core.sampler.run_distributed())
@@ -209,7 +219,7 @@ class _ScanDriver:
         # Nested/adaptive samplers barrier on *feedback* first; Archiver lags
         # behind on the archive queue. Wait until DATABASE rows catch Redis
         # completed counts so samples.csv export is not a partial HDF5 snapshot.
-        core._wait_for_archive_caught_up(timeout=generation_timeout)
+        core._wait_for_archive_caught_up(timeout=3600.0 if generation_timeout is None else generation_timeout)
         core._finalize_sample_buckets()
         return requeued + pushed
 

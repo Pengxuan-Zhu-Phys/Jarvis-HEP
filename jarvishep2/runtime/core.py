@@ -643,14 +643,14 @@ class Jarvis2Core:
         """Draw up to *n_samples* smoke points from the active sampler (V1-like)."""
         return self._get_scan()._sample_check_module_points_from_sampler(n_samples)
 
-    def run_distributed_scan(self, *, timeout: float = 3600.0) -> int:
+    def run_distributed_scan(self, *, timeout: float | None = None) -> int:
         """Drive a stateless sampler through propose → Redis → Archiver."""
         return self._get_scan().run_distributed_scan(timeout=timeout)
 
     def run_adaptive_scan(
         self,
         *,
-        generation_timeout: float = 3600.0,
+        generation_timeout: float | None = None,
         timeout: float | None = None,
     ) -> int:
         """Drive feedback samplers; timeout is a per-generation wait, not a run budget."""
