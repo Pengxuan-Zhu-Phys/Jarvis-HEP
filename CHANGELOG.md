@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Propagate malformed nested feedback and Redis errors immediately instead
+  of polling until the likelihood timeout. Ordinary empty reads still wait.
 - Exclude manager pauses that begin during a blocking feedback read, including
   nested sampling. Count overlapping archive and Calculator waits only once.
 - Use the current Worker result for archived UUID, status, sample index and

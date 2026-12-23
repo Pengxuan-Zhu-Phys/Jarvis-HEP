@@ -303,10 +303,8 @@ class RedisEvaluationPool:
             fut.set_result(record)
 
     def _pump_one_feedback(self, *, timeout: int) -> None:
-        try:
-            record = self.redis.pull_feedback(timeout=max(1, int(timeout)))
-        except Exception:
-            return
+        # RedisQueue already returns None for a normal blocking read timeout.
+        record = self.redis.pull_feedback(timeout=max(1, int(timeout)))
         if record is None:
             return
         self._dispatch_feedback(record)

@@ -134,6 +134,25 @@ class FeedbackSamplerUnitTests(unittest.TestCase):
                 sampler.wait_for_any_feedback(timeout=1, queues=chains)
         self.assertEqual(queue.pull_feedback(block=False)["uuid"], "other")
 
+    def test_pool_propagates_bad_feedback_without_retrying(self) -> None:
+        from json import JSONDecodeError
+        from redis.exceptions import ResponseError
+        from jarvishep2.sampling.redis_evaluation_pool import RedisEvaluationPool
+
+        queue = make_fakeredis_queue()
+        pool = RedisEvaluationPool(queue, build_sample=mock.Mock(), timeout=1)
+        self.addCleanup(pool.close)
+        queue.r.rpush("hep:feedback", "invalid JSON")
+        with self.assertRaises(JSONDecodeError):
+            pool._wait_feedback(["a"], pool._register_waiters(["a"]))
+        queue.r.set("hep:feedback", "wrong type")
+        with mock.patch.object(queue, "pull_feedback", wraps=queue.pull_feedback) as read:
+            with self.assertRaises(ResponseError):
+                pool._wait_feedback(["b"], pool._register_waiters(["b"]))
+            read.assert_called_once()
+        self.assertFalse(pool._waiters)
+        self.assertFalse(pool._pump_lock.locked())
+
     def test_pool_routes_queued_feedback_at_expiry(self) -> None:
         from jarvishep2.runtime.dispatch_wait import DispatchWait
         from jarvishep2.sampling.redis_evaluation_pool import RedisEvaluationPool
