@@ -996,6 +996,25 @@ def test_sqlite_chain_next_proposal(tmp_path, method):
             original._validate_checkpoint_boundary()
 
 
+@pytest.mark.parametrize("method", ["ToyMCMC", "PTMCMC"])
+def test_manager_drain_absorbs_pending_without_new_proposals(tmp_path, method):
+    sampler = Distributor.set_method(method)
+    sampler.set_config(_mcmc_config(method=method, tmpdir=str(tmp_path)))
+    q = make_fakeredis_queue()
+    sampler.set_redis(q)
+    batch = sampler.propose_generation()
+    sampler._submit_sample_batch(batch)
+    for _ in batch:
+        task = q.pull_task(timeout=1)
+        q.publish_feedback(dict(uuid=task["uuid"], logL=-1.0), queue=task.get("feedback_queue"))
+    q._general_manager = Mock()
+    q._general_manager.state.mode = "draining"
+    assert sampler.run_adaptive(timeout=1) == 0
+    assert not sampler._pending_uuids and not sampler._finished
+    assert q.get_queue_lengths()["task_queue_length"] == 0
+    assert all(c.engine.iterations == 1 for c in sampler._ensure_registry().all())
+
+
 def test_checkpoint_feedback_is_not_dispatched_again(tmp_path):
     sampler = Distributor.set_method("ToyMCMC")
     sampler.set_config(_mcmc_config(method="ToyMCMC", tmpdir=str(tmp_path)))

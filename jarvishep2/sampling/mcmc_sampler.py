@@ -1177,21 +1177,18 @@ class MCMCBaseSampler(FeedbackSampler):
         chain_ids: Sequence[int] | None,
     ) -> int:
         """Propose → barrier → absorb for one subset of chains; return submitted count."""
-        batch = self._propose_for_stages(stages="step", chain_ids=chain_ids)
-        submitted = self._submit_sample_batch(batch)
-        results = self.wait_for_generation(
-            timeout=timeout, queues=self._pending_feedback_queues()
-        )
-        self.absorb_generation(results)
-        while self._needs_stage_followup(chain_ids):
-            stage_batch = self._propose_for_stages(
-                stages="followup", chain_ids=chain_ids
-            )
-            submitted += self._submit_sample_batch(stage_batch)
+        submitted = 0
+        stage = "step"
+        while self._manager_mode() != "draining":
+            batch = self._propose_for_stages(stages=stage, chain_ids=chain_ids)
+            submitted += self._submit_sample_batch(batch)
             results = self.wait_for_generation(
                 timeout=timeout, queues=self._pending_feedback_queues()
             )
             self.absorb_generation(results)
+            if not self._needs_stage_followup(chain_ids):
+                break
+            stage = "followup"
         return submitted
 
     def _top_up_ready_chains(self) -> int:
@@ -1208,6 +1205,8 @@ class MCMCBaseSampler(FeedbackSampler):
         followup = self._propose_for_stages(stages="followup", chain_ids=ready)
         if followup:
             submitted += self._submit_sample_batch(followup)
+            if self._manager_mode() == "draining":
+                return submitted
         # Recompute ready: follow-up submit marks those chains in-flight.
         ready = self._ready_chain_ids()
         if not ready:
@@ -1246,10 +1245,11 @@ class MCMCBaseSampler(FeedbackSampler):
         )
 
         while True:
-            total_submitted += self._top_up_ready_chains()
+            if self._manager_mode() != "draining":
+                total_submitted += self._top_up_ready_chains()
 
             if not self._pending_uuids:
-                if self._all_finished():
+                if self._management_draining or self._all_finished():
                     break
                 # No pending and not finished: invariant broken (no proposals
                 # can be made). Never mark the run successful.
@@ -1293,17 +1293,15 @@ class MCMCBaseSampler(FeedbackSampler):
             self._on_generation_completed()
 
         while not self._all_finished():
-            if self._uses_half_ensemble():
-                # Half 0 then half 1 — complementary partners stay fixed within a half.
-                for half in (0, 1):
-                    total_submitted += self._run_half_or_all(
-                        timeout=timeout,
-                        chain_ids=self._half_chain_ids(half),
-                    )
-            else:
+            # Half 0 then half 1 — complementary partners stay fixed within a half.
+            halves = (0, 1) if self._uses_half_ensemble() else (None,)
+            for half in halves:
                 total_submitted += self._run_half_or_all(
-                    timeout=timeout, chain_ids=None
+                    timeout=timeout,
+                    chain_ids=None if half is None else self._half_chain_ids(half),
                 )
+                if self._management_draining:
+                    return total_submitted
 
             if self._should_exchange():
                 self._do_exchange()
@@ -1363,7 +1361,10 @@ class MCMCBaseSampler(FeedbackSampler):
         else:
             total_submitted = self._run_barrier_generations(timeout=timeout)
 
-        self._finalize_run()
+        if self._management_draining:
+            self._close_history_csv()
+        else:
+            self._finalize_run()
         return total_submitted
 
     def _build_summary(self) -> dict[str, Any]:

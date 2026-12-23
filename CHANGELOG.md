@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Let managed feedback samplers resume after temporary pauses without consuming
+  their feedback timeout. Drain pending results without starting new proposals.
 - Match Sample monitor details to the current UUID and Worker PID so a task
   switch or a retry on a replacement Worker cannot show a stale step or start time.
 - Show quarantined PackIDs separately from free and busy slots in the monitor

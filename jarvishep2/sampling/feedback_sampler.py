@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -56,6 +56,9 @@ class FeedbackSampler(CheckpointedSampler, ABC):
     """
 
     method = ""
+    _interrupt_check = None
+    _management_draining = False
+    _checkpoint_excluded_attributes = frozenset({"_interrupt_check", "_management_draining"})
 
     def __init__(self) -> None:
         super().__init__()
@@ -148,6 +151,20 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         ]
 
     # --------------------------------------------------------- feedback drain
+    def set_interrupt_check(self, check: Callable[[], bool]) -> None:
+        self._interrupt_check = check
+
+    def _manager_mode(self, wait: DispatchWait | None = None) -> str | None:
+        """Use the attached manager for admission, even if the display board lags."""
+        manager = getattr(self.redis, "__dict__", {}).get("_general_manager")
+        if manager is None:
+            return None
+        if self._interrupt_check and self._interrupt_check():
+            raise KeyboardInterrupt
+        from jarvishep2.management.tasks import sampler_boundary
+
+        return sampler_boundary(self, manager, wait=wait)
+
     def wait_for_any_feedback(
         self,
         *,
@@ -177,7 +194,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         while self._pending_uuids:
             record, last_scan_mode, missing_since = self._await_feedback_round(
                 redis,
-                expired=wait.remaining(self._pending_uuids) <= 0,
+                wait=wait,
                 queues=queues,
                 last_scan_mode=last_scan_mode,
                 missing_since=missing_since,
@@ -232,7 +249,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         while self._pending_uuids:
             record, last_scan_mode, missing_since = self._await_feedback_round(
                 redis,
-                expired=wait.remaining(self._pending_uuids) <= 0,
+                wait=wait,
                 queues=queues,
                 last_scan_mode=last_scan_mode,
                 missing_since=missing_since,
@@ -290,7 +307,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         self,
         redis: RedisQueue,
         *,
-        expired: bool,
+        wait: DispatchWait,
         queues: Sequence[str] | None,
         last_scan_mode: str | None,
         missing_since: float | None,
@@ -299,7 +316,10 @@ class FeedbackSampler(CheckpointedSampler, ABC):
     ) -> tuple[dict[str, Any] | None, str | None, float | None]:
         """One 1s BLPOP plus scan_mode / interrupt checks (KD-15)."""
         self._fail_if_generation_blocked(what=what)
-        mode, pause_reason, seen = self._read_core_scan_mode(redis)
+        if self._manager_mode(wait) is None:
+            mode, pause_reason, seen = self._read_core_scan_mode(redis)
+        else:
+            mode, pause_reason, seen = "", "", False
         if seen:
             last_scan_mode = mode
             missing_since = None
@@ -316,9 +336,10 @@ class FeedbackSampler(CheckpointedSampler, ABC):
                     f"{type(self).__name__} {what} aborted: "
                     "core proc board missing (scan_mode unknown)"
                 )
+        # Compute the deadline after excluding the manager pause. A commit
+        # can remove its Calculator wait credit while queuing the reply.
+        expired = wait.remaining(self._pending_uuids) <= 0
         try:
-            # Commit publishes feedback and deletes its Calculator wait credit
-            # atomically. At the deadline a reply may already be queued.
             if expired:
                 record = redis.pull_feedback(queues=queues, block=False)
             else:
@@ -452,7 +473,7 @@ class FeedbackSampler(CheckpointedSampler, ABC):
         self._require_redis(f"{type(self).__name__}.run_adaptive")
         self._ensure_seed_sequence()
         total_submitted = 0
-        while True:
+        while self._manager_mode() != "draining":
             proposals = self.propose_generation()
             if proposals is None:
                 break

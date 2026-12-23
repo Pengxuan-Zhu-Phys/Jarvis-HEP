@@ -3003,6 +3003,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             self._submitted_u_keys = {self._u_key(p.u) for p in self._points}
 
         if not self._points:
+            if self._manager_mode() == "draining":
+                return 0
             self._radius = self._initial_radius
             self._fill_pass = 0
             self._quiet_fill_passes = 0
@@ -3027,6 +3029,8 @@ class AdaptiveBridsonSampler(FeedbackSampler):
             self._wait_generation(timeout=generation_timeout)
 
         while True:
+            if self._manager_mode() == "draining":
+                return total_submitted
             scale = self._prepare_scale_state()
             cores, frontier, outer = scale.cores, scale.frontier, scale.outer
             best, t_min, t_max = scale.best, scale.t_min, scale.t_max

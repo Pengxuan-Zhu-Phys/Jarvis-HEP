@@ -307,22 +307,26 @@ class TaskManager:
         return recovery.retry_inflight_tasks(wid, retry) if retry else None
 
 
-def sampler_boundary(sampler, manager):
+def sampler_boundary(sampler, manager, *, wait=None):
     """Called on the sampler thread. Pausing keeps pending feedback in Redis."""
-    if manager.state.mode in {"running", "degraded"}:
+    mode = manager.state.mode
+    if mode in {"running", "degraded"}:
         # The sampler can remain inside run_distributed for hours between
         # Factory checks. This reads local state only, never Redis.
         manager.check_progress()
-        return
+        return mode
     started = time.monotonic()
-    while manager.state.mode in {"paused", "initializing"}:
+    while mode in {"paused", "initializing"}:
         manager.check_progress()
         if sampler._interrupt_check and sampler._interrupt_check():
             raise KeyboardInterrupt
         time.sleep(0.02)
-    wait = getattr(sampler, "_feedback_wait", None)
+        mode = manager.state.mode
+    if wait is None:
+        wait = getattr(sampler, "_feedback_wait", None)
     if wait is not None:
         wait.started += time.monotonic() - started
-    if manager.state.mode in {"stopping", "stopped"}:
+    if mode in {"stopping", "stopped"}:
         raise KeyboardInterrupt
-    sampler._management_draining = manager.state.mode == "draining"
+    sampler._management_draining = mode == "draining"
+    return mode

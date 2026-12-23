@@ -227,6 +227,59 @@ def test_permit_loss_denies_new_work_and_exhaustion_is_terminal(rig, gate):
     assert q.pull_result(timeout=1)["status"] == "Failed"
 
 
+@pytest.mark.parametrize("method", ["wait_for_generation", "wait_for_any_feedback"])
+def test_managed_feedback_survives_archive_pause(rig, method):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import patch
+    from jarvishep2.sampling.adaptive_bridson import AdaptiveBridsonSampler
+
+    q, m = rig
+    q._general_manager = m
+    m.command(0, "running")
+    m.restrict("archive", True, revision=1)
+    q.publish_proc_board("core", scan_mode="paused", pause_reason="archive")
+    sampler = AdaptiveBridsonSampler()
+    sampler.set_redis(q)
+    sampler._register_pending("ready")
+    q.publish_feedback(dict(uuid="ready", logL=-1.0))
+    paused = Event()
+    with ThreadPoolExecutor(1) as pool, patch.object(m, "check_progress", side_effect=paused.set), \
+            patch.object(q, "pull_feedback", wraps=q.pull_feedback) as pull:
+        future = pool.submit(getattr(sampler, method), timeout=1)
+        try:
+            assert paused.wait(1)
+            time.sleep(1.05)  # Longer than the feedback budget.
+            assert not future.done() and not pull.called
+        finally:
+            # Leave the display board stale through the first resumed read.
+            m.restrict("archive", False, revision=2)
+        assert future.result(timeout=2)
+        assert not sampler._pending_uuids
+        assert pull.call_args.kwargs.get("block", True)
+
+
+def test_managed_feedback_pause_honours_interrupt_and_stop(rig):
+    from jarvishep2.sampling.adaptive_bridson import AdaptiveBridsonSampler
+
+    q, m = rig
+    q._general_manager = m
+    m.command(0, "running")
+    m.command(1, "pause", "user")
+    sampler = AdaptiveBridsonSampler()
+    sampler.set_redis(q)
+    sampler._register_pending("ready")
+    q.publish_feedback(dict(uuid="ready", logL=-1.0))
+    sampler.set_interrupt_check(Mock(side_effect=[False, True]))
+    with pytest.raises(KeyboardInterrupt):
+        sampler.wait_for_generation(timeout=1)
+    m.command(2, "stopping")
+    sampler.set_interrupt_check(lambda: False)
+    with pytest.raises(KeyboardInterrupt):
+        sampler.wait_for_generation(timeout=1)
+    assert q.pull_feedback(block=False)["uuid"] == "ready"
+
+
 @pytest.mark.parametrize("kind", ["fixed", "completion"])
 def test_sampler_pause_is_resumable(rig, kind):
     from jarvishep2.sampling.fixed_set_sampler import FixedSetSampler
