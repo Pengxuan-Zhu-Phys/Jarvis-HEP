@@ -160,7 +160,7 @@ def _summary(data):
             lines.append(f"{item['occurrences']} × {item['message']} ({item['log_path']})")
     if data["mcmc_summary"]:
         lines.append(f"MCMC summary = {data['mcmc_summary']}")
-        lines.append(data["count_note"])
+    lines.append(data["count_note"])
     if data["likelihood_declared"]:
         lines.append(f"Finite LogL fraction = {data['finite_logl_fraction']}")
     for name, stats in data["observables"].items():

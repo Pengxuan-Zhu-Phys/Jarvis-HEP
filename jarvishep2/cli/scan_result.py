@@ -42,7 +42,10 @@ def planned_points(config, sampler=None):
             return int(sampling["Bounds"]["point_number"])
         if method == "Grid" and sampling.get("Variables"):
             return math.prod(int(v["distribution"]["parameters"]["num"]) for v in sampling["Variables"])
-        if method in {"Bridson", "CSV"} and sampler is not None:
+        if method == "CSV":
+            # The sampler learns this during UUID validation or at EOF.
+            return getattr(sampler, "_row_count", None)
+        if method == "Bridson" and sampler is not None:
             from jarvishep2.sampling.telemetry import sampler_status_snapshot
             return sampler_status_snapshot(sampler)["progress"]["target"]
     except (KeyError, TypeError, ValueError, OverflowError):

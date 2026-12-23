@@ -1,6 +1,7 @@
 """CLI execution and results without starting any processes or services."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import h5py
@@ -181,3 +182,16 @@ def test_agent_documents_runtime_and_searches_without_stopping(capsys):
             assert "json" in catalog[name]["output_formats"]
             assert any("--json" in a["flags"] for a in catalog[name]["arguments"])
         stop.assert_not_called()
+
+
+def test_candidate_counts_use_existing_sampler_state():
+    from jarvishep2.cli.scan_result import planned_points
+
+    cfg = {"Sampling": {"Method": "CSV"}}
+    assert planned_points(cfg, SimpleNamespace(_row_count=123)) == 123
+    assert planned_points(cfg, SimpleNamespace(_row_count=None)) is None
+    cfg["Sampling"] = {"Method": "Grid", "Variables": [
+        {"distribution": {"parameters": {"num": n}}} for n in (3, 4)]}
+    assert planned_points(cfg) == 12
+    cfg["Sampling"] = {"Method": "MCMC", "Bounds": {"num_iters": 1000}}
+    assert planned_points(cfg) is None

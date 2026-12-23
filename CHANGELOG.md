@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Use the CSV sampler's existing row count for the CLI plan when known.
+  Reporting never performs an extra input scan to obtain a total.
 - Document background runs, progress checks, targeted stops and checkpoint
   recovery in the agent contract. Search for `stop a running scan` to find
   the termination command and its help.
