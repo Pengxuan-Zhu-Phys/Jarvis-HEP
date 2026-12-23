@@ -4,6 +4,10 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- On checkpoint resume with flat SAMPLE storage, clear the old directory
+  for each claimed sample before recomputing it. Preserve completed samples,
+  numbered buckets and the reserved SAMPLE/test location. Reject unsafe
+  directory names and links instead of following them.
 - Bound UUID memory in agent archive checks using the existing temporary
   SQLite index above 4,096 distinct IDs. Close it on success or read errors.
 - Release the checkpoint writer's snapshot and archive boundary before

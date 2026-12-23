@@ -254,6 +254,7 @@ def test_real_unit_interrupt_resume(tmp_path, method):
         source = tmp_path / "points.csv"
         source.write_text("uuid,mass\n" + "".join(f"point{i},0.2\n" for i in range(4)))
         cfg["Sampling"]["Bounds"] = {"path": str(source)}
+        cfg["EnvReqs"]["V2"].update(store_samples=True, sample_directory={"enabled": False})
     elif method == "Bridson":
         cfg["Sampling"]["Bounds"] = {"seed": 31, "radius": 0.2, "max_attempt": 20}
         cfg["Sampling"]["Variables"][0]["distribution"]["parameters"]["length"] = 1.0
@@ -269,9 +270,22 @@ def test_real_unit_interrupt_resume(tmp_path, method):
     path.write_text(yaml.safe_dump(cfg))
     process, result = _run(tmp_path, path, env, "interrupt")
     assert process.returncode == 130, result
+    if method == "CSV":
+        root = tmp_path / "outputs" / scan / "SAMPLE"
+        # Point 3 is beyond the snapshot and will be proposed again.
+        stale = root / "point3" / "old-result.dat"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.touch()
+        keep = root / "test" / "keep.dat"
+        keep.parent.mkdir(exist_ok=True)
+        keep.touch()
     process, result = _run(tmp_path, path, env, "resume")
     assert process.returncode == 0, result
     rows = _records(tmp_path / "outputs" / scan / "DATABASE")
+    if method == "CSV":
+        assert keep.exists() and not stale.exists()
+        assert not list(root.glob(".retry-*"))
+        assert all("old-result.dat" not in row.get("product_list", []) for row in rows)
     expected = 4
     if method == "Bridson":
         expected = len(read_pickle(str(next((tmp_path / "checkpoints" / scan / "Bridson").glob("points-*.pickle"))))["coordinates"])

@@ -126,6 +126,44 @@ def test_out_of_order_completion_restores_holes_and_then_new_points(tmp_path, me
     assert expected.opera_params == actual.opera_params
 
 
+def test_flat_resume_cleans_only_recomputed_sample(tmp_path):
+    from jarvishep2.queue.redis_queue import make_fakeredis_queue
+    from jarvishep2.runtime.worker import Worker
+
+    cfg = config(tmp_path, "Grid")
+    sampler = make_sampler(cfg)
+    done, pending = sampler.propose_next(), sampler.propose_next()
+    assert sampler.accept_completion(terminal(done))
+    restored = make_sampler(cfg)
+    restored.restore_checkpoint(sampler.checkpoint_state())
+    replay = restored._rebuild_unfinished(pending.sample_index)
+    root = tmp_path / "SAMPLE"
+    for point in (done, pending):
+        folder = root / point.uuid
+        folder.mkdir(parents=True)
+        (folder / "old.dat").touch()
+
+    worker = Worker(0, {}, dict(_checkpoint_scan_id="resume", sample_config={
+        "store_samples": True, "sample_dirs": str(root), "sample_artifacts": "always",
+    }))
+    worker._sample_buckets_enabled = False
+    worker._redis = make_fakeredis_queue()
+    worker._redis.push_task(replay.to_task_dict())
+    worker._claimed_task = worker._redis.pull_task_to_inflight("0")
+    worker.process_task(worker._claimed_task)
+    assert worker._redis.pull_result(timeout=1)["status"] == "Completed"
+    assert (root / done.uuid / "old.dat").exists()
+    assert not (root / pending.uuid / "old.dat").exists()
+    assert (root / pending.uuid / "Sample_running.log").exists()
+
+    (root / "alias").symlink_to(root / done.uuid, target_is_directory=True)
+    for uid in ("..", "../SAMPLE", "test", "alias"):
+        worker._claimed_task = dict(replay.to_task_dict(), uuid=uid)
+        with pytest.raises(ValueError, match="unsafe checkpoint Sample directory"):
+            worker.process_task(worker._claimed_task)
+    assert (root / done.uuid / "old.dat").exists()
+
+
 class ReverseQueue:
     """Return newest results first; keep index zero outstanding until the end."""
 
