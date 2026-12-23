@@ -996,6 +996,32 @@ def test_sqlite_chain_next_proposal(tmp_path, method):
             original._validate_checkpoint_boundary()
 
 
+def test_logl_diagnostics_count_rejections_and_keep_temperatures_separate(tmp_path):
+    sampler = Distributor.set_method("ToyMCMC")
+    sampler.set_config(_mcmc_config(method="ToyMCMC", tmpdir=str(tmp_path), nchains=2, niters=256))
+    chains = list(sampler._ensure_registry().all())
+
+    def append(chain, i, accepted):
+        chain.history.append_from_values(iter=i + 1, state="UPDATE", proposal=None,
+                                         logl=i % 2 if accepted else 1.,
+                                         accepted=accepted, temperature=chain.temperature)
+
+    for chain in chains:
+        for i in range(8):
+            append(chain, i, True)
+    moving = sampler._build_summary()
+    assert moving["rhat_logl"] is not None and moving["ess_logl_mean"] == 4
+    chains[1].temperature = 2.
+    assert sampler._build_summary()["rhat_logl"] is None
+    chains[1].temperature = 1.
+    for chain in chains:
+        for i in range(8, 256):
+            append(chain, i, False)
+    stalled = sampler._build_summary()
+    assert stalled["rhat_logl"] is None and stalled["ess_logl_mean"] is None
+    assert all(c["diagnostic_steps"] == 128 and c["ess_logl"] is None for c in stalled["chains"])
+
+
 @pytest.mark.parametrize("method", ["ToyMCMC", "PTMCMC"])
 def test_manager_drain_absorbs_pending_without_new_proposals(tmp_path, method):
     sampler = Distributor.set_method(method)

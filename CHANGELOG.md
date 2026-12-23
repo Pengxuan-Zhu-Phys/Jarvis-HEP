@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Include rejected steps in MCMC log-likelihood diagnostics. Report undefined
+  statistics for constant traces and keep hot replicas out of cold-chain summaries.
 - Propagate malformed nested feedback and Redis errors immediately instead
   of polling until the likelihood timeout. Ordinary empty reads still wait.
 - Exclude manager pauses that begin during a blocking feedback read, including

@@ -38,7 +38,7 @@ import numpy as np
 
 from jarvishep2.runtime.checkpoint_process import CheckpointProcess
 from jarvishep2.sampling.Source.MCMC.chain_runtime import ChainRegistry, ChainRuntime
-from jarvishep2.sampling.Source.MCMC.chain_history import ChainEvent, ChainHistory
+from jarvishep2.sampling.Source.MCMC.chain_history import CHAIN_HISTORY_RAM_TAIL, ChainEvent, ChainHistory
 from jarvishep2.sampling.Source.MCMC.config_contract import (
     normalize_proposal_scales,
     parse_common_chain_counts,
@@ -1376,15 +1376,15 @@ class MCMCBaseSampler(FeedbackSampler):
             accept = int(chain.accepted)
             reject = int(chain.rejected)
             total = accept + reject
-            series = [
-                float(ev.logl)
-                for ev in chain.history.all()
-                if ev.logl is not None and ev.accepted
-            ]
-            logl_series.append(series)
+            # Each event records the state after the transition. A rejection
+            # repeats the previous state and contributes to autocorrelation.
+            series = [ev.logl if ev.logl is not None else np.nan for ev in chain.history.all()]
             ess = _effective_sample_size(series)
-            if ess is not None:
-                ess_values.append(float(ess))
+            # Tempered replicas target different distributions.
+            if chain.temperature == 1.0:
+                logl_series.append(series)
+                if ess is not None:
+                    ess_values.append(ess)
             chains.append(
                 {
                     "chain_id": chain.chain_id,
@@ -1394,6 +1394,8 @@ class MCMCBaseSampler(FeedbackSampler):
                     "accept_rate": (accept / total) if total else 0.0,
                     "last_logl": chain.last_logl,
                     "ess_logl": ess,
+                    "temperature": chain.temperature,
+                    "diagnostic_steps": len(series) - len(series) // 2,
                 }
             )
         rhat = _gelman_rubin_rhat(logl_series)
@@ -1409,8 +1411,10 @@ class MCMCBaseSampler(FeedbackSampler):
                 else 0.0
             ),
             "rhat_logl": rhat,
+            "diagnostic_tail_limit": CHAIN_HISTORY_RAM_TAIL,
             "ess_logl_mean": (
-                float(sum(ess_values) / len(ess_values)) if ess_values else None
+                float(sum(ess_values) / len(ess_values))
+                if ess_values and len(ess_values) == len(logl_series) else None
             ),
             "failed_samples": self._total_failed,
             "chains": chains,
@@ -1775,7 +1779,7 @@ class MCMCBaseSampler(FeedbackSampler):
 
 def _gelman_rubin_rhat(series: list[list[float]]) -> float | None:
     """Simple Gelman–Rubin R-hat on scalar logL traces (diagnostic only)."""
-    cleaned = [np.asarray(s, dtype=float) for s in series if len(s) >= 4]
+    cleaned = [np.asarray(s, dtype=float) for s in series]
     if len(cleaned) < 2:
         return None
     n = min(len(s) for s in cleaned)
@@ -1783,14 +1787,16 @@ def _gelman_rubin_rhat(series: list[list[float]]) -> float | None:
         return None
     # Use second half (burn-in discard heuristic).
     start = n // 2
-    chains = np.stack([s[start:n] for s in cleaned], axis=0)
-    m, n_eff = chains.shape
+    chains = np.stack([s[-n:][start:] for s in cleaned], axis=0)
+    if not np.isfinite(chains).all() or np.any(np.ptp(chains, axis=1) == 0):
+        return None
+    n_eff = chains.shape[1]
     chain_means = chains.mean(axis=1)
     chain_vars = chains.var(axis=1, ddof=1)
+    if np.any(chain_vars <= 0):
+        return None
     b = n_eff * float(np.var(chain_means, ddof=1))
     w = float(np.mean(chain_vars))
-    if w <= 0:
-        return None
     var_hat = ((n_eff - 1) / n_eff) * w + b / n_eff
     return float(np.sqrt(var_hat / w))
 
@@ -1809,12 +1815,12 @@ def _effective_sample_size(series: Sequence[float] | list[float]) -> float | Non
     # Burn-in heuristic aligned with R-hat (second half).
     x = x[n // 2 :]
     n = int(x.size)
-    if n < 4:
+    if n < 4 or not np.isfinite(x).all() or np.ptp(x) == 0:
         return None
     x = x - float(x.mean())
     var0 = float(np.dot(x, x) / n)
-    if var0 <= 1e-16:
-        return float(n)
+    if var0 <= 0:
+        return None
     rho_sum = 0.0
     max_lag = n // 2
     for lag in range(1, max_lag + 1):
