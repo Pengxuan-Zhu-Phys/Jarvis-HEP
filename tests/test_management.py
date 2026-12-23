@@ -1222,7 +1222,11 @@ def test_reserve_before_install(server, tmp_path, monkeypatch, failure):
 
 
 @pytest.mark.parametrize("shared", [False, True])
-def test_rejected_point_releases_only_after_confirmed_exit(rig, tmp_path, shared):
+@pytest.mark.parametrize("command, error", [
+    ("exit 42", "rc=42"), ("kill -TERM $$", "rc=-15"),
+    ("exec sleep 30", "timeout=True"),
+])
+def test_rejected_point_releases_only_after_confirmed_exit(rig, tmp_path, shared, command, error):
     from jarvishep2.calculators.calculator import CalculatorModule, CalculatorPointError
     from jarvishep2.async_subprocess import AsyncSubprocessScheduler, SubprocessRuntimeConfig
     from jarvishep2.management.execution import ManagedCalculator
@@ -1235,13 +1239,15 @@ def test_rejected_point_releases_only_after_confirmed_exit(rig, tmp_path, shared
     worker.management_identity = a.identity
     worker._managed_calculators = {"X": ManagedCalculator(worker, a.pool)}
     worker._scheduler = AsyncSubprocessScheduler(SubprocessRuntimeConfig(max_concurrency=1))
-    config = dict(name="X", path=str(tmp_path), execution={"commands": ["exit 42"]})
+    config = dict(name="X", path=str(tmp_path), execution={"commands": [command]})
+    if "sleep" in command:
+        config["timeout"] = 0.2
     if shared:
         config.update(_shared_mode_pack=True, _mode_parent="X", _mode_name="a")
     module = CalculatorModule("X", config)
     worker._calculators = {"X": module}
     try:
-        with pytest.raises(CalculatorPointError):
+        with pytest.raises(CalculatorPointError, match=error):
             worker._run_calculator_step("X", Sample(uuid="bad-point"))
         assert cm.summary("X")["free"] == 1
         assert not getattr(worker, "_management_unresolved", False)
@@ -1250,6 +1256,14 @@ def test_rejected_point_releases_only_after_confirmed_exit(rig, tmp_path, shared
         assert b.finish(claim) == "released"
     finally:
         worker._scheduler.shutdown()
+
+
+def test_expired_execution_budget_starts_no_command(tmp_path):
+    from jarvishep2.calculators.calculator import CalculatorModule, CalculatorPointError
+
+    module = CalculatorModule("X", dict(path=str(tmp_path), timeout=1, execution={"commands": ["true"]}))
+    with pytest.raises(CalculatorPointError, match="timed out"):
+        module.execute_commands(deadline=time.monotonic() - 1)
 
 
 @pytest.mark.parametrize("crash", ["before_ack", "after_ack", "exhausted"])

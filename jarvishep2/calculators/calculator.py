@@ -357,13 +357,11 @@ class CalculatorModule:
                     "emit_command_summary": use_stream_log,
                 },
             ),
-            timeout=(float(timeout_sec) + 5.0) if timeout_sec is not None else None,
         )
         if not result.ok:
             # Only an execution result can reject a point. A failed build or
             # reset can leave the whole directory invalid for its next owner.
-            failure = (CalculatorPointError if stage == "execution"
-                       and not result.timed_out and result.returncode > 0 else RuntimeError)
+            failure = CalculatorPointError if stage == "execution" else RuntimeError
             raise failure(
                 self._format_command_failure(
                     stage=stage,
@@ -544,7 +542,7 @@ class CalculatorModule:
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise RuntimeError(
+                    raise CalculatorPointError(
                         f"Calculator execution timed out after {self.timeout:g}s for {self.name}"
                     )
                 timeout_sec = remaining

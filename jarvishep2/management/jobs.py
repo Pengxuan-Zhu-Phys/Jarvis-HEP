@@ -47,6 +47,9 @@ class Invocation:
             if self._sealed:
                 raise RuntimeError("calculator invocation closed")
         try:
+            # Give the scheduler time to terminate the group and confirm exit.
+            if timeout is None and job.timeout_sec is not None:
+                timeout = job.timeout_sec + self.scheduler.config.terminate_grace_sec + 5.0
             return self.scheduler.run(replace(job, invocation=self), timeout=timeout)
         except BaseException:
             self.close()

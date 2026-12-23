@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Treat failed execution commands, including signals and confirmed
+  timeouts, as failed points. Allow time for process-group termination
+  before the Worker gives up. Keep unverified writers isolated.
 - Let built-in samplers in normal scans wait for slow Worker feedback
   beyond one hour. Keep short control polls, explicit timeouts and the
   existing archive, check and plugin deadlines.
