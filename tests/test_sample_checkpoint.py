@@ -219,6 +219,92 @@ def test_selection_does_not_confuse_source_positions_with_sample_indices(tmp_pat
     assert state["unfinished"]  # Snapshot is detached from the live state.
 
 
+@pytest.mark.parametrize("method", METHODS)
+def test_rejection_checkpoint_retries_busy_writer_and_resumes_same_point(tmp_path, method):
+    from unittest.mock import Mock
+
+    cfg = config(tmp_path, method, selection="x > 0.998")
+    if method == "CSV":
+        (tmp_path / "points.csv").write_text("x,y\n" + "0,0\n" * 600 + "1,0\n")
+    elif method == "Grid":
+        cfg["Sampling"]["Variables"][0]["distribution"]["parameters"]["num"] = 700
+        cfg["Sampling"]["Variables"][1]["distribution"]["parameters"]["num"] = 1
+    elif method == "Random":
+        cfg["Sampling"]["Bounds"]["point_number"] = 700
+    sampler = make_sampler(cfg)
+    if method == "Bridson":
+        sampler._P = np.linspace([0., 0.], [1., 1.], 700)
+        sampler.info["NSamples"] = len(sampler._P)
+    path = tmp_path / "checkpoint.sqlite"
+    prepare_points(sampler, path)
+    writer = sampler._pickle_writer
+    writer.reset_mock()
+    writer.submit = Mock(wraps=writer.submit)
+    writer.requested.return_value = True
+    writer.available.side_effect = [False, True]
+    sampler._logger = Mock()
+
+    expected = sampler.propose_next()
+    assert expected.sample_index == 0
+    writer.wait.assert_not_called()
+    writer.submit.assert_called_once()
+    warnings = [c for c in sampler._logger.warning.call_args_list if "Sampling.selection" in c.args[0]]
+    assert len(warnings) == 1 and warnings[0].args[1] == 256
+    state = load_runtime(str(path), cfg)["sampler_state"]
+    assert state["next_sample_index"] == 0 and not state["unfinished"]
+    restored = make_sampler(cfg)
+    if method == "Bridson":
+        restored.prepare_resume_points(str(path), state)
+    restored.restore_checkpoint(state)
+    assert restored._source_position() == 512
+    actual = restored.propose_next()
+    assert actual.uuid == expected.uuid and actual.opera_params == expected.opera_params
+    np.testing.assert_array_equal(actual.u_coords, expected.u_coords)
+
+
+def test_sparse_csv_flushes_early_without_overfilling_or_polling_per_rejection(tmp_path):
+    cfg = config(tmp_path, "CSV", selection="x > 0")
+    (tmp_path / "points.csv").write_text("x\n1\n" + "0\n" * 1000 + "2\n3\n")
+    sampler = make_sampler(cfg)
+    sampler._max_inflight = 2
+    sends, polls = [], []
+
+    class Queue(ReverseQueue):
+        def push_task(self, task):
+            sends.append(sampler._source_position())
+            super().push_task(task)
+
+        def poll_feedback_batch(self, limit):
+            polls.append(sampler._source_position())
+            return super().poll_feedback_batch(limit)
+
+    queue = Queue(3, sampler)
+    sampler.set_redis(queue)
+    assert sampler.run_distributed(timeout=2) == 3
+    assert sends == [257, 1002, 1003] and polls == [0, 1002, 1003]
+    assert queue.peak == 2 and not sampler._unfinished
+    assert [t["sample_index"] for t in queue.sent] == [0, 1, 2]
+
+
+def test_rejections_honor_stop_and_drain_without_faking_csv_eof(tmp_path):
+    cfg = config(tmp_path, "CSV", selection="x > 0")
+    (tmp_path / "points.csv").write_text("x\n" + "0\n" * 600 + "1\n")
+    sampler = make_sampler(cfg)
+    sampler.set_interrupt_check(lambda: True)
+    with pytest.raises(KeyboardInterrupt):
+        sampler.propose_next()
+    assert sampler._source_position() == 256
+
+    sampler = make_sampler(cfg)
+    manager = SimpleNamespace(state=SimpleNamespace(mode="draining"))
+    sampler.set_redis(SimpleNamespace(_general_manager=manager))
+    assert sampler.propose_next() is None
+    assert sampler._source_position() == 256 and not sampler._records_exhausted
+    restored = make_sampler(cfg)
+    restored.restore_checkpoint(sampler.checkpoint_state())
+    assert restored.propose_next().opera_params == {"x": 1}
+
+
 def test_random_resume_does_not_depend_on_global_numpy_state(tmp_path):
     sampler = make_sampler(config(tmp_path, "Random"))
     sampler.propose_next()

@@ -181,6 +181,8 @@ class CSVSampler(CompletionSampler):
                 params,
                 context=self._expression_context,
             ):
+                if self._selection_rejected():
+                    return
                 continue
             source_uuid = None
             if uuid_idx is not None and uuid_idx < len(row):
@@ -210,6 +212,8 @@ class CSVSampler(CompletionSampler):
         try:
             record = next(self._record_iter)
         except StopIteration:
+            if self._management_draining:
+                return None
             self._records_exhausted = True
             self._row_count = self._runtime_csv_cursor
             return None

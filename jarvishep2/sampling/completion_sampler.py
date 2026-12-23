@@ -45,6 +45,10 @@ class CompletionSampler(SamplingVirtual, ABC):
         self._seed = 0
         self._index = 0
         self._accepted_index = 0
+        self._consecutive_rejections = 0
+        self._next_selection_warning = 0.0
+        self._proposal_batch: list[Sample] = []
+        self._management_draining = False
         self._batch_size = 16
         self._max_inflight = 16
         self._unfinished: dict[int, dict[str, Any]] = {}
@@ -105,10 +109,36 @@ class CompletionSampler(SamplingVirtual, ABC):
         if isinstance(board, Mapping) and board.get("scan_mode") in {"paused", "stopping", "draining"}:
             raise RuntimeError(f"sampling aborted: scan_mode={board['scan_mode']}")
 
+    def _selection_rejected(self) -> bool:
+        """The source cursor has advanced. Only a drain ends the proposal loop."""
+        self._consecutive_rejections += 1
+        if self._consecutive_rejections % 256:
+            return False
+        self.check_runtime_control()
+        now = time.monotonic()
+        if now >= self._next_selection_warning:
+            self._logger.warning(
+                "Sampling.selection rejected %d consecutive candidates -> %s, scanned=%d, accepted=%d",
+                self._consecutive_rejections, self.method, self._source_position(), self._accepted_index,
+            )
+            self._next_selection_warning = now + 60.0
+
+        # A sparse selection can leave valid points waiting in a partial batch.
+        # Time spent filtering with nothing dispatched is not a feedback wait.
+        batch = self._proposal_batch
+        if self._feedback_wait is not None and len(self._unfinished) == len(batch):
+            self._feedback_wait.restart(())
+        if batch:
+            self.flush_batch(batch)
+            batch.clear()
+        self.save_checkpoint()
+        return self._management_draining
+
     def _uuid_for_accepted_index(self, index: int) -> str:
         return deterministic_sampler_uuid(prefix=self.uuid_prefix, seed=self._seed, sample_index=index)
 
     def _remember(self, sample: Sample, *, point_index: int | None = None) -> Sample:
+        self._consecutive_rejections = 0
         index = sample.sample_index
         if index is None or index != self._accepted_index - 1:
             raise ValueError("proposal must have the next contiguous sample index")
@@ -197,7 +227,7 @@ class CompletionSampler(SamplingVirtual, ABC):
         self._feedback_wait = DispatchWait(
             self.redis, max(1.0, float(timeout)), self._uuid_to_unfinished.keys()
         )
-        pushed = 0
+        replayed = 0
         # Resume can reduce worker/window counts. Requeue in bounded batches
         # without generating any new work until the saved window is drained.
         pending = iter(self._resume_pending)
@@ -213,32 +243,36 @@ class CompletionSampler(SamplingVirtual, ABC):
                     batch.append(self._rebuild_unfinished(replay))
                     active.add(replay)
                     replay = next(pending, None)
-                pushed += self.flush_batch(batch)
+                replayed += self.flush_batch(batch)
                 if not batch and active:
                     time.sleep(0.01)
         finally:
             self._replay_active = None
         self._resume_pending = []
 
+        start_index = self._accepted_index
+        batch = self._proposal_batch
         exhausted = False
         while not exhausted or self._unfinished:
             self._sampling_tick()
-            if getattr(self, "_management_draining", False):
+            if self._management_draining:
                 exhausted = True
-            room = self._max_inflight - len(self._unfinished)
-            batch = []
-            while not exhausted and len(batch) < min(self._batch_size, room):
+            # Reserve a fixed number of slots even if rejection flushes the batch.
+            room = 0 if exhausted else self._max_inflight - len(self._unfinished)
+            for _ in range(min(self._batch_size, room)):
                 sample = self.propose_next()
                 if sample is None:
                     exhausted = True
                     break
                 batch.append(sample)
-            pushed += self.flush_batch(batch)
-            if not batch and self._unfinished:
+            if batch:
+                self.flush_batch(batch)
+                batch.clear()
+            elif self._unfinished:
                 time.sleep(0.01)
         if getattr(self, "_checkpoint_policy", None) is None:
             self.save_checkpoint(force=True)
-        return pushed
+        return replayed + (self._accepted_index - start_index)
 
     def checkpoint_state(self) -> dict[str, Any]:
         """A detached O(unfinished) snapshot, called only between transitions."""
@@ -293,6 +327,9 @@ class CompletionSampler(SamplingVirtual, ABC):
                     or entry["u_coords"].shape != (len(self.vars),)
                     or not isinstance(entry.get("opera_params"), dict)):
                 raise ValueError("invalid unfinished sample data")
+        # Unsent proposals are already represented by the restored unfinished set.
+        self._proposal_batch.clear()
+        self._consecutive_rejections = 0
         self._accepted_index = next_index
         self._completed_count = state["completed_count"]
         self._failed_count = state["failed_count"]

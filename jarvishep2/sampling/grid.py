@@ -121,6 +121,8 @@ class Grid(CompletionSampler):
                 physical,
                 context=self._expression_context,
             ):
+                if self._selection_rejected():
+                    return None
                 continue
             accepted_index = self._accepted_index
             self._accepted_index += 1

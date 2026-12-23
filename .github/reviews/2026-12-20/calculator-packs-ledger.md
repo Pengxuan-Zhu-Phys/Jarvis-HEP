@@ -281,3 +281,5 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 - **R19、R20**　带单位的扫描在 DATABASE/unit_execution.json 保存一份列名与单位对照表，包含配置标识。Worker 内保留上下游单位换算，Redis 结果、HDF5、CSV 不再逐点带单位审计。用户显式选择的原始物理记录照常保存。恢复时核对 YAML、算子声明、单位表和断点标识，保留原有分片校验，取消单位逐行检查。Worker 异常后补记的 Failed 行不再因缺少单位阻断恢复。旧 CSV 回放跳过 _jarvis_units。Jarvis check 独立使用 DATABASE/test 下的表，按配置变化记录起始下标。旧版带单位断点须换扫描名重跑。48 项定向回归、40 个子用例及 3 项真实 Redis 用例通过，覆盖 call、acall、Grid 中断恢复和检查目录隔离。可选的外部 GMFit 验收未启用。
 
 - **R25**　YAML 中同一个 Sample 变量只允许定义一次。validate、run、check 共用启动前校验，首次发现重名即报错并返回 2，打印变量名和两处 YAML 路径。覆盖采样变量、显式 CSV 列、Mapper、Calculator 及其各模式发布的变量、Opera 输出、Profile1D 和似然项。跨层、相同单位或不同 selection 不例外。已有输入引用和局部参数别名可复用。旧 Mapper 输出冲突警告合入统一校验，无逐点开销。46 项定向回归及 63 个子用例通过，确认冲突卡片不会创建输出目录。
+
+- **R21**　Grid、Random、Bridson、CSV 在 `propose_next()` 内继续筛选。每连续拒绝 256 个候选点检查暂停、停止和排空，提前提交本批已接受的点，按既有策略处理 checkpoint。写入器忙时继续筛选，拒绝点不入队、不占 Sample 编号。首次达到阈值时在屏幕提醒，此后每分钟最多一次。批量提交仍受原在途上限约束，Calculator 与 PackID 逻辑未改。20 项定向回归通过。双 Worker 独立 Redis 实测在 CSV 第 257 行保存并中断，恢复后 3 个有效点各归档一次，结果与编号一致。普通扫描两组队列调用对照一致。

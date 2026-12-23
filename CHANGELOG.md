@@ -4,6 +4,10 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Keep filtering inside Grid, Random, Bridson and CSV while servicing
+  control and checkpoint requests every 256 consecutive rejections.
+  Dispatch any partially filled batch at that point. Warn on screen at
+  most once per minute during prolonged rejection streaks.
 - Reject duplicate sample variable definitions in task YAML before running
   a scan or check. The diagnostic identifies the variable and both YAML
   locations. Repeated input references and local Opera aliases remain valid.
