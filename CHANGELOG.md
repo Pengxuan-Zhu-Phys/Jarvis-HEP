@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Bound UUID memory in agent archive checks using the existing temporary
+  SQLite index above 4,096 distinct IDs. Close it on success or read errors.
 - Release the checkpoint writer's snapshot and archive boundary before
   signalling readiness for the next snapshot, including after a write error.
 - Clear stale in-flight UUIDs when restoring counters on a reused Redis
