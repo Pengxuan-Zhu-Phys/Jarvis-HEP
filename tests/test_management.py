@@ -769,6 +769,30 @@ def test_recovery_after_crash_is_guarded_and_repeatable(rig, tmp_path, shared):
     assert q.get_queue_lengths()["task_queue_length"] == 0
 
 
+def test_resume_recounts_replayed_inflight_uuid(rig):
+    from jarvishep2.queue.redis_queue import SAMPLE_STATS
+    from jarvishep2.sampling.runtime_checkpoint import prepare_resume
+
+    q, m = rig
+    task = dict(uuid="replay", u_coords=[0.25])
+    worker = activate(q, m)
+    q.push_task(task)
+    assert worker.pull_task_to_inflight("0") == task
+    assert q.r.hget(SAMPLE_STATS, "running") == "1"
+
+    # The old controller has retired, but Redis still holds its in-flight UUID.
+    q.r.delete(BOARD, PERMIT)
+    prepare_resume(q, worker_config={}, persisted_count=3, persisted_failed=1)
+    assert q.r.hmget(SAMPLE_STATS, "running", "completed", "failed") == ["0", "2", "1"]
+    worker = activate(q, GeneralManager(q.r, "run"))
+    q.push_task(task)
+    assert worker.pull_task_to_inflight("0") == task
+    assert q.r.hget(SAMPLE_STATS, "running") == "1"
+    result = dict(uuid="replay", status="Completed", observables={})
+    assert worker.commit_inflight_result("0", task, result, None)
+    assert q.r.hget(SAMPLE_STATS, "running") == "0"
+
+
 def test_unclean_restart_preserves_markers_and_tasks(rig, tmp_path):
     from jarvishep2.management.lifetime import DirectoryGuard
 

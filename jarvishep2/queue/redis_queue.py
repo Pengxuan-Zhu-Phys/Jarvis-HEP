@@ -560,7 +560,7 @@ class RedisQueue(
         """Discard crash-era transport state and seed counters from DATABASE."""
         self._require_client()
         ctrl = self._ctrl()
-        keys: list[str] = [TASK_QUEUE, ARCHIVE_QUEUE, FEEDBACK_QUEUE, *DISPATCH_KEYS]
+        keys: list[str] = [TASK_QUEUE, ARCHIVE_QUEUE, FEEDBACK_QUEUE, INFLIGHT_UUIDS, *DISPATCH_KEYS]
         keys.extend(ctrl.scan_iter(match=CHAIN_FEEDBACK_QUEUE_PATTERN))
         keys.extend(ctrl.scan_iter(match="hep:worker:status:*"))
         # Fresh reset only deletes hep:proc:* / hep:inflight:{0..N}; SCAN
