@@ -4,6 +4,10 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Bound Python memory during CSV UUID validation. After 4,096 distinct
+  nonempty IDs, move the set to temporary SQLite storage. Close the index
+  before replay or on validation failure. CSVs without a UUID column skip
+  this check.
 - Keep filtering inside Grid, Random, Bridson and CSV while servicing
   control and checkpoint requests every 256 consecutive rejections.
   Dispatch any partially filled batch at that point. Warn on screen at

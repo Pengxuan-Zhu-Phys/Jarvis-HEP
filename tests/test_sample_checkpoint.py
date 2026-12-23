@@ -852,6 +852,46 @@ def test_builtin_refuses_old_files_without_deserializing(tmp_path, name, monkeyp
     assert path.read_bytes() == b"original"
 
 
+def test_csv_uuid_validation_spills_only_during_setup(tmp_path, monkeypatch):
+    import sqlite3
+    from jarvishep2.io import resume_index
+
+    opened = []
+
+    class TrackedDiskSet(resume_index.DiskSet):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            opened.append(self)  # Keep alive to verify explicit cleanup, even on errors.
+
+    monkeypatch.setattr(resume_index, "DiskSet", TrackedDiskSet)
+    cfg = config(tmp_path, "CSV")
+    cfg["Sampling"]["Bounds"]["uuid_column"] = "id"
+    path = tmp_path / "points.csv"
+    limit = resume_index.RAM_LIMIT
+    rows = "x, id \n" + "".join(f"{i},p{i}\n" for i in range(limit))
+    path.write_text(rows + "1,\n2\n")
+    assert make_sampler(cfg)._row_count == limit + 2
+    assert not opened
+
+    rows += "1,extra\n"
+    path.write_text(rows)
+    sampler = make_sampler(cfg)
+    assert sampler._row_count == limit + 1
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        len(opened[0])
+    assert sampler.propose_next().uuid == "p0"
+    assert len(opened) == 1
+
+    for uid in ("p0", "extra"):
+        path.write_text(rows + f"\n2, {uid} \n")
+        with pytest.raises(ValueError, match=f"Duplicate CSV uuid found at row {limit + 2}: {uid}"):
+            make_sampler(cfg)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            len(opened[-1])
+    assert len(opened) == 3
+
+
 def test_no_uuid_csv_does_not_parse_records_at_startup(tmp_path, monkeypatch):
     from jarvishep2.sampling.csv_sampler import CSVSampler
     cfg = config(tmp_path, "CSV")

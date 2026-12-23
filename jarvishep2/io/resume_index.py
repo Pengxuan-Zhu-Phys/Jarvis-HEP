@@ -13,11 +13,15 @@ class DiskSet(MutableSet):
     def __init__(self, values=(), *, integer=False):
         self._convert = int if integer else str
         self._db = sqlite3.connect("", check_same_thread=False)
-        finalize(self, self._db.close)
+        self._finalizer = finalize(self, self._db.close)
         self._db.execute("PRAGMA cache_size=-2048")
         self._db.execute("PRAGMA journal_mode=OFF")
         self._db.execute("CREATE TABLE items(k TEXT PRIMARY KEY) WITHOUT ROWID")
         self.update(values)
+
+    def close(self):
+        """Release the temporary database immediately, even if a caller keeps a reference."""
+        self._finalizer()
 
     def update(self, values):
         self._db.executemany(

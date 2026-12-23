@@ -99,27 +99,28 @@ class CSVSampler(CompletionSampler):
         return None
 
     def _validate_source_uuids(self) -> None:
-        """Reject duplicate explicit UUIDs once at setup, not per sample.
-
-        The temporary set belongs to input validation and is released before
-        sampling begins.  In particular, it is not checkpoint state and cannot
-        turn a long CSV replay into an O(N) hot-path memory consumer.
-        """
+        """Check explicit UUIDs once, spilling large sets only during setup."""
         self._row_count = None
         self._first_blank = None
         if self._uuid_column_resolved is None:
             return
+        from jarvishep2.io.resume_index import DiskSet, insert
+
         self._row_count = 0
-        seen: set[str] = set()
-        uuid_idx = self._columns.get(self._uuid_column_resolved)
-        for index, row in enumerate(self._source_rows(validate=True), 1):
-            self._row_count = index
-            if uuid_idx is not None and uuid_idx < len(row):
-                uid = row[uuid_idx].strip()
-                if uid and uid in seen:
+        seen: set[str] | DiskSet = set()
+        uuid_idx = self._columns[self._uuid_column_resolved]
+        try:
+            for index, row in enumerate(self._source_rows(validate=True), 1):
+                self._row_count = index
+                uid = row[uuid_idx].strip() if uuid_idx < len(row) else ""
+                if not uid:
+                    continue
+                if uid in seen:
                     raise ValueError(f"Duplicate CSV uuid found at row {index}: {uid}")
-                if uid:
-                    seen.add(uid)
+                seen = insert(seen, uid)
+        finally:
+            if isinstance(seen, DiskSet):
+                seen.close()
 
     def _source_rows(self, *, validate=False):
         with open(self._csv_path, "r", encoding=self._csv_encoding, newline="") as handle:
