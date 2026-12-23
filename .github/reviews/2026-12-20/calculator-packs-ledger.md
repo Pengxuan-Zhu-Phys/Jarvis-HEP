@@ -299,3 +299,5 @@ GeneralManager 停止放行并记录最后控制版本。WorkerManager 核实原
 - **R28**　内置 checkpoint 恢复、保存 Sample 且关闭分桶时，Worker 只对已领取的重算 UUID 清除同名旧目录，沿用原路径，不另存备份。已完成点不重算，不扫描整个目录。保留原有 Worker 故障重试流程，拒绝越界路径、保留名 test 和目录符号链接。9 项定向回归和 8 个子用例通过，含 Grid 在途点重算、双 Worker 真实 Redis 的 CSV 中断恢复、分桶续号、孤儿重装及同层 Calculator 并行与串行结果和耗时对照。默认分桶路径没有增加文件系统操作。
 
 - **R33、R34（撤销 R28）**　撤掉 R28 在 Worker 中新增的目录删除和检查，恢复时复用原有 `SAMPLE/<uuid>`。同名目录中的旧文件保留，可能随重算结果归档。Worker 异常重试和 PackID 互斥流程保持原样。8 项定向回归和 8 个子用例通过，覆盖 Grid 重算、双 Worker 独立 Redis 下 CSV 中断恢复（`000001` 和 `test` 目录中的文件均保留）、分桶续号及孤儿进程退出后重装。
+
+- **R35**　Agent 归档核验读取原始 YAML 时，复用 `expand_calculator_modes()` 一次性展开 Calculator 各模式的输出声明。手动核验与自动提示共用结果，不改变运行时调度或 PackID 分配。7 项定向回归和 2 个子用例通过，含普通模块与两种 mode 混用、缺少 `value_full` 时报告失败并返回 1、输出完整时返回 0，以及跨分片 UUID 查重。

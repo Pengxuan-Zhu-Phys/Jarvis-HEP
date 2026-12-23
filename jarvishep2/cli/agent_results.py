@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
+from jarvishep2.calculator_modes import expand_calculator_modes
 from jarvishep2.cli.help import JarvisArgumentParser
 from jarvishep2.versioning import get_runtime_version
 
@@ -18,7 +19,8 @@ def _outputs(card):
     """Declared observables only. Do not infer quantities from file names."""
     for module in (card.get("Operas") or {}).get("Modules") or []:
         yield from module.get("output") or []
-    for module in (card.get("Calculators") or {}).get("Modules") or []:
+    modules = (card.get("Calculators") or {}).get("Modules")
+    for module in expand_calculator_modes(modules):
         for output in (module.get("execution") or {}).get("output") or []:
             yield from output.get("variables") or []
 

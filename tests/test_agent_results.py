@@ -1,13 +1,47 @@
-"""Bounded UUID checks across archived HDF5 shards."""
+"""Read-only checks of declared outputs and UUIDs across HDF5 shards."""
 
 import json
 import sqlite3
 
 import h5py
 import pytest
+import yaml
 
-from jarvishep2.cli.agent_results import result_report
+from jarvishep2.cli.agent_results import dispatch_results, result_report
 from jarvishep2.io import resume_index
+from jarvishep2.task_config import load_task_yaml
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_result_checks_each_calculator_mode(tmp_path, capsys, complete):
+    from test_calculator_modes import _mode_card
+
+    card = _mode_card()
+    parent, analysis, _ = card["Calculators"]["Modules"]
+    for mode in parent["modes"]:
+        output = mode["execution"]["output"][0]
+        output["variables"] = [{"name": "value_" + mode["name"], "entry": "x"}]
+    analysis["execution"]["output"] = [{
+        "name": "analysis", "path": "analysis.json", "type": "JSON",
+        "variables": [{"name": "other", "entry": "y"}],
+    }]
+    (tmp_path / ".jarvis-project.json").write_text("{}")
+    task = tmp_path / "task.yaml"
+    task.write_text(yaml.safe_dump(card))
+    root = tmp_path / "outputs" / card["Scan"]["name"] / "DATABASE"
+    root.mkdir(parents=True)
+    row = dict(uuid="p0", status="Completed", value_fast=1, other=2)
+    if complete:
+        row["value_full"] = 3
+    with h5py.File(root / "samples.hdf5", "w") as db:
+        db["records"] = [json.dumps(row).encode()]
+
+    assert dispatch_results([str(task), "--json"]) == (0 if complete else 1)
+    report = json.loads(capsys.readouterr().out)
+    assert set(report["observables"]) == {"value_fast", "value_full", "other"}
+    assert report["missing_observables"] == ({} if complete else {"value_full": 1})
+    assert report["result_quality"] == ("passed" if complete else "failed")
+    assert result_report(load_task_yaml(str(task)), auto=True)["result_quality"] == report["result_quality"]
 
 
 def test_result_uuid_spill_and_cleanup(tmp_path, monkeypatch):

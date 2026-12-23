@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Include outputs declared by individual Calculator modes in agent archive
+  checks. A wholly missing mode output now fails the check even when the
+  other declared outputs are present.
 - Reuse existing flat SAMPLE directories on checkpoint resume. Workers
   preserve earlier files and accept the same UUIDs as on a fresh scan.
   Old files left in a reused directory may appear in the product list.
