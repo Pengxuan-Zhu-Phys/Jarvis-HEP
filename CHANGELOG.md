@@ -4,6 +4,10 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Let the controller drain the Archiver on Ctrl+C. Workers stop taking new
+  samples and finish their current Calculator wait under the existing permit.
+  Report counts after the final flush and show a quoted resume command when
+  a checkpoint exists. An interrupted run still exits with code 130.
 - Report completed, failed and running samples every 10 seconds. Estimate
   remaining time only for known evaluation totals, using work since resume.
   Keep proposal milestones in files and show one performance table. Limit

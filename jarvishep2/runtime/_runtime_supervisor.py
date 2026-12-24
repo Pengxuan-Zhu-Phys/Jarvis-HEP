@@ -1264,23 +1264,13 @@ class _RuntimeSupervisor:
             return
 
         def _stop_handler(signum: int, _frame: Any) -> None:
-            try:
-                sig_name = signal.Signals(signum).name
-            except Exception:
-                sig_name = str(signum)
+            if signum == signal.SIGINT and (core._shutdown_in_progress or core._user_interrupt):
+                return  # A repeated Ctrl+C must not interrupt the archive flush.
             if not core._interrupt_requested:
                 core._user_interrupt = True
             core._interrupt_requested = True
-            try:
-                core._logger.warning(
-                    "received %s — initiating clean shutdown "
-                    "(Workers / Archiver / managed Redis)",
-                    sig_name,
-                )
-            except Exception:
-                pass
             # Unwind the main thread so run()'s finally → shutdown() always runs.
-            raise KeyboardInterrupt(f"interrupted by {sig_name}")
+            raise KeyboardInterrupt
 
         def _refuse_suspend(signum: int, _frame: Any) -> None:
             try:
@@ -1477,6 +1467,8 @@ class _RuntimeSupervisor:
             if archive is not None and archive.token and archiver_clean and producers_stopped and drain and not errors:
                 try:
                     core._final_archived_records = archive.seal()
+                    if interrupted:
+                        core._final_sample_counters = core._live_sample_counters()
                 except Exception as exc:
                     failed("archive seal", exc)
             if write_run_summary and core.factory is not None and (archive is None or archive.sealed):

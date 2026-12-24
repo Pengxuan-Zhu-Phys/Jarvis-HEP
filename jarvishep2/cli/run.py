@@ -346,6 +346,11 @@ def dispatch_run(
                 outcome = RunOutcome(submitted=count, completed=count,
                                      status="success" if count > 0 else "failed")
             _log_outcome(outcome)
+            if outcome.status == "interrupted" and not check_modules:
+                details["resume_command"] = (
+                    shlex.join(["Jarvis", "run", task_yaml, "--resume"])
+                    if os.path.isfile(core.checkpoint_file()) else None
+                )
             try:
                 details.update(save_execution(core, outcome, check_modules))
             except OSError as exc:
@@ -388,7 +393,16 @@ def dispatch_run(
         print(json.dumps(payload, allow_nan=False))
         return outcome.exit_code
 
-    if not silence and outcome.archived and isinstance(getattr(core, "config", None), dict):
+    if not silence and outcome.status == "interrupted":
+        from jarvishep2.cli.agent_results import show_result_paths
+        print(f"{command.capitalize()} interrupted. Archived samples = {outcome.archived}.", file=sys.stderr)
+        if details.get("database_dir"):
+            show_result_paths(core.config, check=check_modules)
+        if details.get("resume_command"):
+            print("Resume -> " + details["resume_command"], file=sys.stderr)
+        elif not check_modules:
+            print("No saved checkpoint. Restart with a new Scan.name to preserve existing results.", file=sys.stderr)
+    elif not silence and outcome.archived and isinstance(getattr(core, "config", None), dict):
         from jarvishep2.cli.agent_results import show_result_hint
         show_result_hint(core.config, task_yaml, check=check_modules, examples=details.get("failure_examples"))
     return int(outcome.exit_code)

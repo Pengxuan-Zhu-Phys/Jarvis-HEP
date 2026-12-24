@@ -38,10 +38,10 @@ class ManagedCalculator:
                 mode=mode,
                 timeout=None,
                 uuid=sample.uuid,
-                # A quarantined sibling needs Worker exit for recovery. Only
-                # interrupt acquisition, never a writer already using a pack.
-                stopped=lambda: not worker._is_running
-                or getattr(worker, "_management_unresolved", False),
+                # Graceful stop closes intake, not the current Sample. A sibling
+                # fault still aborts waiting. Redis checks ownership and the
+                # management permit on every claim, including during drain.
+                stopped=lambda: getattr(worker, "_management_unresolved", False),
                 on_wait=waiting,
                 affinity_wait_sec=float(
                     worker.worker_config.get("shared_mode_affinity_wait_sec", 3.0)

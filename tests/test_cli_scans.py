@@ -160,12 +160,31 @@ def test_interrupted_and_stale_outcomes(task, tmp_path, capsys):
     with patch("jarvishep2.core.Jarvis2Core.run", side_effect=interrupt):
         data = invoke(capsys, 130, "run", task)
         assert data["exit_code"] == 130 and data["finished_normally"] is False
+        assert data["resume_command"] is None
     partial = invoke(capsys, 1, "agent", "results", task)
     assert partial["planned_points"] == 4 and partial["execution_status"] == "interrupted"
     assert partial["error"]["type"] == "incomplete"
     archive(tmp_path, 3)
     stale = invoke(capsys, 1, "agent", "results", task)
     assert stale["execution_status"] == "incomplete" and not stale["run_id"]
+
+
+def test_interrupt_only_offers_resume_when_checkpoint_exists(task, tmp_path, capsys):
+    import shlex
+
+    path = tmp_path / "snapshot"
+    result = RunOutcome(status="interrupted", error="interrupted", error_type="KeyboardInterrupt")
+    with (patch("jarvishep2.core.Jarvis2Core.run", return_value=result),
+          patch("jarvishep2.core.Jarvis2Core.checkpoint_file", return_value=str(path))):
+        assert main(["run", task]) == 130
+        output = capsys.readouterr().err
+        assert "No saved checkpoint" in output and "--resume" not in output
+        path.touch()
+        cmd = shlex.join(["Jarvis", "run", task, "--resume"])
+        assert invoke(capsys, 130, "run", task)["resume_command"] == cmd
+        assert main(["run", task]) == 130
+        output = capsys.readouterr().err
+        assert cmd in output and "Traceback" not in output and "KeyboardInterrupt" not in output
 
 
 def test_command_failure_summary_and_result_paths(task, tmp_path, capsys):

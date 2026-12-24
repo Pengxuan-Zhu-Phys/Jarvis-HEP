@@ -1403,8 +1403,8 @@ def test_bucket_survives_worker_exit(rig, tmp_path, crash):
     assert q.r.hmget(BUCKET_STATE.format(id=bid), fields) == ["1", "0", "1", "1"]
 
 
-@pytest.mark.parametrize("sibling_failed", [False, True])
-def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path, sibling_failed):
+@pytest.mark.parametrize("stop", ["none", "interrupt", "sibling_failed"])
+def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path, stop):
     from concurrent.futures import ThreadPoolExecutor
     from jarvishep2.management.execution import ManagedCalculator
     from jarvishep2.runtime.dispatch_wait import DispatchWait
@@ -1433,7 +1433,12 @@ def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path, sibling_fa
             assert wait.remaining(["pending"]) > 0
             assert wait.remaining(["pending", "other"]) < 0
             assert not run.done()
-            if sibling_failed:
+            if stop == "interrupt":
+                import signal
+                worker._handle_signal(signal.SIGINT, None)
+                assert not worker._is_running
+                assert cm.snapshot("X")[lock.pack]["instance"] == b.identity.instance
+            if stop == "sibling_failed":
                 # The layer joins its siblings before the Worker can exit.
                 worker._management_unresolved = True
                 with pytest.raises(InterruptedError, match="Worker stopping"):
@@ -1445,7 +1450,8 @@ def test_resource_wait_keeps_worker_and_feedback_alive(rig, tmp_path, sibling_fa
         finally:
             assert b.finish(lock) == "released"
         run.result(timeout=2)
-    assert worker._is_running and not worker._calculator_waits
+    assert worker._is_running == (stop != "interrupt") and not worker._calculator_waits
+    module.execute.assert_called_once()
     assert not getattr(worker, "_management_unresolved", False)
     assert cm.summary("X")["free"] == 1
     time.sleep(.08)

@@ -168,15 +168,20 @@ def _summary(data):
     return "\n".join([*lines, *data["findings"]])
 
 
-def show_result_hint(config, task, *, check, examples=None):
-    """A best-effort CLI postscript cannot change the runtime outcome."""
+def show_result_paths(config, *, check):
     from jarvishep2.logging import scan_logs_dir
 
     root = database_dir(config, check)
     csv = root / "samples.csv"
-    result = csv if csv.is_file() and not next(root.glob("samples.*.hdf5"), None) else root
+    shards = next(root.glob("samples.*.csv"), None)
+    result = root / "samples*.csv" if shards else csv if csv.is_file() else root
     print(f"Results -> {result}", file=sys.stderr)
     print(f"Logs -> {scan_logs_dir(config['task_root'], config['scan_name'])}", file=sys.stderr)
+
+
+def show_result_hint(config, task, *, check, examples=None):
+    """A best-effort CLI postscript cannot change the runtime outcome."""
+    show_result_paths(config, check=check)
     argv = ["Jarvis", "agent", "results", str(task), *(["--check"] if check else []), "--json"]
     try:
         data = result_report(config, check=check, auto=True)

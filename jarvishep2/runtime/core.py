@@ -148,7 +148,9 @@ class Jarvis2Core:
         # Captured after Archiver.stop() so the final CLI RunOutcome can use
         # the post-flush count rather than the pre-shutdown snapshot.
         self._final_archived_records: int | None = None
+        self._final_sample_counters = None
         self._interrupt_requested = False
+        self._user_interrupt = False
         # Required sampler lifecycle records (Jarvis-Books Docs/Jarvis-HEP/specs/logging-spec.md §2).
         self._sampler_log: Any = None
         # Plug-in sampler loaded and prepared before Redis starts (external sampler S1).
@@ -1018,14 +1020,13 @@ class Jarvis2Core:
                 self._user_interrupt = True
             self._interrupt_requested = True
             try:
-                self._logger.warning(
-                    "KeyboardInterrupt / stop signal — shutting down Workers, "
-                    "Archiver, and managed Redis (prefer Ctrl+C over Ctrl+Z)"
+                self._logger.info(
+                    "Stopping scan. Waiting for Workers and flushing archived results.",
+                    extra={"screen": True},
                 )
             except Exception:
                 pass
-            # D8.3 human path: force a resume checkpoint *before* teardown
-            # (agent run_state / stop-ack remain parked with D8).
+            # Keep the last committed checkpoint, never a half-updated proposal.
             self._save_interrupt_checkpoint()
             outcome = self._capture_run_outcome(
                 submitted=submitted,
@@ -1033,8 +1034,6 @@ class Jarvis2Core:
                 error="interrupted",
                 error_type="KeyboardInterrupt",
             )
-            if self._sampler_log is not None and not is_check:
-                self._sampler_log.result(outcome)
             return outcome
         except Exception as exc:
             if not getattr(exc, "_jarvis_logged", False):
@@ -1065,6 +1064,15 @@ class Jarvis2Core:
                         self._resumed_record_base() + int(self._final_archived_records),
                     )
                 self._restore_control_signal_handlers()
+                if outcome is not None and outcome.status == "interrupted":
+                    # In-flight samples can finish between Ctrl+C and archive seal.
+                    counts = self._final_sample_counters
+                    if counts and counts["ok"] + counts["failed"] >= outcome.completed + outcome.failed:
+                        outcome.completed, outcome.failed = counts["ok"], counts["failed"]
+                        outcome.submitted = max(outcome.submitted, outcome.completed + outcome.failed)
+                        outcome.extras.update({k: counts[k] for k in ("running", "queued", "archive_q")})
+                    if self._sampler_log is not None and not is_check:
+                        self._sampler_log.result(outcome)
 
     def check_modules(
         self,

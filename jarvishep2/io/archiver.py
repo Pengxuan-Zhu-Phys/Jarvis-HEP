@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import threading
 import time
 from collections import Counter
@@ -880,6 +881,9 @@ class ArchiverProcess(Process):
         self._loop_alive = get_spawn_context().Value("i", 0)
 
     def run(self) -> None:
+        # Terminal Ctrl+C reaches the entire foreground group. The controller
+        # stops producers first, then asks this child to flush and close.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         from jarvishep2.logging import get_jarvis_logger, setup_jarvis_logging
         from jarvishep2.proc_title import archiver_title, set_process_title
 
