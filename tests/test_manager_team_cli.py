@@ -16,6 +16,7 @@ def core(monkeypatch):
     with patch("jarvishep2.core.Jarvis2Core") as cls:
         obj = cls.return_value
         obj.factory = None
+        obj._execution_started = False
         obj.config = {}
         obj.run.return_value = RunOutcome(
             submitted=1, completed=1, failed=0, archived=1

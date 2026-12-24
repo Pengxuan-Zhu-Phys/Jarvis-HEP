@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Update regression coverage for duplicate variable diagnostics and preflight
+  exit codes. Grid, Random, Bridson and CSV now check that a refused second
+  run preserves the original HDF5 data and CLI outcome byte for byte.
 - Reject sample names that shadow expression constants such as `E` during
   YAML validation (JV2-VAR-014). Flag parser names such as `beta` when
   used as variables in Worker expressions. Constant expressions still work.

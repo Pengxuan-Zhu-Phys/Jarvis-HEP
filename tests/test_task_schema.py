@@ -94,7 +94,7 @@ def _card() -> dict:
                     "operator": "package.module.function",
                     "call_mode": "call",
                     "input": [{"name": "x", "expression": "x"}],
-                    "output": [{"name": "z", "entry": "z"}],
+                    "output": [{"name": "opera_z", "entry": "z"}],
                 }
             ]
         },

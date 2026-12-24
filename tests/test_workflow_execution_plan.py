@@ -108,7 +108,13 @@ class WorkflowExecutionPlanTests(unittest.TestCase):
                                                   "parameters": {"min": 0, "max": 1}}}]},
                        "Operas": {"Modules": modules}}
                 issues = validate_task_config(cfg, strict=True).errors()
-                self.assertTrue(any(diagnostic in i.message for i in issues), issues)
+                if diagnostic == "ambiguous producers":
+                    # Task validation catches the duplicate before building the workflow.
+                    self.assertEqual([(i.code, i.path) for i in issues],
+                                     [("JV2-VAR-013", "Operas.Modules[1].output[0].name")])
+                    self.assertIn("Operas.Modules[0].output[0].name", issues[0].message)
+                else:
+                    self.assertTrue(any(diagnostic in i.message for i in issues), issues)
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     build_execution_plan(opera_modules=modules)
                 with self.assertRaisesRegex(ValueError, diagnostic):

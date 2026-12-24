@@ -255,8 +255,8 @@ def test_database_rows_never_filter_protocol_submissions(tmp_path, monkeypatch, 
 @pytest.mark.slow
 @pytest.mark.skipif(shutil.which("redis-server") is None, reason="real Redis is required")
 @pytest.mark.parametrize("method", ["Grid", "Random", "Bridson", "CSV"])
-def test_fresh_runtime_appends_after_old_results(tmp_path, monkeypatch, method):
-    """Exercise real Redis, spawn Workers and the append-only HDF5 writer."""
+def test_fresh_cli_run_preserves_existing_results(tmp_path, monkeypatch, method):
+    """Run a real scan, then refuse a second run without a checkpoint."""
     import yaml
     from jarvishep2.task_config import load_task_yaml
     from jarvishep2.testing.eggbox import eggbox2d_numpy
@@ -286,41 +286,30 @@ def test_fresh_runtime_appends_after_old_results(tmp_path, monkeypatch, method):
     (tmp_path / ".jarvis-project.json").write_text("{}")
     sampler = Distributor.set_method(method)
     sampler.set_config(load_task_yaml(str(source)))
-    stale = []
+    expected = []
     while (sample := sampler.propose_next()) is not None:
-        stale.append({"uuid": sample.uuid, "sample_index": sample.sample_index,
-                      "status": "Completed", "x": 0., "y": 0., "z": -999.})
+        expected.append(sample.uuid)
+    assert expected
     database = tmp_path / f"outputs/{card['Scan']['name']}/DATABASE/samples.hdf5"
-    SimpleHDF5Writer(str(database)).add_records(stale)
-    output = tmp_path / "outcome.json"
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+    env = dict(os.environ, HOME=str(tmp_path), PYTHONDONTWRITEBYTECODE="1",
                JARVIS_SCAN_REF_REGISTRY=str(tmp_path / "scan-refs.json"),
                JARVIS_OPERAS_CURVE_CACHE_ROOT=str(tmp_path / "curve-cache"))
-    driver = '''
-import json, sys
-from pathlib import Path
-from jarvishep2.runtime.core import Jarvis2Core
-core = Jarvis2Core()
-core.load_task_yaml(sys.argv[1])
-core.config.update(skip_draw_flowchart=True, skip_render_plots=True)
-outcome = core.run(write_run_summary=False)
-Path(sys.argv[2]).write_text(json.dumps(outcome.to_dict()))
-raise SystemExit(outcome.exit_code)
-'''
-    result = subprocess.run([sys.executable, "-c", driver, str(source), str(output)],
-                            cwd=tmp_path, env=env, text=True, capture_output=True, timeout=60)
-    (tmp_path / "runtime.log").write_text(result.stdout + result.stderr)
+    command = [sys.executable, "-m", "jarvishep2.cli.client", "run", str(source),
+               "--json", "--skip-draw-flowchart", "--skip-render-plots"]
+    result = subprocess.run(command, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(output.read_text())["completed"] == len(stale)
+    assert json.loads(result.stdout)["completed"] == len(expected)
     rows = SimpleHDF5Writer(str(database)).read_records()
-    # DATABASE only appends: the earlier rows stay ahead of this run's rows.
-    assert rows[: len(stale)] == stale
-    rows = rows[len(stale):]
-    assert len(rows) == len(stale)
-    assert {row["uuid"] for row in rows} == {row["uuid"] for row in stale}
+    assert sorted(row["uuid"] for row in rows) == sorted(expected)
     for row in rows:
-        assert float(row["z"]) != -999.
         assert float(row["z"]) == pytest.approx(eggbox2d_numpy(float(row["x"]), float(row["y"]))["z"])
+
+    marker = database.with_name("run_outcome.json")
+    original = database.read_bytes(), marker.read_bytes()
+    retry = subprocess.run(command, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=60)
+    assert retry.returncode == 2, retry.stdout + retry.stderr
+    assert "already has results" in json.loads(retry.stdout)["error"]["message"]
+    assert (database.read_bytes(), marker.read_bytes()) == original
 
 
 def test_old_sdk_host_contract_has_one_json_dependency_error(monkeypatch, capsys):
