@@ -23,12 +23,7 @@ from jarvishep2.expression import ExpressionContext
 from jarvishep2.inner_func import EXPRESSION_CONSTANTS
 from jarvishep2.sample import UMapperProtocol
 from jarvishep2.sampler_catalog import statistical_names
-
-# DATABASE / Sample reserved column names (must not appear as derive targets).
-_DATABASE_RESERVED: frozenset[str] = frozenset(
-    {"uuid", "sample_index", "status", "LogL"}
-)
-_CONSTANT_RESERVED: frozenset[str] = frozenset(EXPRESSION_CONSTANTS)
+from jarvishep2.variable_names import variable_conflict
 
 # Statistical samplers: dimension expansion / nonlinear reparameterization
 # warnings (JV2-MAP-050 / 051). Coverage-style methods stay silent.
@@ -403,27 +398,18 @@ def build_mapper_spec_from_config(config: Mapping[str, Any]) -> MapperSpec:
     sample_names = [v.name for v in variables]
     sample_set = frozenset(sample_names)
 
-    for name in derive_exprs:
+    for index, name in enumerate(derive_exprs):
         if name in sample_set:
             raise MapperError(
                 f"Mapper name {name!r} conflicts with Sampling.Variables name",
                 code="JV2-MAP-003",
                 path=f"Sampling.Mapper",
             )
-        if name in _CONSTANT_RESERVED:
-            raise MapperError(
-                f"Mapper name {name!r} is a reserved expression constant "
-                f"({sorted(_CONSTANT_RESERVED)})",
-                code="JV2-MAP-005",
-                path="Sampling.Mapper",
-            )
-        if name in _DATABASE_RESERVED:
-            raise MapperError(
-                f"Mapper name {name!r} is a reserved DATABASE column "
-                f"({sorted(_DATABASE_RESERVED)})",
-                code="JV2-MAP-006",
-                path="Sampling.Mapper",
-            )
+        path = f"Sampling.Mapper[{index}].name"
+        conflict = variable_conflict(name, sampling, path)
+        if conflict:
+            code, message = conflict
+            raise MapperError(message, code=code, path=path)
 
     order, free_by_name = _topo_sort_derive(
         derive_exprs, sample_var_names=sample_set

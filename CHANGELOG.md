@@ -4,6 +4,12 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Centralize reserved variable names in `card/reserved_variables.yaml`.
+  Validate archive, likelihood, MCMC, nuisance and feedback fields in
+  context. Report conflicting names together with paths and rename guidance
+  on stderr and in the JSON issues for validate, run and check.
+- Derive AdaptiveBridson feedback fields from the same expression names as
+  workflow dependencies. Keep lowercase `e` as a variable and exclude constants.
 - Update regression coverage for duplicate variable diagnostics and preflight
   exit codes. Grid, Random, Bridson and CSV now check that a refused second
   run preserves the original HDF5 data and CLI outcome byte for byte.

@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from typing import Any
 
-from jarvishep2.inner_func import EXPRESSION_CONSTANTS
+from jarvishep2.variable_names import is_expression_constant
 
 
 def _unique_names(values: Any) -> list[str]:
@@ -48,7 +48,7 @@ def expression_free_names(expression: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(
         node.id for node in ast.walk(tree)
         if isinstance(node, ast.Name) and node not in excluded
-        and node.id not in EXPRESSION_CONSTANTS
+        and not is_expression_constant(node.id)
     ))
 
 

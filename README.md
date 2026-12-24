@@ -178,11 +178,6 @@ A task card is the YAML file that describes one scan. Every Jarvis command
 - To test your calculators on a few points before a full scan, use
   `Jarvis check TASK.yaml`.
 
-Sample names cannot shadow expression constants such as `E`, `pi`, `Pi`,
-`PI`, `Inf` or `I`. Use `energy` and write `-energy/100` for a sampled
-energy. An external field called `E` can still be read with an output
-binding such as `{name: energy, entry: E}`.
-
 `LibDeps` builds shared libraries before the scan starts. The default build
 directory is `deps/build/`, with one installation log per library under
 `deps/build/logs/`. Set `LibDeps.path` to use a different build directory.
@@ -235,6 +230,31 @@ are mutually exclusive or one module runs after the other. For example, two
 Operas returning `entry: value` can use `name: rate_a` and `name: rate_b`.
 If a variable is defined twice, validation reports both YAML locations and
 stops before the scan starts.
+
+### Naming variables
+
+Use identifiers such as `energy` for sampling, Mapper and nuisance parameters.
+Names are case-sensitive. Write `-energy/100` for a sampled energy. An external
+field called `E` can still be read with `{name: energy, entry: E}`.
+
+| Where a name conflicts | Examples |
+| --- | --- |
+| Expression constants and Python keywords | `E`, `pi`, `Pi`, `PI`, `Inf`, `I`, `class` |
+| Sample identity and archive metadata | `uuid`, `status`, `sample_index`, `bucket_id`, `product_list` |
+| MCMC chain identity | `chain_id`, `step`, `stage` |
+| Nuisance profiling | `NuisanceLogL`, `nuisance_pass` |
+| Fields requested in sampler feedback | `logL`, `observables`, `score_present` |
+| Worker expressions using a built-in name as a variable | `beta`, `gamma`, `S`, `N`, `sum` |
+
+`LogL` is valid as the explicit likelihood total. A module may supply it
+directly when no likelihood step is configured. CSV replay can still read
+archived metadata and use the configured UUID column.
+
+`Jarvis validate`, `run` and `check` report conflicts on stderr before the
+scan starts. With `--json`, inspect `issues` for the YAML path, reason and
+suggested fix. For maintainers, the [reserved name list](jarvishep2/card/reserved_variables.yaml)
+ships with Jarvis. Add names to an existing group or add a group with
+`names` and `reason`. Changes apply to new processes.
 
 ### Optional Opera units
 

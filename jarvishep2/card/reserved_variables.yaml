@@ -1,0 +1,53 @@
+# Exact, case-sensitive Sample names. Add a name to an existing group, or add
+# a group with its own reason. A rule without a scope applies to all methods.
+# Python keywords and the installed expression parser's names are supplied
+# by their respective libraries. Quote YAML keywords and numbers here.
+# Include every Jarvis constant (E, Pi, pi, PI, Inf) plus implicit SymPy constants.
+- scope: constant
+  include: jarvis_constants
+  names: [I, oo, zoo, nan, Catalan, EulerGamma, GoldenRatio, TribonacciConstant]
+  reason: The expression parser treats this name as a constant.
+  mapper_code: JV2-MAP-005
+
+- include: python_keywords
+  reason: This Python keyword cannot represent a variable in an expression.
+  mapper_code: JV2-MAP-005
+
+- names: [__debug__]
+  reason: Python forbids binding this constant as an expression parameter.
+  mapper_code: JV2-MAP-005
+
+- names: [uuid]
+  reason: Jarvis assigns the sample identity and overwrites this field.
+
+- names: [sample_index, status, product_list, bucket_dir, bucket_id]
+  reason: The Archiver replaces or removes this field when writing results.
+  replay_metadata: true
+
+- names: [_jarvis_units]
+  reason: Jarvis reserves this field for unit metadata.
+  code: JV2-UNIT-005
+  replay_metadata: true
+
+- names: [LogL]
+  scope: likelihood
+  reason: Jarvis uses this field for the total log likelihood.
+  replay_metadata: true
+
+- names: [chain_id, step, stage]
+  scope: mcmc
+  reason: MCMC writes its chain and transition identity into this field.
+
+- names: [NuisanceLogL, nuisance_pass]
+  scope: nuisance
+  reason: The nuisance profiler writes its result into this field.
+
+- names: [logL, observables, plugin_feedback_version, evaluation_outcome, score_present]
+  scope: feedback
+  reason: The Worker reserves this field in sampler feedback.
+
+# Only references to these names as variables conflict. Calling a function
+# and passing a parameter by its external input name remain legal.
+- scope: expression
+  include: parser_names
+  reason: The Worker expression parser binds this name to a built-in object.

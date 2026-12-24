@@ -61,6 +61,19 @@ def _manual_navigation(code: str) -> dict[str, object]:
     return {"manual_command": shlex.join(argv), "manual_argv": argv}
 
 
+def _validation_issues(report):
+    """Use the same actionable diagnostics for validate, run and check."""
+    return [
+        {
+            "level": i.level, "code": i.code, "path": i.path, "message": i.message,
+            "hint": i.hint, "suggestion": i.suggestion, "example": i.example,
+            **({"jo_code": i.jo_code} if i.jo_code else {}),
+            **_manual_navigation(i.code),
+        }
+        for i in report.issues
+    ]
+
+
 def _validation_metadata(*, completed: bool) -> dict[str, object]:
     """Describe the evidence supplied by a validation response."""
     return {
@@ -199,20 +212,7 @@ def dispatch_validate(
             "task_yaml": str(config.get("task_yaml") or task_yaml),
             "scan_name": str(config.get("scan_name") or ""),
             "metadata": _validation_metadata(completed=True),
-            "issues": [
-                {
-                    "level": i.level,
-                    "code": i.code,
-                    "path": i.path,
-                    "message": i.message,
-                    "hint": i.hint,
-                    "suggestion": i.suggestion,
-                    "example": i.example,
-                    **({"jo_code": i.jo_code} if i.jo_code else {}),
-                    **_manual_navigation(i.code),
-                }
-                for i in report.issues
-            ],
+            "issues": _validation_issues(report),
         }
         print(json.dumps(payload, indent=2, sort_keys=True))
         return EXIT_OK if report.ok else EXIT_USAGE
@@ -306,6 +306,7 @@ def dispatch_run(
     from jarvishep2.core import Jarvis2Core
     from jarvishep2.sampler_catalog import SamplerRegistryPreflightError
     from jarvishep2.task_config import TaskCardLoadError
+    from jarvishep2.task_validation import ConfigValidationError
 
     command = "check" if check_modules else "run"
     core = None
@@ -371,6 +372,8 @@ def dispatch_run(
             return EXIT_USAGE if usage else EXIT_RUN_FAILED
         outcome = RunOutcome.from_exception(exc)
         code = EXIT_USAGE if usage else outcome.exit_code
+        if isinstance(exc, ConfigValidationError):
+            details["issues"] = _validation_issues(exc.report)
         print(json.dumps({**details, "ok": False, "status": outcome.status, "exit_code": code,
                           "finished_normally": False,
                           "error": {"type": outcome.error_type, "message": outcome.error}}))

@@ -214,8 +214,23 @@ def test_energy_constant_is_not_a_sample_name(task, tmp_path, capsys):
         for cmd in ("run", "check"):
             data = invoke(capsys, 2, cmd, task)
             assert "JV2-VAR-014" in data["error"]["message"]
+            assert data["issues"][0] == error
         start.assert_not_called()
     assert not (tmp_path / "outputs").exists()
+
+
+def test_reserved_names_report_all_definitions_at_once(task, capsys):
+    card = yaml.safe_load(Path(task).read_text())
+    card["Sampling"]["Variables"][0]["name"] = "class"
+    card["Operas"]["Modules"][0]["output"][0]["name"] = "status"
+    Path(task).write_text(yaml.safe_dump(card))
+    assert main(["run", task]) == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "Sampling.Variables[0].name" in output.err and "Python keyword" in output.err
+    assert "Operas.Modules[0].output[0].name" in output.err and "Archiver" in output.err
+    assert "class_value" in output.err and "status_value" in output.err
+    assert "Traceback" not in output.err
 
 
 def test_csv_only_reserves_selected_parameters(task, tmp_path, capsys):

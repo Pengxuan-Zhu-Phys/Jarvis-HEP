@@ -464,9 +464,9 @@ def validate_task_config(
     # check may also receive inputs from a separate fixed-point CSV.
     declared = None
     if report.ok:
-        declared, problem = sample_namespace(config)
-        if problem is not None:
-            report.add(problem)
+        declared, problems = sample_namespace(config)
+        if problems:
+            report.extend(problems)
             return _finalize_report(report, strict=strict)
 
     report.extend(validate_expressions(config, declared=None if check_modules else declared))

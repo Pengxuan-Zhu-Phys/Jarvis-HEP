@@ -131,8 +131,8 @@ def _suggestion_for(code: str) -> str:
             "or duplicate another Mapper name."
         ),
         "JV2-MAP-004": "Break the cycle among Mapper expressions.",
-        "JV2-MAP-005": "Avoid reserved constants Pi/pi/PI/E/Inf as Mapper names.",
-        "JV2-MAP-006": "Avoid reserved DATABASE columns uuid/sample_index/status/LogL.",
+        "JV2-MAP-005": "Rename the Mapper variable to avoid an expression language conflict.",
+        "JV2-MAP-006": "Rename the Mapper variable to avoid a Jarvis result field.",
         "JV2-MAP-007": (
             "If the expression uses Jarvis-Operas names (pdg.mZ, math.add, …), "
             "check that Jarvis-Operas is installed and the name is registered; "

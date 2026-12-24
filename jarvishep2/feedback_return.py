@@ -16,7 +16,6 @@ a separate compact terminal projection on the feedback channel:
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -373,9 +372,6 @@ def _default_spec_for_method(
     return {"mode": "minimal", "fields": [], "include_logl": True}
 
 
-_SYMBOL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
-
-
 def _target_expression_fields(
     sampling: Mapping[str, Any],
     cfg: Mapping[str, Any],
@@ -396,38 +392,9 @@ def _target_expression_fields(
     ).strip()
     if not expr:
         return []
-    # Lightweight free-symbol scrape (no sympy dependency here).
-    reserved = {
-        "and",
-        "or",
-        "not",
-        "if",
-        "else",
-        "True",
-        "False",
-        "None",
-        "abs",
-        "min",
-        "max",
-        "sin",
-        "cos",
-        "tan",
-        "exp",
-        "log",
-        "sqrt",
-        "pi",
-        "e",
-    }
-    names: list[str] = []
-    seen: set[str] = set()
-    for match in _SYMBOL_RE.finditer(expr):
-        token = match.group(1)
-        if token in reserved or token in seen:
-            continue
-        seen.add(token)
-        # Wire uses logL; request LogL from bag maps to logL in builder.
-        names.append(token)
-    return names
+    from jarvishep2.workflow_io import expression_free_names
+
+    return list(expression_free_names(expr))
 
 
 __all__ = [

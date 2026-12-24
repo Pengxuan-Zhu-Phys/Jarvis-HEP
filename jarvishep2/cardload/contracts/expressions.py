@@ -3,15 +3,13 @@
 from collections.abc import Mapping
 from typing import Any
 
-import sympy as sp
-
 from jarvishep2.expression import ExpressionContext
 from jarvishep2.operas_functions import (
     build_operas_expression_context,
     expression_uses_operas_reference,
 )
-
-_PARSER_NAMES = frozenset(sp.__all__)
+from jarvishep2.variable_names import expression_conflicts
+from jarvishep2.workflow_io import expression_free_names
 
 
 def _expressions(value: Any, path: str = ""):
@@ -51,7 +49,7 @@ def validate_expressions(config: Mapping[str, Any], *, declared: set[str] | None
     sampling = config.get("Sampling")
     blocks = {key: config[key] for key in ("Operas", "Calculators") if key in config}
     if isinstance(sampling, Mapping):
-        blocks["Sampling"] = {key: sampling[key] for key in ("LogLikelihood", "selection") if key in sampling}
+        blocks["Sampling"] = {key: sampling[key] for key in ("LogLikelihood", "Nuisance", "selection") if key in sampling}
         bounds = sampling.get("Bounds")
         if isinstance(bounds, Mapping) and "target_expression" in bounds:
             blocks["Sampling"]["Bounds"] = {"target_expression": bounds["target_expression"]}
@@ -61,30 +59,32 @@ def validate_expressions(config: Mapping[str, Any], *, declared: set[str] | None
     external = None
     issues = []
     for path, expression in expressions:
+        # Worker expressions are compiled before a sample supplies its keys.
+        # Inspect references before simplification can erase a name (beta-beta).
+        worker_expression = path.endswith(".expression")
+        if worker_expression:
+            conflicts = list(expression_conflicts(expression_free_names(expression)))
+            for name, reason in conflicts:
+                issues.append(issue(
+                    "error", "JV2-EXP-001", path,
+                    f"Variable {name!r} is reserved in this expression. {reason}",
+                    suggestion=f"Rename {name!r} and update its references in the expression.",
+                ))
+            if conflicts:
+                continue
         try:
             context = internal
             if expression_uses_operas_reference(expression):
                 if external is None:
                     external = build_operas_expression_context(required=True)
                 context = external
-            compiled = context.compile(expression, symbols=symbols)
+            compiled = context.compile(expression, symbols=() if worker_expression else symbols)
         except Exception as exc:
             issues.append(issue(
                 "error", "JV2-EXP-001", path,
                 f"Cannot compile expression {expression!r}: {type(exc).__name__}: {exc}",
             ))
             continue
-        # Unlike Mapper and selections, Worker expressions are compiled before
-        # a sample supplies its keys. SymPy binds e.g. beta to a function there.
-        if path.endswith(".expression"):
-            conflicts = sorted(_PARSER_NAMES.intersection(compiled.variable_names))
-            if conflicts:
-                issues.append(issue(
-                    "error", "JV2-EXP-001", path,
-                    f"Reserved expression name(s) used as variables: {', '.join(conflicts)}.",
-                    suggestion="Rename these variables and update their references in the expression.",
-                ))
-                continue
         if declared is not None:
             missing = sorted(set(compiled.variable_names) - declared)
             if missing:

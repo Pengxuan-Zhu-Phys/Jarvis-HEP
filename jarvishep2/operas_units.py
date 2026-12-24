@@ -101,7 +101,6 @@ def static_issues(config: Mapping[str, Any]) -> list[Any]:
     from jarvishep2.task_validation import issue
 
     issues = []
-    active = any(enabled(m) for m in modules(config))
     for index, module in enumerate(modules(config)):
         base = f"$.Operas.Modules[{index}]"
         if not enabled(module):
@@ -136,6 +135,10 @@ def static_issues(config: Mapping[str, Any]) -> list[Any]:
                 name = spec.get("name")
                 if not isinstance(name, str):
                     continue  # The closed schema reports malformed names.
+                if side == "output" and name == DATABASE_KEY:
+                    issues.append(issue("error", "JV2-UNIT-005", path + ".name",
+                                        f"{DATABASE_KEY} is reserved for unit metadata",
+                                        suggestion="Rename the output alias."))
                 reason = None
                 if name in seen:
                     reason = f"duplicate {side} binding {name!r}"
@@ -196,27 +199,6 @@ def static_issues(config: Mapping[str, Any]) -> list[Any]:
                     suggestion="Declare each parameter in either input or kwargs, once.",
                 )
             )
-    if active:
-        # Keep the historical CSV audit key reserved on replay.
-        def walk(value: Any, path: str) -> None:
-            if isinstance(value, Mapping):
-                for k, v in value.items():
-                    if k == DATABASE_KEY or (k == "name" and v == DATABASE_KEY):
-                        issues.append(
-                            issue(
-                                "error",
-                                "JV2-UNIT-005",
-                                path,
-                                f"{DATABASE_KEY} is reserved for unit metadata",
-                                suggestion="Rename the user field.",
-                            )
-                        )
-                    walk(v, f"{path}.{k}")
-            elif isinstance(value, list):
-                for i, v in enumerate(value):
-                    walk(v, f"{path}[{i}]")
-
-        walk(getattr(config, "raw_task_card", config), "$")
     return issues
 
 
