@@ -76,6 +76,35 @@ class ManagedRedisServerTests(unittest.TestCase):
 
 
 class ManagedRedisLaunchFlagsTests(unittest.TestCase):
+    def test_early_exit_reports_only_the_new_log_tail(self) -> None:
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            server = ManagedRedisServer(host="127.0.0.1", port=63991, work_dir=tmp)
+            path = Path(tmp, "redis.log")
+            path.write_text("old attempt\n")
+            def launch(*args, **kwargs):
+                with path.open("a") as stream:
+                    stream.write("bind refused\n")
+                return mock.Mock(returncode=7, poll=lambda: 7)
+            with (mock.patch.object(server, "is_reachable", return_value=False),
+                  mock.patch("jarvishep2.queue.redis_server.find_redis_server_binary", return_value="redis-server"),
+                  mock.patch("jarvishep2.queue.redis_server.subprocess.Popen", side_effect=launch),
+                  self.assertRaisesRegex(RuntimeError, "bind refused") as caught):
+                server.ensure()
+            self.assertNotIn("old attempt", str(caught.exception))
+
+    def test_failed_ping_is_never_published_for_shutdown(self) -> None:
+        from jarvishep2.core import Jarvis2Core
+
+        core = Jarvis2Core()
+        with mock.patch("jarvishep2.core.RedisQueue") as queue:
+            queue.return_value.ping.side_effect = ConnectionError("connection lost")
+            with self.assertRaisesRegex(RuntimeError, "connection lost"):
+                core.init_redis(client=mock.Mock())
+            self.assertIsNone(core.redis)
+            queue.return_value.close.assert_called_once()
+
     def test_ensure_popen_uses_start_new_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             managed = ManagedRedisServer(

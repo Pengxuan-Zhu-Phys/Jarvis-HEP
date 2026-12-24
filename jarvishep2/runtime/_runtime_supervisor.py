@@ -249,21 +249,17 @@ class _RuntimeSupervisor:
         if client is None and use_managed_redis:
             core._ensure_managed_redis(redis_config)
             redis_config = get_redis_config(core.config)
-        if client is not None:
-            core.redis = RedisQueue(redis_config, client=client)
-        else:
-            core.redis = RedisQueue(redis_config)
-        from redis.exceptions import ConnectionError as RedisConnectionError
-
+        queue = RedisQueue(redis_config, client=client) if client is not None else RedisQueue(redis_config)
         try:
-            core.redis.connect()
-            core.redis.ping()
-        except (ConnectionError, RedisConnectionError) as exc:
-            raise RuntimeError(
-                f"{exc}. Jarvis starts its own Redis for each scan; check the warnings "
-                "above for why it could not start"
-            ) from exc
-        return core.redis
+            queue.connect()
+            if not queue.ping():
+                raise RuntimeError("Redis did not answer PING")
+        except Exception as exc:
+            queue.close()
+            raise RuntimeError(f"Redis connection failed: {exc}") from exc
+        # Shutdown must never try to write metadata through an unready client.
+        core.redis = queue
+        return queue
 
     def _ensure_managed_redis(self, redis_config: Mapping[str, Any]) -> None:
         """Start redis-server as Jarvis-Redis:<scan> when the port is free."""
@@ -328,6 +324,8 @@ class _RuntimeSupervisor:
             scan_name=scan_name,
             work_dir=work_dir,
         )
+        # Cleanup also owns a child that started but failed its readiness probe.
+        core._managed_redis = managed
         try:
             started = managed.ensure(
                 scan_name=scan_name,
@@ -337,15 +335,9 @@ class _RuntimeSupervisor:
         except RedisServerNotFoundError:
             raise
         except Exception as exc:
-            if reassigned:
-                raise RuntimeError(
-                    "the replacement Redis port became occupied before Jarvis could start it; "
-                    "run again to select another port"
-                ) from exc
-            # Fall through to connect attempt; init_redis will raise a clear error.
-            core._logger.warning("managed redis-server ensure failed -> %s", exc)
-            return
-        core._managed_redis = managed
+            raise RuntimeError(
+                f"Redis startup failed at {host}:{redis_config.get('port') or requested_port} -> {exc}"
+            ) from exc
         if started:
             core._logger.info(
                 "started managed redis-server as %s on %s:%s",

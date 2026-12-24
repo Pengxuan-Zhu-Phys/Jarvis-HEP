@@ -1042,6 +1042,8 @@ class Jarvis2Core:
                     "checking the modules" if is_check else "running the scan",
                     exc,
                     exc_info=True,
+                    # CLI prints the startup error. Keep its traceback in core.log.
+                    extra={"file_only": not self._execution_started and self._console_level != "DEBUG"},
                 )
             raise
         finally:

@@ -190,6 +190,10 @@ class ManagedRedisServer:
         conf_path = os.path.join(base, "redis.conf")
         pidfile = os.path.join(base, "redis.pid")
         logfile = os.path.join(base, "redis.log")
+        try:
+            previous_size = os.path.getsize(logfile)
+        except OSError:
+            previous_size = 0
         write_redis_conf(
             conf_path,
             host=self.host,
@@ -221,9 +225,10 @@ class ManagedRedisServer:
             if self.process.poll() is not None:
                 detail = ""
                 try:
-                    if os.path.isfile(logfile):
-                        with open(logfile, "r", encoding="utf-8", errors="replace") as handle:
-                            detail = handle.read()[-2000:]
+                    with open(logfile, "rb") as handle:
+                        size = handle.seek(0, os.SEEK_END)
+                        handle.seek(max(previous_size if previous_size <= size else 0, size - 2000))
+                        detail = handle.read(2000).decode(errors="replace").strip()
                 except OSError:
                     pass
                 raise RuntimeError(

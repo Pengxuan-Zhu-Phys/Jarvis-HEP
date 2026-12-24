@@ -45,6 +45,29 @@ def invoke(capsys, status, *args):
     return result
 
 
+def test_managed_redis_failure_stops_before_connect_or_cleanup_queries(task, capsys):
+    from jarvishep2.logging import shutdown_jarvis_logging
+
+    try:
+        with (patch("jarvishep2.process_cleanup.ensure_scan_name_available"),
+              patch("jarvishep2.core.redis_port_open", return_value=False),
+              patch("jarvishep2.core.ManagedRedisServer.from_redis_config") as create,
+              patch("jarvishep2.core.RedisQueue") as queue):
+            server = create.return_value
+            server.ensure.side_effect = RuntimeError("managed server exited early (code=7)")
+            assert main(["run", task]) == 1
+            shutdown_jarvis_logging()
+            output = capsys.readouterr().err
+            assert output.count("managed server exited early (code=7)") == 1
+            assert "Traceback" not in output and "metadata clear" not in output
+            assert server.stop.call_count == 1
+            result = invoke(capsys, 1, "run", task)
+            assert "code=7" in result["error"]["message"]
+            queue.assert_not_called()
+    finally:
+        shutdown_jarvis_logging()
+
+
 def test_cli_usage_errors(task, capsys):
     assert main([task]) == 2
     assert f"Jarvis run '{task}'" in capsys.readouterr().err
