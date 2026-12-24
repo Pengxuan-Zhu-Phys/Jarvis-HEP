@@ -97,7 +97,7 @@ class SamplerLifecycleLog:
     # S1 + S2
     def start(self, *, resume: bool, workers: int | None = None) -> None:
         self._t0 = time.time()
-        self.logger.warning("Initializing the %s Sampling", self.method)
+        self.logger.info("Initializing the %s Sampling", self.method, extra={"screen": True})
         names = _variable_names(self.sampler, self.config)
         seed = getattr(self.sampler, "_seed", None)
         rows: list[tuple[str, Any]] = [
@@ -118,7 +118,7 @@ class SamplerLifecycleLog:
 
     # S3
     def ready(self) -> None:
-        self.logger.warning("WorkerFactory is ready for %s sampler", self.method)
+        self.logger.info("WorkerFactory is ready for %s sampler", self.method, extra={"screen": True})
 
     # S6
     def checkpoint_saved(self, path: str, reason: str = "", *, progress: str = "") -> None:
@@ -149,8 +149,9 @@ class SamplerLifecycleLog:
         completed = int(getattr(outcome, "completed", 0) or 0)
         failed = int(getattr(outcome, "failed", 0) or 0)
         submitted = int(getattr(outcome, "submitted", 0) or 0)
-        self.logger.warning(
-            "%s Sampler obtains %d samples in %s", self.method, completed + failed, elapsed
+        self.logger.info(
+            "%s Sampler obtains %d samples in %s", self.method, completed + failed, elapsed,
+            extra={"file_only": True},
         )
         reason = stop_reason or self._stop_reason(outcome)
         rows: list[tuple[str, Any]] = [
@@ -161,7 +162,8 @@ class SamplerLifecycleLog:
             ("elapsed", elapsed),
         ]
         rows.extend(_hook_rows(self.sampler, "log_summary_rows", self.logger))
-        self.logger.warning(format_two_column_log(f"{self.method} Sampler Summary ->", rows))
+        self.logger.info(format_two_column_log(f"{self.method} Sampler Summary ->", rows),
+                         extra={"file_only": True})
 
     def _stop_reason(self, outcome: Any) -> str:
         status = str(getattr(outcome, "status", "") or "")

@@ -2933,7 +2933,7 @@ class AdaptiveBridsonSampler(FeedbackSampler):
                     else "n/a"
                 ),
             }
-            self._logger.warning("Level set saved to %s", path)
+            self._logger.info("Level set saved to %s", path, extra={"screen": True})
         except OSError as exc:
             self._logger.warning("failed to write levelset.json: %s", exc)
         self.save_checkpoint(force=True)

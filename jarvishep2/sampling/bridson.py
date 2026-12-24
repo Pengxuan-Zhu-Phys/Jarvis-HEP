@@ -237,11 +237,7 @@ class Bridson(PointSetSampler):
                 total,
                 format_duration(time.time() - float(self.barinfo["t0"])),
             )
-            # INFO for 1‰ steps; WARNING only for exact 1%, 2%, … milestones.
-            if permille > 0 and permille % 10 == 0:
-                self._logger.warning(msg)
-            else:
-                self._logger.info(msg)
+            self._logger.info(msg, extra={"file_only": True})
 
         if not self.barinfo:
             self.barinfo = {

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import statistics
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -45,6 +46,46 @@ RUN_SUMMARY_FIELD_ORDER: tuple[str, ...] = (
     "memory_rss_mb_peak",
     "open_file_peak",
 )
+
+
+def planned_points(config, sampler=None):
+    """Candidate counts only. Never equate transitions or likelihood calls with rows."""
+    sampling = config.get("Sampling") or {}
+    method = sampling.get("Method")
+    try:
+        if method == "Random":
+            return int(sampling["Bounds"]["point_number"])
+        if method == "Grid" and sampling.get("Variables"):
+            return math.prod(int(v["distribution"]["parameters"]["num"]) for v in sampling["Variables"])
+        if method == "CSV":
+            # The sampler learns this during UUID validation or at EOF.
+            return getattr(sampler, "_row_count", None)
+        if method == "Bridson" and sampler is not None:
+            from jarvishep2.sampling.telemetry import sampler_status_snapshot
+            return sampler_status_snapshot(sampler)["progress"]["target"]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def format_scan_progress(config, sampler, stats, *, elapsed, restored=0):
+    """Worker terminal counts include the restored prefix, elapsed time does not."""
+    from jarvishep2.log_kv import format_duration
+
+    ok = int(stats.get("completed") or 0)
+    failed = int(stats.get("failed") or 0)
+    running = max(0, int(stats.get("running") or 0))
+    finished = ok + failed
+    total = None
+    if not config.get("_check_modules_sample_layout") and not (config.get("Sampling") or {}).get("selection"):
+        total = planned_points(config, sampler)
+    eta = "n/a"
+    if total and restored < finished < total:
+        remaining = elapsed * (total - finished) / (finished - restored)
+        eta = "~" + format_duration(math.ceil(remaining)).split(".")[0]
+    target = f" total={total}" if total and total >= finished else ""
+    return (f"Scan progress -> completed={ok} failed={failed} running={running}{target} "
+            f"elapsed={format_duration(elapsed).split('.')[0]} ETA={eta}")
 
 
 def _utc_iso_from_epoch(epoch: float) -> str:
@@ -145,9 +186,11 @@ def build_run_summary(
         retry_count = _coerce_int(retry_count)
 
     resource = dict(resource_summary or {})
-    samples_per_sec = _safe_div(total_points_finished, wall_time_sec)
-    samples_per_min = _safe_div(total_points_finished * 60.0, wall_time_sec)
-    avg_sample_sec = _safe_div(wall_time_sec, total_points_finished)
+    # Redis counters include the restored prefix, but this wall clock does not.
+    measured = max(0, total_points_finished - int(metrics.get("restored_ok") or 0))
+    samples_per_sec = _safe_div(measured, wall_time_sec)
+    samples_per_min = _safe_div(measured * 60.0, wall_time_sec)
+    avg_sample_sec = _safe_div(wall_time_sec, measured)
 
     summary = {
         "run_id": str(run_id or metrics.get("run_id") or "jarvis2-run"),
@@ -214,7 +257,7 @@ def format_scan_performance_log(summary: Mapping[str, Any]) -> str:
         ("workers (configured / peak)", f"{summary.get('configured_workers')} / {summary.get('peak_active_workers')}"),
         # Redis Worker SAMPLE counters (full pipeline → archive).
         ("samples submitted", submitted),
-        ("samples finished", finished),
+        ("samples completed", finished),
         ("samples failed", failed),
     ]
     # Nested samplers: Dynesty ncall / niter (likelihood evaluations ≠ samples).

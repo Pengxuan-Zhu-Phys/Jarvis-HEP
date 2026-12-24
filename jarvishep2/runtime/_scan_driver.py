@@ -73,7 +73,7 @@ class _ScanDriver:
             raise RuntimeError("sampler is not configured")
         csv_path, raw_spec = resolve_check_modules_csv(core.config)
         if csv_path is not None:
-            core._logger.warning(
+            core._logger.info(
                 "Jarvis check: using fixed points from CSV -> %s (configured as %r)",
                 csv_path,
                 raw_spec,
@@ -85,14 +85,14 @@ class _ScanDriver:
                 rows=rows,
                 csv_fieldnames=fieldnames,
             )
-            core._logger.warning(
+            core._logger.info(
                 "Jarvis check: loaded %d fixed point(s) from CSV", len(samples)
             )
             return samples
 
         n_samples = check_modules_n_samples(core.config)
         method = sampling_method(core.config) or type(core.sampler).__name__
-        core._logger.warning(
+        core._logger.info(
             "Jarvis check: CSV not found (configured as %r); "
             "drawing %d smoke point(s) from Sampling.Method=%r",
             raw_spec or "(none)",
@@ -100,7 +100,7 @@ class _ScanDriver:
             method,
         )
         samples = core._sample_check_module_points_from_sampler(n_samples)
-        core._logger.warning(
+        core._logger.info(
             "Jarvis check: prepared %d sampler-drawn smoke point(s)", len(samples)
         )
         return samples
@@ -332,7 +332,7 @@ class _ScanDriver:
             wait_timeout = check_modules_timeout_sec(core.config)
         sample_root = core._resolve_sample_root()
         database_dir = core._resolve_database_dir()
-        core._logger.warning(
+        core._logger.info(
             "Start Jarvis check smoke (assembly-line test) "
             "workers=1 sample_root=%s database=%s layout=flat-uuid pack=off "
             "timeout_sec=%.1f",
@@ -361,7 +361,7 @@ class _ScanDriver:
         if verify_golden is not None:
             task_result_dir = str(core.info.get("task_result_dir") or os.getcwd())
             verify_check_modules_golden(task_result_dir=task_result_dir, golden=verify_golden)
-        core._logger.warning(
+        core._logger.info(
             "Jarvis check finished: submitted %d sample(s) "
             "(pipeline smoke only; "
             "inspect artifacts under %s)",
@@ -399,7 +399,7 @@ class _ScanDriver:
                     exc,
                 )
         if start_from > 0:
-            core._logger.warning(
+            core._logger.info(
                 "Jarvis check: next DATABASE/test sample index is %d",
                 start_from,
             )

@@ -132,8 +132,8 @@ class EnvironmentRequirementsTests(unittest.TestCase):
         with mock.patch("jarvishep2.environment_requirements.importlib_metadata.version", return_value="2.1"):
             core.check_environment_requirements()
 
-        core._logger.warning.assert_called_once()
-        message = core._logger.warning.call_args.args[1]
+        core._logger.info.assert_called_once()
+        message = core._logger.info.call_args.args[1]
         self.assertIn("Python                     | >=3.10", message)
         self.assertIn("PyPI·example", message)
         self.assertIn("Result                     | -", message)

@@ -12,16 +12,34 @@ from jarvishep2.archiver import ArchiverProcess, SimpleArchiver
 from jarvishep2.core import Jarvis2Core
 from jarvishep2.log_kv import PermilleProgress, format_duration
 from jarvishep2.mp_context import get_spawn_context
+from jarvishep2.monitoring.run_summary import build_run_summary, format_scan_progress
 
 
 class FormatDurationTests(unittest.TestCase):
+    def test_eta_counts_failed_points_and_excludes_restored_work(self):
+        config = {"Sampling": {"Method": "Random", "Bounds": {"point_number": 100}}}
+        stats = {"completed": 80, "failed": 10, "running": 2}
+        def progress():
+            return format_scan_progress(config, None, stats, elapsed=20, restored=80)
+        self.assertIn("completed=80 failed=10 running=2 total=100", progress())
+        self.assertIn("ETA=~00:00:20", progress())
+        stats["completed"] = 70
+        self.assertIn("ETA=n/a", progress())
+        stats["completed"] = 80
+        config["Sampling"]["selection"] = "x > 0"
+        self.assertNotIn("total=", progress())
+        self.assertIn("ETA=n/a", progress())
+        summary = build_run_summary(factory_metrics={"ok": 80, "restored_ok": 70}, start_epoch=0, end_epoch=20)
+        self.assertEqual(summary["samples_per_sec"], 0.5)
+        self.assertEqual(summary["avg_sample_sec"], 2)
+
     def test_shape(self) -> None:
         self.assertRegex(format_duration(0.192), r"^\d{2}:\d{2}:\d{2}\.\d{3}$")
         self.assertTrue(format_duration(0.0).startswith("00:00:00"))
 
 
 class PermilleProgressTests(unittest.TestCase):
-    def test_logs_each_new_permille_and_warns_on_percent(self) -> None:
+    def test_logs_each_new_permille_as_info(self) -> None:
         info: list[str] = []
         warn: list[str] = []
 
@@ -36,11 +54,12 @@ class PermilleProgressTests(unittest.TestCase):
         progress.update(0, force=True)
         progress.update(1)  # 1‰ → info
         progress.update(1)  # no-op same ‰
-        progress.update(10)  # 10‰ → warning (exact 1%)
+        progress.update(10)  # 10‰ → info
 
         self.assertTrue(any("0‰ of 0/1000 samples finished" in line for line in info))
         self.assertTrue(any("1‰ of 1/1000" in line for line in info))
-        self.assertTrue(any(line.startswith("10‰") for line in warn))
+        self.assertTrue(any(line.startswith("10‰") for line in info))
+        self.assertFalse(warn)
 
 
 class WaitForResultsProgressTests(unittest.TestCase):

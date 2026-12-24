@@ -118,8 +118,7 @@ def format_command_summary(
 class PermilleProgress:
     """Emit V1-style ‰ progress lines.
 
-    Default: INFO for each ‰ change, WARNING at exact 1% milestones (permille % 10 == 0).
-    Callers may lower both via ``level`` / ``milestone_level`` (e.g. archive drain → DEBUG).
+    Detailed sampler milestones go to files. Worker progress owns the console.
     """
 
     def __init__(
@@ -130,7 +129,7 @@ class PermilleProgress:
         label: str = "samples finished",
         t0: float | None = None,
         level: str = "info",
-        milestone_level: str | None = "warning",
+        milestone_level: str | None = None,
     ) -> None:
         self._logger = logger
         self.total = max(0, int(total))
@@ -174,7 +173,7 @@ class PermilleProgress:
             emit = getattr(self._logger, self._milestone_level, None) or self._logger.info
         else:
             emit = getattr(self._logger, self._level, None) or self._logger.info
-        emit(msg)
+        emit(msg, extra={"file_only": True})
         return True
 
 

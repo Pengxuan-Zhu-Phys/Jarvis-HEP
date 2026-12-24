@@ -147,8 +147,8 @@ class SamplerLoggingContractTests(unittest.TestCase):
                 start = f"Initializing the {method} Sampling"
                 ready = f"WorkerFactory is ready for {method} sampler"
                 result = f"{method} Sampler obtains 4 samples in "
-                self.assertEqual(levels.get(start), "WARNING")
-                self.assertEqual(levels.get(ready), "WARNING")
+                self.assertEqual(levels.get(start), "INFO")
+                self.assertEqual(levels.get(ready), "INFO")
                 self.assertTrue(
                     any(m.startswith(result) for m in messages if m in levels), messages
                 )

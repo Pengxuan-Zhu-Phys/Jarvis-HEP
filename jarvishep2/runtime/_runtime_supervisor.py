@@ -192,7 +192,7 @@ class _RuntimeSupervisor:
                     len(getattr(core.sampler, "_pending_uuids", ()) or ()),
                 )
         elif core._resume_policy == "resume":
-            core._logger.warning(
+            core._logger.info(
                 "Resume DATABASE reconciliation found prefix=%d, "
                 "completed=%d failed=%d, %d legacy UUID(s)",
                 core._persisted_index_prefix,
@@ -207,7 +207,7 @@ class _RuntimeSupervisor:
             if not bool(getattr(core.sampler, "uses_indexed_resume", False)):
                 core._import_sampler_checkpoint_state(core.sampler)
             ckpt = core.checkpoint_file()
-            core._logger.warning(
+            core._logger.info(
                 "Resume checkpoint path → %s (payload=%s)",
                 ckpt,
                 "yes" if core._resume_checkpoint_payload is not None else "MISSING",

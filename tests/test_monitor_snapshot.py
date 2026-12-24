@@ -90,6 +90,26 @@ class MonitorSnapshotTests(unittest.TestCase):
         factory._monitor.collect_latest_status()
         self.assertEqual(calls["count"], 0)
 
+    def test_slow_task_refreshes_running_count_at_ten_seconds_without_completion(self) -> None:
+        from jarvishep2.core import Jarvis2Core
+        from jarvishep2.redis_queue import SAMPLE_STATS
+
+        self.factory._core = Jarvis2Core()
+        self.factory._core._execution_started = True
+        self.factory.redis = queue = make_fakeredis_queue()
+        monitor = self.factory._monitor
+        with patch.object(monitor._logger, "info") as info:
+            monitor._snapshot = monitor.collect_latest_status()
+            queue.r.hset(SAMPLE_STATS, "running", 2)
+            monitor.collect_latest_status()
+            info.assert_not_called()
+            monitor._next_progress -= 10
+            monitor._snapshot = monitor.collect_latest_status()
+            monitor.collect_latest_status()
+            info.assert_called_once()
+            self.assertIn("running=2", info.call_args.args[0])
+            self.assertIn("ETA=n/a", info.call_args.args[0])
+
     def test_collect_latest_status_refreshes_sample_stats_on_op_count_bump(self) -> None:
         factory = self.factory
         queue = make_fakeredis_queue()

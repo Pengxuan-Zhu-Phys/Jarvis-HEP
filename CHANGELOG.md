@@ -4,6 +4,10 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Report completed, failed and running samples every 10 seconds. Estimate
+  remaining time only for known evaluation totals, using work since resume.
+  Keep proposal milestones in files and show one performance table. Limit
+  repeated failure examples per Worker and keep full diagnostics in the logs.
 - Show the Calculator module, exit code and final diagnostic in failure
   examples. Report result and log locations after a scan. Leave unmeasured
   evaluation times empty and label wall time per successful sample separately.

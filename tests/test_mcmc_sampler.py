@@ -586,11 +586,11 @@ class DistributorMCMCTests(unittest.TestCase):
                     any(line.startswith(f"{permille}‰ of {permille}/1000") for line in info_messages),
                     f"missing ToyMCMC info heartbeat for {permille}‰",
                 )
-            self.assertTrue(any(line.startswith("10‰ of 10/1000") for line in warning_messages))
-            self.assertFalse(any(line.startswith("10‰") for line in info_messages))
+            self.assertTrue(any(line.startswith("10‰ of 10/1000") for line in info_messages))
+            self.assertFalse(any(line.startswith("10‰") for line in warning_messages))
             registry.get(0).engine.iterations = 1000
             sampler._emit_progress()
-            self.assertTrue(any(line.startswith("1000‰ of 1000/1000") for line in warning_messages))
+            self.assertTrue(any(line.startswith("1000‰ of 1000/1000") for line in info_messages))
 
     def test_mcmc_family_progress_logs_initialization(self) -> None:
         methods = (
@@ -681,9 +681,9 @@ class DistributorMCMCTests(unittest.TestCase):
                 chain.engine.iterations = 5
             sampler._emit_progress()
             self.assertTrue(
-                any(line.startswith("10‰ of 10/1000") for line in warning_messages)
+                any(line.startswith("10‰ of 10/1000") for line in info_messages)
             )
-            self.assertFalse(any(line.startswith("10‰") for line in info_messages))
+            self.assertFalse(any(line.startswith("10‰") for line in warning_messages))
 
     def test_uuid_deterministic(self) -> None:
         a = mcmc_sample_uuid(method="DRAM", seed=1, chain_id=2, step=3, stage=0)

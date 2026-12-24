@@ -168,7 +168,7 @@ def _summary(data):
     return "\n".join([*lines, *data["findings"]])
 
 
-def show_result_hint(config, task, *, check):
+def show_result_hint(config, task, *, check, examples=None):
     """A best-effort CLI postscript cannot change the runtime outcome."""
     from jarvishep2.logging import scan_logs_dir
 
@@ -181,11 +181,18 @@ def show_result_hint(config, task, *, check):
     try:
         data = result_report(config, check=check, auto=True)
         if data is not None:
-            print(_summary(data), file=sys.stderr)
+            print(f"Archive quality -> {data['result_quality']}", file=sys.stderr)
+            for finding in data["findings"]:
+                print(finding, file=sys.stderr)
+            examples = examples or data["failure_examples"]
         else:
             print("Automatic quality check skipped for archives over 32 MiB.", file=sys.stderr)
     except Exception as exc:
         print(f"Archive quality unavailable ({exc}).", file=sys.stderr)
+    if examples:
+        print("Recent failure examples (counts from log excerpts)", file=sys.stderr)
+        for item in examples:
+            print(f"{item['occurrences']} × {item['message']} ({item['log_path']})", file=sys.stderr)
     print("Inspect archived results with " + shlex.join(argv), file=sys.stderr)
 
 

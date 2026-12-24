@@ -45,6 +45,8 @@ class _MonitorLoop:
         self._thread: threading.Thread | None = None
         self._running = False
         self._logger = get_jarvis_logger("factory.monitor")
+        self._progress_start = None
+        self._next_progress = 0.0
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._snapshot_lock:
@@ -52,6 +54,7 @@ class _MonitorLoop:
 
     def clear(self) -> None:
         self._last_op_counts.clear()
+        self._progress_start = None
         with self._snapshot_lock:
             self._snapshot = {}
 
@@ -172,16 +175,35 @@ class _MonitorLoop:
         )
         if managed and refresh_calc:
             self._next_pool_refresh = now + 0.1
+        core = factory._core
+        report = False
+        if (core is not None and core._execution_started and not core._interrupt_requested
+                and not core._shutdown_in_progress and not core._scan_completed):
+            now = time.monotonic()
+            if self._progress_start is None:
+                self._progress_start = now
+                self._next_progress = now + 10
+            if now >= self._next_progress:
+                report = True
+                self._next_progress = now + 10
         snap["sample_stats"] = self._carry_forward_section(
             prev,
             "sample_stats",
-            refresh=self._subsystem_refresh_needed(
+            # Claiming a slow task changes running without bumping op_count.
+            refresh=report or self._subsystem_refresh_needed(
                 "sample", op_counts, prev, "sample_stats"
             ),
             supplier=redis.fetch_sample_stats,
         )
 
         self._last_op_counts = dict(op_counts)
+        if report:
+            from jarvishep2.monitoring.run_summary import format_scan_progress
+
+            self._logger.info(format_scan_progress(
+                core.config, core.sampler, snap["sample_stats"], elapsed=now - self._progress_start,
+                restored=core._persisted_records_count if core._resume_policy == "resume" else 0,
+            ), extra={"screen": True})
         return snap
 
     def start(self, *, update_hz: float) -> None:

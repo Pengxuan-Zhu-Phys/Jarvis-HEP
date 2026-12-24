@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import math
 from collections import Counter
 from itertools import islice
 from pathlib import Path
+
+from jarvishep2.monitoring.run_summary import planned_points
 
 
 def database_dir(config, check):
@@ -31,26 +32,6 @@ def guard_fresh_run(core):
                     "and no matching checkpoint. Choose a new Scan.name or move the "
                     "previous results aside before starting a new scan."
                 )
-
-
-def planned_points(config, sampler=None):
-    """Candidate counts only. Never equate transitions or likelihood calls with rows."""
-    sampling = config.get("Sampling") or {}
-    method = sampling.get("Method")
-    try:
-        if method == "Random":
-            return int(sampling["Bounds"]["point_number"])
-        if method == "Grid" and sampling.get("Variables"):
-            return math.prod(int(v["distribution"]["parameters"]["num"]) for v in sampling["Variables"])
-        if method == "CSV":
-            # The sampler learns this during UUID validation or at EOF.
-            return getattr(sampler, "_row_count", None)
-        if method == "Bridson" and sampler is not None:
-            from jarvishep2.sampling.telemetry import sampler_status_snapshot
-            return sampler_status_snapshot(sampler)["progress"]["target"]
-    except (KeyError, TypeError, ValueError, OverflowError):
-        pass
-    return None
 
 
 def failure_examples(config):

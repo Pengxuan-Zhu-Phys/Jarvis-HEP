@@ -14,6 +14,7 @@ import functools
 import logging
 import os
 import queue
+import re
 import sys
 from datetime import datetime
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
@@ -51,6 +52,9 @@ _RECORD_SKIP_KEYS = frozenset(
         # Bound context / V1 presentation keys (not dumped as trailing kv).
         "Jarvis",
         "to_console",
+        "screen",
+        "file_only",
+        "sample_failure",
         "_log_domain",
         "raw",
         "colorize",
@@ -569,7 +573,32 @@ def _resolve_level(level: str | int) -> int:
 class _ConsoleHandler(logging.StreamHandler):
     """A host or test runner can replace and close its stderr between scans."""
 
+    def __init__(self, level: int) -> None:
+        super().__init__(sys.stderr)
+        self._threshold = level
+        self._examples: set[str] = set()
+        self.setLevel(logging.INFO if level == logging.WARNING else level)
+
     def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "file_only", False):
+            return
+        if record.levelno < self._threshold and not getattr(record, "screen", False):
+            return
+        if getattr(record, "sample_failure", False) and self._threshold > logging.DEBUG:
+            from jarvishep2.log_kv import sample_failure_summary
+
+            # One example per cause, at most four per Worker. Never edit the
+            # original record shared with file handlers.
+            if len(self._examples) >= 4:
+                return
+            message = sample_failure_summary(record.getMessage().splitlines()[1:])
+            header, _, detail = message.partition("stderr=")
+            key = header + re.sub(r"\d+(?:\.\d+)?", "#", detail)
+            if key in self._examples:
+                return
+            self._examples.add(key)
+            record = copy.copy(record)
+            record.msg, record.args = "Sample failed -> " + message, ()
         if self.stream is None or getattr(self.stream, "closed", False):
             current = sys.stderr
             if current is None or getattr(current, "closed", False):
@@ -582,8 +611,7 @@ class _ConsoleHandler(logging.StreamHandler):
 
 
 def _make_console_handler(*, level: int, style: Mapping[str, Any] | None = None) -> logging.Handler:
-    stream = _ConsoleHandler(sys.stderr)
-    stream.setLevel(level)
+    stream = _ConsoleHandler(level)
     stream.setFormatter(
         JarvisContextFormatter(
             colorize=True, style=style, show_traceback=level <= logging.DEBUG

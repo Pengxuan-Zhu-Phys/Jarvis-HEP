@@ -442,7 +442,7 @@ class MCMCBaseSampler(FeedbackSampler):
         )
 
     def _emit_progress(self) -> None:
-        """Emit one INFO line per ‰ and WARNING at every whole percent."""
+        """Record transition milestones in the sampler log."""
         self._ensure_progress()
         assert self._submit_progress is not None
         self._submit_progress.update(
@@ -1336,7 +1336,7 @@ class MCMCBaseSampler(FeedbackSampler):
                 if written and self._summary is not None:
                     self._summary["diagnostics"] = written
                 for key, path in written.items():
-                    self._logger.warning("%s diagnostics (%s) saved to %s", self.method, key, path)
+                    self._logger.info("%s diagnostics (%s) saved to %s", self.method, key, path, extra={"screen": True})
         except Exception as exc:
             self._logger.warning(
                 "%s diagnostics were not written -> %s", self.method, exc, exc_info=True

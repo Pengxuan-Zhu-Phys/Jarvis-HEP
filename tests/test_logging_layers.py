@@ -72,15 +72,29 @@ class TopLevelLoggingTests(unittest.TestCase):
             # V1-style timestamp: MM-DD HH:mm:ss.SSS
             self.assertRegex(text, r"\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}")
 
-    def test_default_console_level_is_warning(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            setup_jarvis_logging(log_dir=tmpdir, role="worker", console=True, use_queue=False)
-            logger = logging.getLogger(JARVIS_HEP_LOG_DOMAIN)
-            console_handlers = [
-                handler for handler in logger.handlers if isinstance(handler, logging.StreamHandler)
-            ]
-            self.assertTrue(console_handlers)
-            self.assertEqual(console_handlers[0].level, logging.WARNING)
+    def test_default_console_shows_selected_info_and_bounded_failure_examples(self):
+        with tempfile.TemporaryDirectory() as tmpdir, redirect_stderr(io.StringIO()) as stream:
+            path = setup_jarvis_logging(log_dir=tmpdir, role="worker", console=True, use_queue=True)
+            logger = get_jarvis_logger("worker")
+            logger.info("quiet detail")
+            logger.info("Worker ready", extra={"screen": True})
+            logger.warning("real warning")
+            for i in range(20):
+                logger.error("sample failed ->\nCommand failed [execution#%d]\n  rc=2 timeout=False"
+                             "\n  module=Fit pack_id=001\n  stderr=bad mass %d", i, i,
+                             extra={"sample_failure": True})
+            for i in range(10):
+                logger.error("sample failed ->\nother failure %d", i, extra={"sample_failure": True})
+            shutdown_jarvis_logging()
+            screen = stream.getvalue()
+            self.assertIn("[INFO]", screen)
+            self.assertIn("Worker ready", screen)
+            self.assertIn("real warning", screen)
+            self.assertNotIn("quiet detail", screen)
+            self.assertNotIn("screen=True", screen)
+            self.assertEqual(screen.count("bad mass"), 1)
+            self.assertEqual(screen.count("Sample failed ->"), 4)
+            self.assertEqual(Path(path).read_text().count("sample failed ->"), 30)
 
     def test_v1_style_formatter_raw_and_module_bind(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -577,7 +591,8 @@ class ModuleLabelColorTests(unittest.TestCase):
 
         record = logging.LogRecord(logger_name, logging.WARNING, __file__, 1, "hello", None, None)
         record.jarvis_module = module
-        with mock.patch("sys.stderr.isatty", return_value=True):
+        with mock.patch("sys.stderr.isatty", return_value=True), mock.patch.dict(os.environ):
+            os.environ.pop("NO_COLOR", None)
             text = JarvisContextFormatter(colorize=True).format(record)
         start = text.index("\033[38;2;")
         return text[start : text.index("m", start) + 1]

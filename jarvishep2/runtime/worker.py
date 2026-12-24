@@ -825,12 +825,12 @@ class Worker(Process):
             sample_config["bucket_name"] = payload["bucket_name"]
         if task.get("_retry_count") and self._claimed_task is task:
             sample_config["_worker_retry"] = True
-        # Sample detail is terminal-visible at ERROR for normal runs and at
-        # DEBUG for ``check`` (which propagates console_level=DEBUG).
+        # The Worker reports each failure. Forward the duplicate per-Sample
+        # transcript to the console only for explicit debug sessions.
         sample_config.setdefault("_sample_worker_id", self.worker_id)
         sample_config.setdefault(
             "sample_log_to_console",
-            not bool(self.worker_config.get("log_silence", False)),
+            str(self.worker_config.get("console_level") or "").upper() == "DEBUG",
         )
         sample_config.setdefault(
             "sample_log_silence",
@@ -856,7 +856,8 @@ class Worker(Process):
             sample.log_failure_traceback(exc)
             # Multi-line command failures embed cwd/cmd/stderr; keep them intact.
             # Other errors carry their traceback to the worker log file.
-            top.error("sample failed ->\n%s", exc, exc_info=not is_expected_failure(exc))
+            top.error("sample failed ->\n%s", exc, exc_info=not is_expected_failure(exc),
+                      extra={"sample_failure": True})
         finally:
             if getattr(self, "_management_unresolved", False):
                 # Leave inflight and scratch intact until recovery proves writer exit.

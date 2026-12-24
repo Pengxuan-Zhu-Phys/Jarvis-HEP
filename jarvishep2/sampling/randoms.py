@@ -102,7 +102,7 @@ class RandomS(CompletionSampler):
         return None
 
     def _emit_progress(self) -> None:
-        """Log every new 1‰ of the configured draws; warn at whole percents."""
+        """Log every new 1‰ of the configured draws to the sampler file."""
         if self._submit_progress is None:
             self._submit_progress = PermilleProgress(
                 self._logger,

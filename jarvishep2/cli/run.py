@@ -33,9 +33,8 @@ def _log_outcome(outcome: RunOutcome) -> str:
         f"{ncall_bit} "
         f"exit={outcome.exit_code}"
     )
-    log = logger.warning if outcome.exit_code else logger.info
-    log(summary)
-    if outcome.error:
+    logger.info(summary)
+    if outcome.error and outcome.status != "interrupted":
         logger.error(
             "RunOutcome error_type=%s error=%s",
             outcome.error_type,
@@ -346,7 +345,7 @@ def dispatch_run(
                 count = int(outcome or 0)
                 outcome = RunOutcome(submitted=count, completed=count,
                                      status="success" if count > 0 else "failed")
-            summary = _log_outcome(outcome)
+            _log_outcome(outcome)
             try:
                 details.update(save_execution(core, outcome, check_modules))
             except OSError as exc:
@@ -389,9 +388,7 @@ def dispatch_run(
         print(json.dumps(payload, allow_nan=False))
         return outcome.exit_code
 
-    if not silence and not outcome.exit_code and console_level == "WARNING":
-        print(summary, file=sys.stderr)
     if not silence and outcome.archived and isinstance(getattr(core, "config", None), dict):
         from jarvishep2.cli.agent_results import show_result_hint
-        show_result_hint(core.config, task_yaml, check=check_modules)
+        show_result_hint(core.config, task_yaml, check=check_modules, examples=details.get("failure_examples"))
     return int(outcome.exit_code)

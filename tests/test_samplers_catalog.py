@@ -317,12 +317,7 @@ class GridSamplerUnitTests(unittest.TestCase):
         self.assertTrue(progress_lines, "expected Grid submit progress heartbeats")
         self.assertTrue(any(line.startswith("0‰ of 0/100") for line in progress_lines))
         self.assertGreaterEqual(len(progress_lines), 2)
-        for line in warning_messages:
-            if "‰ of" not in line:
-                continue
-            permille = int(line.split("‰", 1)[0])
-            self.assertGreater(permille, 0)
-            self.assertEqual(permille % 10, 0)
+        self.assertFalse(any("‰ of" in line for line in warning_messages))
 
 class BridsonSamplerUnitTests(unittest.TestCase):
     def test_format_duration_matches_v1_shape(self) -> None:
@@ -523,12 +518,7 @@ class BridsonSamplerUnitTests(unittest.TestCase):
         self.assertTrue(progress_lines, "expected Bridson submit progress heartbeats")
         self.assertTrue(any(line.startswith("0‰ of") for line in progress_lines))
         self.assertGreaterEqual(len(progress_lines), 2)
-        # 1% milestones use warning level when they appear.
-        warning_progress = [line for line in warning_messages if "‰ of" in line]
-        for line in warning_progress:
-            permille = int(line.split("‰", 1)[0])
-            self.assertEqual(permille % 10, 0)
-            self.assertGreater(permille, 0)
+        self.assertFalse(any("‰ of" in line for line in warning_messages))
 
     def test_checkpoint_roundtrip_restores_grid_cursor(self) -> None:
         sampler = Bridson()
@@ -590,7 +580,7 @@ class RandomSamplerProgressTests(unittest.TestCase):
             },
         }
 
-    def test_logs_each_permille_and_warns_at_each_percent(self) -> None:
+    def test_logs_each_permille_as_info(self) -> None:
         sampler = RandomS()
         sampler.set_config(self._config())
         info_messages: list[str] = []
@@ -613,8 +603,8 @@ class RandomSamplerProgressTests(unittest.TestCase):
                 any(line.startswith(f"{permille}‰ of {permille}/1000") for line in info_messages),
                 f"missing info heartbeat for {permille}‰",
             )
-        self.assertTrue(any(line.startswith("10‰ of 10/1000") for line in warning_messages))
-        self.assertFalse(any(line.startswith("10‰") for line in info_messages))
+        self.assertTrue(any(line.startswith("10‰ of 10/1000") for line in info_messages))
+        self.assertFalse(any(line.startswith("10‰") for line in warning_messages))
 
 class StatelessDistributedRunTests(unittest.TestCase):
     def setUp(self) -> None:

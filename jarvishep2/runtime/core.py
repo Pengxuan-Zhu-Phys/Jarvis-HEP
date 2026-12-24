@@ -142,6 +142,8 @@ class Jarvis2Core:
         self._persisted_failed_count = 0
         self._managed_redis: ManagedRedisServer | None = None
         self._shutdown_done = False
+        self._shutdown_in_progress = False
+        self._scan_completed = False
         self._execution_started = False
         # Captured after Archiver.stop() so the final CLI RunOutcome can use
         # the post-flush count rather than the pre-shutdown snapshot.
@@ -234,8 +236,8 @@ class Jarvis2Core:
         self._logger = get_jarvis_logger("core")
         try:
             color = sys.stderr.isatty() and "NO_COLOR" not in os.environ
-            self._logger.warning("\n" + render_logo_with_version(color=color))
-            self._logger.warning("Jarvis-HEP V2 logging system initialized successfully!")
+            self._logger.info("\n" + render_logo_with_version(color=color), extra={"screen": True})
+            self._logger.info("Jarvis-HEP V2 logging system initialized successfully!", extra={"screen": True})
             self._logger.info(
                 "component logs under %s "
                 "(core.log, factory.log, sampler.log, archiver.log, "
@@ -448,9 +450,7 @@ class Jarvis2Core:
             self._logger.error("\n%s", "\n".join(lines))
             raise EnvironmentRequirementError(report)
         lines.append(format_check("Result", "-", "-", "PASS"))
-        # Use warning so the complete one-record summary is visible at V2's
-        # default terminal threshold; it is one logging call, not one per check.
-        self._logger.warning("\n%s", "\n".join(lines))
+        self._logger.info("\n%s", "\n".join(lines), extra={"screen": True})
 
     def load_task_yaml(
         self,
@@ -546,8 +546,8 @@ class Jarvis2Core:
                 logger.warning("  [%s] %s: %s", item.code, item.path, item.message)
             return
 
-        logger.warning(
-            "Config validation successful. The task YAML meets the V2 contract."
+        logger.info(
+            "Config validation successful. The task YAML meets the V2 contract.", extra={"screen": True}
         )
         for item in report.notes():
             logger.info("  [%s] %s: %s", item.code, item.path, item.message)
@@ -998,23 +998,10 @@ class Jarvis2Core:
             # failure / interrupt still skip with an explicit reason.
             if not self._interrupt_requested:
                 if is_check:
-                    self._logger.warning(
-                        "Jarvis check smoke complete (submitted=%d); "
-                        "skipping nested result CSV export and plot scenes",
-                        submitted,
-                    )
+                    self._logger.info("Jarvis check skips nested result CSV export and plot scenes")
                 elif outcome.ok or outcome.status == "partial_failure":
                     if outcome.status == "partial_failure":
-                        total = max(1, outcome.completed + outcome.failed)
-                        fail_pct = 100.0 * outcome.failed / total
-                        self._logger.warning(
-                            "Scan finished with partial_failure "
-                            "(completed=%d failed=%d, %.1f%% failed); "
-                            "emitting nested CSV / plot scenes from surviving samples",
-                            outcome.completed,
-                            outcome.failed,
-                            fail_pct,
-                        )
+                        self._logger.warning("Some samples failed. Exporting results from surviving samples.")
                     self._finalize_nested_result_csv()
                     self._emit_plot_scenes()
                 else:
@@ -1422,6 +1409,8 @@ class Jarvis2Core:
             or os.getcwd()
         )
         metrics = dict(self.factory.get_run_metrics())
+        if self._resume_policy == "resume":
+            metrics["restored_ok"] = self._persisted_records_count - self._persisted_failed_count
         started = metrics.pop("run_started_at", None)
         scan = self.config.get("Scan") or {}
         scan_name = scan.get("name") if isinstance(scan, Mapping) else None
@@ -1471,7 +1460,7 @@ class Jarvis2Core:
         paths = RunSummaryRenderer().write_outputs(summary, task_result_dir)
         try:
             # End-of-scan performance block in the main Jarvis-HEP log / console.
-            self._logger.warning("\n" + format_scan_performance_log(summary).rstrip())
+            self._logger.info("\n" + format_scan_performance_log(summary).rstrip(), extra={"screen": True})
             self._logger.info(
                 "run_summary written -> json=%s csv=%s txt=%s",
                 paths.get("json"),
