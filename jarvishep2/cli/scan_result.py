@@ -56,11 +56,11 @@ def planned_points(config, sampler=None):
 def failure_examples(config):
     """Bound both I/O and distinct messages, even for a scan with millions of failures."""
     from jarvishep2.logging import scan_logs_dir
+    from jarvishep2.log_kv import sample_failure_summary
 
     logs = Path(scan_logs_dir(config["task_root"], config["scan_name"]))
     counts = Counter()
     sources = {}
-    # The failure message is the first line after the Worker's error header.
     for path in [logs / "factory.log", *islice(logs.glob("worker-*.log"), 16)]:
         try:
             with path.open("rb") as stream:
@@ -70,7 +70,7 @@ def failure_examples(config):
             continue
         for i, line in enumerate(lines):
             if line.strip() == "sample failed ->" and i + 1 < len(lines):
-                message = lines[i + 1].strip()[:320]
+                message = sample_failure_summary(lines[i + 1:i + 10])
             elif line.startswith("Sample retries exhausted ->"):
                 message = "Worker retries exhausted"
             else:

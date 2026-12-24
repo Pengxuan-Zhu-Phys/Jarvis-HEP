@@ -168,6 +168,32 @@ def test_interrupted_and_stale_outcomes(task, tmp_path, capsys):
     assert stale["execution_status"] == "incomplete" and not stale["run_id"]
 
 
+def test_command_failure_summary_and_result_paths(task, tmp_path, capsys):
+    from jarvishep2.calculators.calculator import CalculatorModule
+
+    root = archive(tmp_path, 4, failed=True)
+    (root / "samples.csv").touch()
+    worker = tmp_path / "logs" / "cli-probe" / "worker-00.log"
+    worker.parent.mkdir(parents=True)
+    module = SimpleNamespace(name="Higgs", PackID="001")
+    result = SimpleNamespace(returncode=3, stderr_tail="x" * 600 + "\ntachyonic Higgs at a=191.73\n")
+    with worker.open("w") as output:
+        for index in range(4):
+            error = CalculatorModule._format_command_failure(
+                module, stage="execution", command_index=index, cmd_text="./run", cwd="/tmp", result=result,
+            )
+            print("sample failed ->", error, sep="\n", file=output)
+    report = invoke(capsys, 1, "agent", "results", task)
+    example, = report["failure_examples"]
+    assert example["occurrences"] == 4
+    assert example["message"] == "Command failed module=Higgs rc=3 stderr=tachyonic Higgs at a=191.73"
+    from jarvishep2.cli.agent_results import show_result_hint
+    show_result_hint({"task_root": str(tmp_path), "scan_name": "cli-probe",
+                      "task_result_dir": str(root.parent)}, task, check=False)
+    output = capsys.readouterr().err
+    assert f"Results -> {root / 'samples.csv'}" in output and f"Logs -> {worker.parent}" in output
+
+
 def test_failure_examples_and_read_only_reports(task, tmp_path, capsys):
     root = archive(tmp_path, 4, failed=True)
     worker = tmp_path / "logs" / "cli-probe" / "worker-00.log"

@@ -55,6 +55,32 @@ def format_duration(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
 
 
+def sample_failure_summary(lines: list[str]) -> str:
+    """Read one Worker failure block, excluding point-specific paths and indices."""
+    first = lines[0].strip() if lines else ""
+    if not first.startswith("Command failed ["):
+        return first[:320]
+    fields = {}
+    for line in lines[1:]:
+        if not line.startswith("  "):
+            break
+        key, _, value = line.strip().partition("=")
+        if key == "rc":
+            fields["rc"] = value.partition(" ")[0]
+            if "timeout=True" in value:
+                fields["timeout"] = "True"
+        elif key == "module":
+            fields["module"] = value.partition(" pack_id=")[0]
+        elif key in ("stderr", "stdout"):
+            fields[key] = value[-240:]
+            break
+    if "module" not in fields or "rc" not in fields:
+        return first[:320]
+    return "Command failed " + " ".join(
+        f"{key}={fields[key]}" for key in ("module", "rc", "timeout", "stderr", "stdout") if key in fields
+    )
+
+
 def format_command_header(command: str, cwd: str | None, *, stage: str) -> str:
     stage_label = {
         "install": "installation",

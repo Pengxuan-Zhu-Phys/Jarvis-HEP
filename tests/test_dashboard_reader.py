@@ -159,7 +159,8 @@ class DashboardReaderTests(unittest.TestCase):
         self.assertAlmostEqual(float(summary["samples_per_sec"]), 0.05)
         self.assertAlmostEqual(float(summary["samples_per_min"]), 3.0)
         self.assertAlmostEqual(float(summary["avg_sample_sec"]), 20.0)
-        self.assertAlmostEqual(float(summary["avg_point_eval_sec"]), 20.0)
+        self.assertIsNone(summary["avg_point_eval_sec"])
+        self.assertIsNone(summary["median_point_eval_sec"])
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = RunSummaryRenderer().write_outputs(summary, tmpdir)
             self.assertTrue(os.path.exists(paths["json"]))
@@ -169,6 +170,14 @@ class DashboardReaderTests(unittest.TestCase):
                 text = handle.read()
             self.assertIn("[Scan Performance]", text)
             self.assertIn("samples / sec", text)
+            self.assertNotIn("avg eval (sec)", text)
+            self.assertNotIn("median eval (sec)", text)
+
+    def test_eval_statistics_use_measured_durations_only(self) -> None:
+        summary = build_run_summary(factory_metrics={"ok": 3, "completed_durations_sec": [1, 1, 4]})
+        self.assertEqual(summary["avg_point_eval_sec"], 2)
+        self.assertEqual(summary["median_point_eval_sec"], 1)
+        self.assertIn("median eval (sec)", RunSummaryRenderer().render(summary))
 
 
 class ClientMonitorTests(unittest.TestCase):

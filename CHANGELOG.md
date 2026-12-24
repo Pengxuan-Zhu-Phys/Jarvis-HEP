@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Show the Calculator module, exit code and final diagnostic in failure
+  examples. Report result and log locations after a scan. Leave unmeasured
+  evaluation times empty and label wall time per successful sample separately.
 - Centralize reserved variable names in `card/reserved_variables.yaml`.
   Validate archive, likelihood, MCMC, nuisance and feedback fields in
   context. Report conflicting names together with paths and rename guidance

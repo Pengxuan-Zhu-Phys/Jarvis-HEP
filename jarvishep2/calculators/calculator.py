@@ -401,19 +401,15 @@ class CalculatorModule:
             f"  cwd={cwd}",
             f"  cmd={cmd_text}",
         ]
-        stderr_tail = str(getattr(result, "stderr_tail", "") or "").strip()
-        if stderr_tail:
-            # Keep one logical line so worker two-column logs stay greppable.
-            stderr_one = " ".join(stderr_tail.split())
-            if len(stderr_one) > 400:
-                stderr_one = stderr_one[:397] + "..."
-            lines.append(f"  stderr={stderr_one}")
-        stdout_tail = str(getattr(result, "stdout_tail", "") or "").strip()
-        if stdout_tail and not stderr_tail:
-            stdout_one = " ".join(stdout_tail.split())
-            if len(stdout_one) > 400:
-                stdout_one = stdout_one[:397] + "..."
-            lines.append(f"  stdout={stdout_one}")
+        for stream in ("stderr", "stdout"):
+            tail = str(getattr(result, stream + "_tail", "") or "").strip()
+            if tail:
+                # Keep the final diagnostic intact even after a long preamble.
+                parts = tail.splitlines()
+                if len(parts) > 1:
+                    lines.append(f"  {stream}_context={' '.join(parts[:-1])[-400:]}")
+                lines.append(f"  {stream}={parts[-1].strip()[-400:]}")
+                break
         return "\n".join(lines)
 
     def _run_stage_commands(self, commands: list[Mapping[str, Any]], stage: str) -> None:

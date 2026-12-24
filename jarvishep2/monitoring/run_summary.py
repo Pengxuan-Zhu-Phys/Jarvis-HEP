@@ -32,7 +32,7 @@ RUN_SUMMARY_FIELD_ORDER: tuple[str, ...] = (
     "mean_active_workers",
     # Amortized wall time per finished sample (wall_time / finished).
     "avg_sample_sec",
-    # Optional true per-sample timers when Workers report durations; else = avg_sample_sec.
+    # Optional true per-sample timers. Missing measurements stay null.
     "avg_point_eval_sec",
     "median_point_eval_sec",
     "time_in_external_tools_sec",
@@ -148,13 +148,6 @@ def build_run_summary(
     samples_per_sec = _safe_div(total_points_finished, wall_time_sec)
     samples_per_min = _safe_div(total_points_finished * 60.0, wall_time_sec)
     avg_sample_sec = _safe_div(wall_time_sec, total_points_finished)
-    avg_from_timers = _mean(completed_durations_sec)
-    median_from_timers = _median(completed_durations_sec)
-    # Prefer real per-sample timers; otherwise fall back to amortized wall time.
-    avg_point_eval_sec = avg_from_timers if avg_from_timers is not None else avg_sample_sec
-    median_point_eval_sec = (
-        median_from_timers if median_from_timers is not None else avg_sample_sec
-    )
 
     summary = {
         "run_id": str(run_id or metrics.get("run_id") or "jarvis2-run"),
@@ -178,8 +171,8 @@ def build_run_summary(
         "peak_active_workers": _coerce_int(metrics.get("peak_active_workers")),
         "mean_active_workers": _coerce_float(metrics.get("mean_active_workers")),
         "avg_sample_sec": avg_sample_sec,
-        "avg_point_eval_sec": avg_point_eval_sec,
-        "median_point_eval_sec": median_point_eval_sec,
+        "avg_point_eval_sec": _mean(completed_durations_sec),
+        "median_point_eval_sec": _median(completed_durations_sec),
         "time_in_external_tools_sec": external_tool_time_sec,
         "time_in_framework_sec": time_in_framework_sec,
         "framework_overhead_fraction": framework_overhead_fraction,
@@ -235,11 +228,12 @@ def format_scan_performance_log(summary: Mapping[str, Any]) -> str:
             ("wall time (sec)", _fmt(summary.get("wall_time_sec"), digits=3)),
             ("samples / sec", _fmt(summary.get("samples_per_sec"), digits=4)),
             ("samples / min", _fmt(summary.get("samples_per_min"), digits=2)),
-            ("avg sample (sec)", _fmt(summary.get("avg_sample_sec"), digits=4)),
-            ("avg eval (sec)", _fmt(summary.get("avg_point_eval_sec"), digits=4)),
-            ("median eval (sec)", _fmt(summary.get("median_point_eval_sec"), digits=4)),
+            ("wall sec / successful sample", _fmt(summary.get("avg_sample_sec"), digits=4)),
         ]
     )
+    for key, label in (("avg_point_eval_sec", "avg eval"), ("median_point_eval_sec", "median eval")):
+        if summary.get(key) is not None:
+            rows.append((f"{label} (sec)", _fmt(summary[key])))
     from jarvishep2.log_kv import format_two_column_log
 
     return format_two_column_log("[Scan Performance]", rows)
