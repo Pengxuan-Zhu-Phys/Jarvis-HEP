@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Report a `ValueError` during scan or check execution as a runtime failure
+  (exit 1), with a traceback in text mode. Preflight errors still return 2.
 - Verify resumed scans against the cumulative `archived_total` in
   `run_outcome.json` and `run --json`. Keep the existing `archived` count.
 - Use the CSV sampler's existing row count for the CLI plan when known.

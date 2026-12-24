@@ -142,6 +142,7 @@ class Jarvis2Core:
         self._persisted_failed_count = 0
         self._managed_redis: ManagedRedisServer | None = None
         self._shutdown_done = False
+        self._execution_started = False
         # Captured after Archiver.stop() so the final CLI RunOutcome can use
         # the post-flush count rather than the pre-shutdown snapshot.
         self._final_archived_records: int | None = None
@@ -949,6 +950,7 @@ class Jarvis2Core:
             self._apply_check_modules_runtime_policy()
         try:
             self.bootstrap_distributed_runtime()
+            self._execution_started = True
             method = sampling_method(self.config)
             if is_check:
                 submitted = self.run_check_modules(

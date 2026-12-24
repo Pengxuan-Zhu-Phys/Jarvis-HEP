@@ -58,6 +58,31 @@ def test_cli_usage_errors(task, capsys):
     assert "\x1b[" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("command", "step"), [
+    ("run", "run_distributed_scan"), ("check", "run_check_modules"),
+])
+def test_runtime_value_error_is_not_usage(task, capsys, command, step):
+    from jarvishep2.core import Jarvis2Core
+
+    with (patch.object(Jarvis2Core, "bootstrap_distributed_runtime"),
+          patch.object(Jarvis2Core, "shutdown"),
+          patch.object(Jarvis2Core, step, side_effect=ValueError("injected scan fault"))):
+        data = invoke(capsys, 1, command, task)
+        assert data["exit_code"] == 1 and data["status"] == "error"
+        assert data["error"] == {"type": "ValueError", "message": "injected scan fault"}
+        assert data["finished_normally"] is False
+        assert main([command, task]) == 1
+        stderr = capsys.readouterr().err
+        assert "Traceback" in stderr and "ValueError: injected scan fault" in stderr
+
+
+def test_refused_resume_is_still_usage(task, capsys):
+    with patch("jarvishep2.core.Jarvis2Core.prepare_resume",
+               side_effect=ValueError("checkpoint scan or evaluation workflow differs")):
+        result = invoke(capsys, 2, "run", task, "--resume")
+        assert result["exit_code"] == 2 and "checkpoint" in result["error"]["message"]
+
+
 def test_no_fresh_append_but_keep_check_and_resume(task, tmp_path, capsys):
     root = archive(tmp_path, 2, shard="samples.0001.hdf5")
     old = (root / "samples.0001.hdf5").read_bytes()

@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import sys
+import traceback
 
 from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.operas_units import UnitBridgeError
@@ -307,6 +308,7 @@ def dispatch_run(
     from jarvishep2.task_config import TaskCardLoadError
 
     command = "check" if check_modules else "run"
+    core = None
     details = {"command": command, "task_yaml": task_yaml}
     if debug:
         console_level = "DEBUG"
@@ -350,9 +352,14 @@ def dispatch_run(
                 get_jarvis_logger("core").warning("Cannot save CLI execution outcome -> %s", exc)
                 details["warning"] = str(exc)
     except (Exception, KeyboardInterrupt) as exc:
-        usage = isinstance(exc, (ValueError, NotImplementedError, SamplerRegistryPreflightError))
+        # Resume and environment checks still run inside core.run(), before sampling.
+        usage = isinstance(exc, (NotImplementedError, SamplerRegistryPreflightError)) or (
+            isinstance(exc, ValueError) and (core is None or not core._execution_started)
+        )
         if not as_json:
-            if isinstance(exc, TaskCardLoadError):
+            if isinstance(exc, ValueError) and not usage:
+                traceback.print_exc()
+            elif isinstance(exc, TaskCardLoadError):
                 _emit_load_diagnostic(
                     task_yaml=task_yaml, code=exc.code, message=str(exc),
                     suggestion=exc.suggestion, example=exc.example, as_json=False,

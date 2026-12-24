@@ -405,6 +405,9 @@ escalate to SIGKILL. Add `--no-force` to allow only SIGTERM. Refusing a stop
 returns 2. Verify termination before restarting. A forced stop can leave no
 final JSON or usable checkpoint.
 
+Usage and configuration errors before execution return 2. A runtime
+failure returns 1. For an unexpected `ValueError` during a scan or check,
+the terminal shows the traceback and JSON reports the error type and message.
 An interrupted run returns 130. Preserve the stopped scan, then use
 `Jarvis run TASK.yaml --resume --json` with its matching checkpoint.
 When a short scan has results but no checkpoint, choose a new `Scan.name`
