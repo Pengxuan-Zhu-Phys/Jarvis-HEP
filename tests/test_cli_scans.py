@@ -201,6 +201,37 @@ def test_expression_source_warning_and_strict_validation(task, capsys):
     assert any(i["code"] == "JV2-EXP-002" and i["level"] == "error" for i in strict["issues"])
 
 
+def test_energy_constant_is_not_a_sample_name(task, tmp_path, capsys):
+    card = yaml.safe_load(Path(task).read_text())
+    card["Sampling"]["Variables"][0]["name"] = "E"
+    card["Operas"]["Modules"][0]["input"][0]["expression"] = "E"
+    card["Sampling"]["LogLikelihood"][0]["expression"] = "-E/100"
+    Path(task).write_text(yaml.safe_dump(card))
+    error = invoke(capsys, 2, "validate", task)["issues"][0]
+    assert error["code"] == "JV2-VAR-014" and error["path"] == "Sampling.Variables[0].name"
+    assert "'E'" in error["message"] and "rename" in error["suggestion"].lower()
+    with patch("jarvishep2.core.Jarvis2Core.bootstrap_distributed_runtime") as start:
+        for cmd in ("run", "check"):
+            data = invoke(capsys, 2, cmd, task)
+            assert "JV2-VAR-014" in data["error"]["message"]
+        start.assert_not_called()
+    assert not (tmp_path / "outputs").exists()
+
+
+def test_csv_only_reserves_selected_parameters(task, tmp_path, capsys):
+    card = yaml.safe_load(Path(task).read_text())
+    bounds = {"path": "energy.csv"}
+    card["Sampling"] = {"Method": "CSV", "Bounds": bounds}
+    (tmp_path / "energy.csv").write_text("E,x,y\n125,1,2\n")
+    for controls, expected in [({}, 2), ({"variables": ["E", "x", "y"]}, 2),
+                               ({"variables": ["x", "y"]}, 0), ({"uuid_column": "E"}, 0)]:
+        card["Sampling"]["Bounds"] = {**bounds, **controls}
+        Path(task).write_text(yaml.safe_dump(card))
+        result = invoke(capsys, expected, "validate", task)
+        if expected:
+            assert result["issues"][0]["code"] == "JV2-VAR-014"
+
+
 def test_declared_expression_bindings_and_csv_headers(task, tmp_path, capsys):
     card = yaml.safe_load(Path(task).read_text())
     card["Sampling"]["Mapper"] = [{"name": "phase", "expression": "Pi * x"}]

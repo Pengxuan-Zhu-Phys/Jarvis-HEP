@@ -178,6 +178,11 @@ A task card is the YAML file that describes one scan. Every Jarvis command
 - To test your calculators on a few points before a full scan, use
   `Jarvis check TASK.yaml`.
 
+Sample names cannot shadow expression constants such as `E`, `pi`, `Pi`,
+`PI`, `Inf` or `I`. Use `energy` and write `-energy/100` for a sampled
+energy. An external field called `E` can still be read with an output
+binding such as `{name: energy, entry: E}`.
+
 `LibDeps` builds shared libraries before the scan starts. The default build
 directory is `deps/build/`, with one installation log per library under
 `deps/build/logs/`. Set `LibDeps.path` to use a different build directory.

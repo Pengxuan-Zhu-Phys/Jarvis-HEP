@@ -119,6 +119,7 @@ _CODE_INDEX: dict[str, dict[str, Any]] = {
     "JV2-VAR-011": {"kind": "yaml", "path": "Sampling.Variables"},
     "JV2-VAR-012": {"kind": "yaml", "path": "Sampling.Variables"},
     "JV2-VAR-013": {"kind": "yaml"},
+    "JV2-VAR-014": {"kind": "yaml"},
     "JV2-VAR-020": {"kind": "yaml", "path": "Sampling.Variables"},
     "JV2-VAR-021": {"kind": "yaml", "path": "Sampling.Variables"},
     "JV2-VAR-030": {"kind": "yaml", "path": "Sampling.Variables"},

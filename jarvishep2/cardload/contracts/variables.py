@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import csv
 import math
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from jarvishep2.cardload.contracts.common import try_float, unknown_keys
+from jarvishep2.inner_func import EXPRESSION_CONSTANTS
 
 if TYPE_CHECKING:
     from jarvishep2.task_validation import ValidationIssue
@@ -58,6 +61,11 @@ PARAMS_REQUIRED: dict[str, frozenset[str]] = _PARAMS_REQUIRED
 
 _VARIABLE_ITEM_KEYS = frozenset({"name", "description", "distribution"})
 _DISTRIBUTION_KEYS = frozenset({"type", "parameters"})
+
+# SymPy also recognizes these constants without an explicit Jarvis binding.
+_CONSTANTS = EXPRESSION_CONSTANTS.keys() | {
+    "I", "oo", "zoo", "nan", "EulerGamma", "Catalan", "GoldenRatio", "TribonacciConstant",
+}
 
 
 def _named_items(items, path):
@@ -125,23 +133,60 @@ def _sample_definitions(card):
     yield from _named_items(sampling.get("LogLikelihood"), "Sampling.LogLikelihood")
 
 
-def duplicate_variable_issue(card: Mapping[str, Any]) -> ValidationIssue | None:
-    """Check the shared Sample namespace once, before workflow construction."""
+def _constant_issue(name, path):
     from jarvishep2.task_validation import issue
 
+    return issue(
+        "error", "JV2-MAP-005" if path.startswith("Sampling.Mapper[") else "JV2-VAR-014",
+        path, f"Variable {name!r} is a reserved expression constant.",
+        suggestion=f"Rename {name!r} (for example, to {name}_value) and update its references.",
+    )
+
+
+def sample_namespace(config: Mapping[str, Any]) -> tuple[set[str] | None, ValidationIssue | None]:
+    """Validate sample producers and supply their names to expression checks."""
+    from jarvishep2.task_config import resolve_sampling_path
+    from jarvishep2.task_validation import issue
+
+    card = getattr(config, "raw_task_card", config)
     first = {}
     for name, path in _sample_definitions(card):
         if not isinstance(name, str) or not name.strip():
             continue
         name = name.strip()
+        if name in _CONSTANTS:
+            return None, _constant_issue(name, path)
         if name in first:
-            return issue(
+            return None, issue(
                 "error", "JV2-MAP-003" if path.startswith("Sampling.Mapper[") else "JV2-VAR-013",
                 path, f"Duplicate variable {name!r}. First defined at {first[name]}.",
                 suggestion="Give each sample variable a unique name. Use an input binding to read an existing variable.",
             )
         first[name] = path
-    return None
+
+    names = set(first)
+    sampling = card.get("Sampling") or {}
+    if sampling.get("LogLikelihood"):
+        names.add("LogL")
+    bounds = sampling.get("Bounds") or {}
+    if sampling.get("Method") == "CSV" and not bounds.get("variables"):
+        # An unavailable header leaves the namespace open for spelling checks.
+        try:
+            source = Path(resolve_sampling_path(config, bounds["path"]))
+            if not source.is_file():
+                return None, None
+            with source.open(encoding=bounds.get("encoding", "utf-8"), newline="") as stream:
+                header = next(csv.reader(stream, delimiter=bounds.get("delimiter", ",")))
+        except (OSError, LookupError, ValueError, TypeError, csv.Error, StopIteration):
+            return None, None
+        uuid = str(bounds.get("uuid_column") or "uuid").strip().lower()
+        for name in map(str.strip, header):
+            if name.lower() == uuid:
+                continue
+            if name in _CONSTANTS:
+                return None, _constant_issue(name, "Sampling.Bounds.path")
+            names.add(name)
+    return names, None
 
 
 def validate_variables(
@@ -488,4 +533,4 @@ def validate_variables(
     return issues
 
 
-__all__ = ["DISTRIBUTION_TYPES", "duplicate_variable_issue", "validate_variables"]
+__all__ = ["DISTRIBUTION_TYPES", "sample_namespace", "validate_variables"]

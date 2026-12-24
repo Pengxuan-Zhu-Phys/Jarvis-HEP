@@ -1,15 +1,17 @@
 """Compile task expressions at the validation gate without evaluating samples."""
 
-import csv
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
+
+import sympy as sp
 
 from jarvishep2.expression import ExpressionContext
 from jarvishep2.operas_functions import (
     build_operas_expression_context,
     expression_uses_operas_reference,
 )
+
+_PARSER_NAMES = frozenset(sp.__all__)
 
 
 def _expressions(value: Any, path: str = ""):
@@ -42,34 +44,7 @@ def _symbols(value: Any) -> set[str]:
     return names
 
 
-def _declared_names(config):
-    """Use sample producers, excluding input port labels and module names."""
-    from jarvishep2.cardload.contracts.variables import _sample_definitions
-    from jarvishep2.task_config import resolve_sampling_path
-
-    card = getattr(config, "raw_task_card", config)
-    sampling = card.get("Sampling") or {}
-    names = {name.strip() for name, _ in _sample_definitions(card) if isinstance(name, str)}
-    if sampling.get("LogLikelihood"):
-        names.add("LogL")
-    if sampling.get("Method") == "CSV":
-        bounds = sampling.get("Bounds") or {}
-        if not bounds.get("variables"):
-            # Without explicit columns the header defines the parameter names.
-            # An unavailable source leaves the namespace open.
-            try:
-                path = Path(resolve_sampling_path(config, bounds["path"]))
-                if not path.is_file():
-                    return None
-                with path.open(encoding=bounds.get("encoding", "utf-8"), newline="") as stream:
-                    header = next(csv.reader(stream, delimiter=bounds.get("delimiter", ",")))
-                names.update(name.strip() for name in header)
-            except (OSError, LookupError, ValueError, TypeError, csv.Error, StopIteration):
-                return None
-    return names
-
-
-def validate_expressions(config: Mapping[str, Any], *, check_names: bool = True):
+def validate_expressions(config: Mapping[str, Any], *, declared: set[str] | None = None):
     from jarvishep2.task_validation import issue
 
     # Limit the walk to execution blocks; arbitrary plug-in/CLI options are opaque.
@@ -82,7 +57,6 @@ def validate_expressions(config: Mapping[str, Any], *, check_names: bool = True)
             blocks["Sampling"]["Bounds"] = {"target_expression": bounds["target_expression"]}
     expressions = list(_expressions(blocks))
     symbols = _symbols(config)
-    declared = _declared_names(config) if expressions and check_names else None
     internal = ExpressionContext()
     external = None
     issues = []
@@ -100,6 +74,17 @@ def validate_expressions(config: Mapping[str, Any], *, check_names: bool = True)
                 f"Cannot compile expression {expression!r}: {type(exc).__name__}: {exc}",
             ))
             continue
+        # Unlike Mapper and selections, Worker expressions are compiled before
+        # a sample supplies its keys. SymPy binds e.g. beta to a function there.
+        if path.endswith(".expression"):
+            conflicts = sorted(_PARSER_NAMES.intersection(compiled.variable_names))
+            if conflicts:
+                issues.append(issue(
+                    "error", "JV2-EXP-001", path,
+                    f"Reserved expression name(s) used as variables: {', '.join(conflicts)}.",
+                    suggestion="Rename these variables and update their references in the expression.",
+                ))
+                continue
         if declared is not None:
             missing = sorted(set(compiled.variable_names) - declared)
             if missing:

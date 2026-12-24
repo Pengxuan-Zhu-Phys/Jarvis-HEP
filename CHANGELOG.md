@@ -4,6 +4,9 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Reject sample names that shadow expression constants such as `E` during
+  YAML validation (JV2-VAR-014). Flag parser names such as `beta` when
+  used as variables in Worker expressions. Constant expressions still work.
 - Report a `ValueError` during scan or check execution as a runtime failure
   (exit 1), with a traceback in text mode. Preflight errors still return 2.
 - Verify resumed scans against the cumulative `archived_total` in

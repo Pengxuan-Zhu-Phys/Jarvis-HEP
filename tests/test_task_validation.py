@@ -53,6 +53,38 @@ def _minimal_dynesty_config(**overrides) -> dict:
 
 
 class TaskValidationKernelTests(unittest.TestCase):
+    def test_expression_constants_are_reserved_at_sample_definitions(self) -> None:
+        cfg = _minimal_dynesty_config()
+        for name in ("E", "pi", "PI", "Pi", "Inf", "I", "oo", "nan"):
+            with self.subTest(name=name):
+                cfg["Sampling"]["Variables"][0]["name"] = name
+                error, = validate_task_config(cfg).errors()
+                self.assertEqual((error.code, error.path), ("JV2-VAR-014", "Sampling.Variables[0].name"))
+
+        cfg["Sampling"]["Variables"][0]["name"] = "energy"
+        cfg["Sampling"]["LogLikelihood"] = [{"name": "LogL", "expression": "-energy/100 + log(E)"}]
+        cfg["Operas"] = {"Modules": [{"name": "E", "operator": "fixture.read",
+                                    "output": [{"name": "measured", "entry": "E"}]}]}
+        validate_or_raise(cfg)
+        cfg["Operas"]["Modules"][0]["output"][0]["name"] = "E"
+        self.assertEqual(validate_task_config(cfg).errors()[0].path, "Operas.Modules[0].output[0].name")
+        del cfg["Operas"]
+        output = {"name": "file", "type": "JSON", "path": "out.json",
+                  "variables": [{"name": "E", "entry": "energy"}]}
+        cfg["Calculators"] = {"Modules": [{"name": "Calc", "execution": {"output": [output]}}]}
+        error, = validate_task_config(cfg).errors()
+        self.assertEqual(error.path, "Calculators.Modules[0].execution.output[0].variables[0].name")
+
+    def test_likelihood_cannot_shadow_parser_names(self) -> None:
+        cfg = _minimal_dynesty_config()
+        for name in ("beta", "gamma", "S", "N"):
+            with self.subTest(name=name):
+                cfg["Sampling"]["Variables"][0]["name"] = name
+                cfg["Sampling"]["LogLikelihood"] = [{"name": "LogL", "expression": f"-{name}/100"}]
+                error, = validate_task_config(cfg).errors()
+                self.assertIn(name, error.message)
+                self.assertIn("rename", error.suggestion.lower())
+
     def test_duplicate_sample_definitions_report_both_paths(self) -> None:
         cfg = _minimal_dynesty_config()
         x = cfg["Sampling"]["Variables"][0]
