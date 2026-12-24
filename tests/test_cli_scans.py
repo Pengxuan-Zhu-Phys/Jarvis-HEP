@@ -26,12 +26,12 @@ def task(tmp_path, monkeypatch):
     return str(path)
 
 
-def archive(tmp_path, count, *, check=False, failed=False, shard="samples.hdf5"):
+def archive(tmp_path, count, *, check=False, failed=False, shard="samples.hdf5", start=0):
     base = tmp_path / "outputs" / "cli-probe" / "DATABASE"
     root = base / "test" if check else base
     root.mkdir(parents=True, exist_ok=True)
     with h5py.File(root / shard, "w") as handle:
-        handle["records"] = [json.dumps(dict(uuid=f"p{i}", z=1.0, LogL=0.0,
+        handle["records"] = [json.dumps(dict(uuid=f"p{start + i}", z=1.0, LogL=0.0,
                                 status="Failed" if failed else "Completed")).encode() for i in range(count)]
     return root
 
@@ -76,6 +76,32 @@ def test_no_fresh_append_but_keep_check_and_resume(task, tmp_path, capsys):
         run.assert_called_once_with(resume=False)
         invoke(capsys, 0, "run", task, "--resume")
         run.assert_called_with(resume=True)
+
+
+@pytest.mark.parametrize("reported", [1, 4])
+def test_resumed_execution_matches_all_shards(task, tmp_path, capsys, reported):
+    root = archive(tmp_path, 3, shard="samples.0001.hdf5")
+
+    def resume_run(core, *, resume):
+        assert resume
+        core._resume_policy = "resume"
+        core._persisted_records_count = 3
+        core._final_archived_records = 1
+        archive(tmp_path, 1, start=3)
+        return RunOutcome(submitted=4, completed=4, archived=reported, run_id="resumed")
+
+    with patch("jarvishep2.core.Jarvis2Core.run", autospec=True, side_effect=resume_run):
+        data = invoke(capsys, 0, "run", task, "--resume")
+    marker = root / "run_outcome.json"
+    record = json.loads(marker.read_text())
+    assert data["archived"] == record["archived"] == reported
+    assert data["archived_total"] == record["archived_total"] == 4
+    report = invoke(capsys, 0, "agent", "results", task)
+    assert report["execution_status"] == "success" and report["finished_normally"] is True
+    assert report["result_quality"] == "passed" and report["archived"] == 4
+
+    marker.write_text(json.dumps({**record, "archived_total": 5}))
+    assert invoke(capsys, 0, "agent", "results", task)["execution_status"] == "unknown"
 
 
 def test_completion_is_separate_from_check_and_rejection_counts(task, tmp_path, capsys):

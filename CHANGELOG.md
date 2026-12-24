@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Verify resumed scans against the cumulative `archived_total` in
+  `run_outcome.json` and `run --json`. Keep the existing `archived` count.
 - Use the CSV sampler's existing row count for the CLI plan when known.
   Reporting never performs an extra input scan to obtain a total.
 - Document background runs, progress checks, targeted stops and checkpoint

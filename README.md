@@ -412,6 +412,9 @@ or move the previous results aside before starting again.
 
 Read `Jarvis agent results TASK.yaml --json` after execution. The CLI writes
 one `run_outcome.json` in the corresponding database directory on return.
+For a scan, this file and `run --json` include `archived_total` across all
+shards. On resume, `archived` can count only new writes. Agent results
+compare the full database with `archived_total` to verify completion.
 `finished_normally` distinguishes a finished run from an interruption.
 Inspect `execution_status` and `result_quality` separately. A finished run
 can contain failed samples. Unknown completion requires review. Interrupted,

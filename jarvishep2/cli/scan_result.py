@@ -97,6 +97,13 @@ def save_execution(core, outcome, check):
         "finished_normally": outcome.status in {"success", "partial_failure", "failed"},
         "planned_points": (outcome.submitted or None) if check else planned_points(config, core.sampler),
     }
+    if not check:
+        # Use the same prefix and final writer count as checkpoint completion.
+        # Depending on the sampler, outcome.archived can already include the prefix.
+        total = outcome.archived
+        if core._resume_policy == "resume" and core._final_archived_records is not None:
+            total = core._persisted_records_count + core._final_archived_records
+        record["archived_total"] = total
     if outcome.failed and config.get("task_root"):
         record["failure_examples"] = failure_examples(config)
     if root.is_dir() and not outcome.extras.get("already_completed"):
@@ -116,7 +123,7 @@ def execution_evidence(config, check, paths, rows):
                 and record.get("mode") == ("check" if check else "run")
                 and record.get("method") == sampling.get("Method")
                 and (plan is None or record.get("planned_points") == plan)
-                and (check or record.get("archived") == rows)
+                and (check or record.get("archived_total", record.get("archived")) == rows)
                 and marker.stat().st_mtime_ns >= max(Path(p).stat().st_mtime_ns for p in paths)):
             return record
     except (OSError, ValueError):
