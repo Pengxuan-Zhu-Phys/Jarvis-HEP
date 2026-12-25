@@ -5,6 +5,7 @@ import json
 import tempfile
 import threading
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -166,6 +167,7 @@ def test_spawn_initialization_failure_is_fatal_and_cleans_children(tmp_path):
 @pytest.mark.parametrize('method', ['MultiNest', 'Dynesty'])
 def test_nested_budget_return_does_not_claim_convergence(tmp_path, method):
     import numpy as np
+    from jarvishep2.sampling.Source.Dynesty.py.dynesty import jarvis_logging
     from jarvishep2.sampling.dynesty_sampler import DynestySampler
     from jarvishep2.sampling.multinest_sampler import MultiNestSampler
     queue = make_fakeredis_queue()
@@ -187,8 +189,15 @@ def test_nested_budget_return_does_not_claim_convergence(tmp_path, method):
     })
     sampler.set_redis(queue)
     try:
-        with pytest.warns(UserWarning, match="^The sampling was stopped short due to maxiter/maxcall"):
+        # pytest restores warnings.showwarning between tests. Install the real
+        # bridge inside this scope so method order cannot change the sink.
+        with (warnings.catch_warnings(),
+              patch.object(jarvis_logging.install_warnings_bridge, "_installed", False, create=True),
+              patch.object(jarvis_logging, "emit_warning", wraps=jarvis_logging.emit_warning) as warn):
+            warnings.simplefilter("always", UserWarning)
             sampler.run_adaptive(generation_timeout=30)
+        assert any(call.args[0].startswith("The sampling was stopped short due to maxiter/maxcall")
+                   and call.args[1] is UserWarning for call in warn.call_args_list)
         reason = sampler.log_stop_reason()
         assert sampler._finished
         assert 'engine returned' in reason and 'maxiter' in reason

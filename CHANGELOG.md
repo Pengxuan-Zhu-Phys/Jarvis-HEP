@@ -4,6 +4,8 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Test the MultiNest and Dynesty iteration-limit warning through Jarvis
+  logging, independently of which sampler ran first.
 - Stop immediately when managed Redis startup fails. Report the current
   attempt's error and avoid cleanup requests through a failed connection.
 - Let the controller drain the Archiver on Ctrl+C. Workers stop taking new
