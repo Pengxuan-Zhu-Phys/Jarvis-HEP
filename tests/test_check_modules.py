@@ -168,11 +168,7 @@ class CheckModulesBuildSamplesTests(unittest.TestCase):
             samples = core._build_check_module_samples()
             self.assertEqual(len(samples), 2)
             self.assertEqual(samples[0].uuid, "p1")
-            core._logger.warning.assert_any_call(
-                mock.ANY,  # first format string for CSV path
-                mock.ANY,
-                mock.ANY,
-            )
+            core._logger.info.assert_any_call(mock.ANY, csv_path, "pts.csv")
 
     def test_csv_replay_smoke_adopts_physical_values(self) -> None:
         from jarvishep2.sampling.csv_sampler import CSVSampler
