@@ -99,7 +99,7 @@ from jarvishep2.task_validation import (
 
 
 from jarvishep2.runtime._resume_service import _ResumeService
-from jarvishep2.runtime._runtime_supervisor import _RuntimeSupervisor
+from jarvishep2.runtime._runtime_supervisor import INTERRUPT_WORKER_GRACE_SEC, _RuntimeSupervisor
 from jarvishep2.runtime._scan_driver import _ScanDriver
 
 
@@ -932,6 +932,7 @@ class Jarvis2Core:
         is_check = bool(check_modules)
         self._unit_check_run = is_check
         self._user_interrupt = False
+        self._interrupt_warning = None
         self._scan_completed = False
         # Smoke is never a resume: leftover checkpoints must not fast-forward
         # Bridson/CSV indices into an existing DATABASE.
@@ -1021,7 +1022,9 @@ class Jarvis2Core:
             self._interrupt_requested = True
             try:
                 self._logger.info(
-                    "Stopping scan. Waiting for Workers and flushing archived results.",
+                    "Stopping scan. Allowing Workers up to %g seconds to finish current work, "
+                    "then closing the archive.",
+                    INTERRUPT_WORKER_GRACE_SEC,
                     extra={"screen": True},
                 )
             except Exception:
@@ -1067,6 +1070,8 @@ class Jarvis2Core:
                     )
                 self._restore_control_signal_handlers()
                 if outcome is not None and outcome.status == "interrupted":
+                    if self._interrupt_warning:
+                        outcome.extras["resume_warning"] = self._interrupt_warning
                     # In-flight samples can finish between Ctrl+C and archive seal.
                     counts = self._final_sample_counters
                     if counts and counts["ok"] + counts["failed"] >= outcome.completed + outcome.failed:

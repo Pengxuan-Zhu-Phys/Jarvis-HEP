@@ -4,6 +4,11 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Give Workers one shared five-second grace period on Ctrl+C. Report
+  last recorded Calculator process groups after a forced Worker stop
+  and warn users to wait for external jobs before resume. Keep the
+  existing directory ownership checks and expose `extras.resume_warning`
+  in the interrupted CLI JSON result.
 - Test the MultiNest and Dynesty iteration-limit warning through Jarvis
   logging, independently of which sampler ran first.
 - Stop immediately when managed Redis startup fails. Report the current

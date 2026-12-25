@@ -16,6 +16,10 @@ from jarvishep2.management.workers import WorkerManager
 from jarvishep2.management.archive import ArchiveManager
 
 
+class WorkerStopTimeout(TimeoutError):
+    """A user stop left live Workers after the shared grace period."""
+
+
 class ManagerTeam:
     """Lifecycle methods of TaskFactory. There is exactly one recovery authority."""
 
@@ -250,6 +254,8 @@ class ManagerTeam:
                 continue
             self.recovery.retire_empty(worker)
         self._recover_parked()
+        if interrupted and any(w.is_alive() for w in self.workers):
+            raise WorkerStopTimeout(f"Workers did not finish within {timeout:g}s")
         if self._parked or self.workers or (
             not interrupted and self.redis.get_queue_lengths()["task_queue_length"]
         ):

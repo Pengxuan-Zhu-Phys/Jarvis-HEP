@@ -71,6 +71,35 @@ def test_summary_failure_still_releases_lock_and_stops_workers():
     assert core._shutdown_done is True
 
 
+def test_slow_interrupt_waits_once_and_keeps_writer_evidence():
+    core = _core()
+    core._user_interrupt = core._interrupt_requested = True
+    core._scan_completed = False
+    core.factory = factory = TaskFactory()
+    factory.manager = mock.Mock()
+    factory.manager.state.phase = "running"
+    factory.guard = mock.Mock()
+    factory.redis = core.redis
+    factory.request_worker_shutdown = mock.Mock()
+    worker = mock.Mock(management_pools={"Echo": 1, "Next": 2}, _writer_pids=[999, 123, -1])
+    worker.is_alive.return_value = True
+    factory.workers = [worker]
+    factory._force_stop_worker = mock.Mock(side_effect=lambda w: setattr(w.is_alive, "return_value", False))
+    with mock.patch.object(factory, "quiesce_workers", wraps=factory.quiesce_workers) as stop:
+        _RuntimeSupervisor(core).shutdown()
+    stop.assert_called_once_with(interrupted=True, timeout=5.0)
+    factory._force_stop_worker.assert_called_once_with(worker)
+    factory.guard.finish.assert_not_called()
+    assert not factory.drained and not factory.closed
+    assert worker._writer_pids == [999, 123, -1]
+    assert "Echo PGID 123" in core._interrupt_warning and "Next PGID unknown" in core._interrupt_warning
+    assert "999" not in core._interrupt_warning
+    core._logger.warning.assert_called_once()
+    core._release_redis_control_lock.assert_called_once()
+    core._stop_managed_redis.assert_called_once()
+    core._finalize_sample_buckets.assert_not_called()
+
+
 def test_resume_without_new_points_keeps_the_existing_run_summary(tmp_path, subtests):
     from jarvishep2.runtime.core import Jarvis2Core
     cases = (

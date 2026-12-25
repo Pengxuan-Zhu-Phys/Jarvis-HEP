@@ -687,12 +687,14 @@ class TaskFactory(ManagerTeam):
             return 0
         return len(deaths)
 
-    def shutdown(self, *, wait: bool = True) -> None:
+    def shutdown(self, *, wait: bool = True, workers_aborted: bool = False) -> None:
         """Stop monitor, signal Workers, join, and close the Redis connection."""
         self._monitor.stop()
         if self.manager is not None:
             self.manager.stop()
-        if not self.drained:
+        # A forced user stop leaves registrations and writer evidence for
+        # recovery. It must never be retried here as a clean shutdown.
+        if not self.drained and not workers_aborted:
             try:
                 self.quiesce_workers(wait=wait)
             except Exception:
@@ -700,7 +702,7 @@ class TaskFactory(ManagerTeam):
                 raise
         if self._own_lease and self.redis is not None:
             try:
-                if self.manager and not self.closed:
+                if self.manager and not self.closed and not workers_aborted:
                     self.finish_management(clean=True)
             finally:
                 self.redis.release_control_lock(self._own_lease)

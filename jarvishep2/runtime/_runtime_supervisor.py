@@ -14,6 +14,7 @@ from jarvishep2.archiver import ArchiverProcess, SimpleArchiver
 from jarvishep2.command_parser import CommandParser, prepare_calculator_modules
 from jarvishep2.calculator_modes import expand_calculator_modes, mode_info
 from jarvishep2.io.sample_bucket import resume_bucket_start
+from jarvishep2.management.team import WorkerStopTimeout
 from jarvishep2.library import LibraryInstaller
 from jarvishep2.runtime.factory import TaskFactory
 from jarvishep2.logging import get_jarvis_logger
@@ -46,6 +47,7 @@ from jarvishep2.sampling.sample_checkpoint import uses_mcmc_checkpoint
 # 1s supervise tick; lock refresh stays TTL/3. Ping failures get this grace
 # before interrupt; a dead managed redis-server interrupts immediately.
 REDIS_UNREACH_GRACE_SEC = 15.0
+INTERRUPT_WORKER_GRACE_SEC = 5.0
 _SUPERVISE_TICK_SEC = 1.0
 _ARCHIVER_STALE_WARN_INTERVAL_SEC = 30.0
 _FUSE_SCAN_MODES = frozenset({"running", "degraded", "paused", "stopping"})
@@ -1388,14 +1390,39 @@ class _RuntimeSupervisor:
                 except Exception as exc:
                     failed("sampler checkpoint shutdown", exc)
             producers_stopped = False
+            workers_aborted = False
             interrupted = getattr(core, "_user_interrupt", False) is True
             if wait and isinstance(core.factory, TaskFactory):
                 try:
                     # The pool can already exist when archive startup fails.
                     if interrupted:
-                        producers_stopped = core.factory.quiesce_workers(interrupted=True) is True
+                        producers_stopped = core.factory.quiesce_workers(
+                            interrupted=True, timeout=INTERRUPT_WORKER_GRACE_SEC,
+                        ) is True
                     else:
                         producers_stopped = core.factory.quiesce_workers() is True
+                except WorkerStopTimeout as exc:
+                    # Stop Workers under the lease. Detached Calculator groups
+                    # still own their directories until recovery proves exit.
+                    groups = []
+                    try:
+                        core.factory.stop_all_workers(graceful=False)
+                        workers_aborted = not any(w.is_alive() for w in core.factory.workers)
+                        for worker in core.factory.workers:
+                            if worker.is_alive():
+                                continue
+                            for name, pid in zip(worker.management_pools, list(worker._writer_pids)[1:]):
+                                if pid:
+                                    groups.append(f"{name} PGID {pid}" if pid > 0 else f"{name} PGID unknown")
+                    except Exception as stop_exc:
+                        failed("forced Worker stop", stop_exc)
+                    detail = f" (last recorded: {', '.join(groups)})" if groups else ""
+                    core._interrupt_warning = (
+                        f"{exc}. External Calculators may still be running in the background{detail}. "
+                        "Wait for them to exit before restarting or resuming this scan."
+                    )
+                    errors.append(core._interrupt_warning)
+                    core._logger.warning("%s", core._interrupt_warning, extra={"screen": True})
                 except Exception as exc:
                     failed("worker quiesce", exc)
             # An explicit stop can leave unclaimed tasks for checkpoint replay.
@@ -1480,7 +1507,7 @@ class _RuntimeSupervisor:
                 except Exception as exc:
                     failed("runtime metadata clear", exc)
             finish_management = getattr(type(core.factory), "finish_management", None)
-            if finish_management is not None:
+            if finish_management is not None and not workers_aborted:
                 try:
                     if archiver_clean and producers_stopped and not errors and core.factory.manager:
                         core.factory.guard.verify()
@@ -1509,7 +1536,7 @@ class _RuntimeSupervisor:
                 failed("Redis control lock release", exc)
             if core.factory is not None:
                 try:
-                    core.factory.shutdown(wait=wait)
+                    core.factory.shutdown(wait=wait, **({"workers_aborted": True} if workers_aborted else {}))
                     core.factory = None
                 except Exception as exc:
                     failed("factory shutdown", exc)

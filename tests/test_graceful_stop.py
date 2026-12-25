@@ -51,6 +51,7 @@ class InterruptCheckpointTests(unittest.TestCase):
             calls.append(f"shutdown:summary={write_run_summary}")
             core._final_sample_counters = dict(ok=2, failed=1, running=0, queued=0, archive_q=0)
             core._final_archived_records = 3
+            core._interrupt_warning = "Wait for external Calculators before resuming."
 
         core.bootstrap_distributed_runtime = _bootstrap  # type: ignore[method-assign]
         core.run_distributed_scan = _scan  # type: ignore[method-assign]
@@ -70,6 +71,7 @@ class InterruptCheckpointTests(unittest.TestCase):
             outcome = core.run(write_run_summary=True)
 
         self.assertEqual(outcome.status, "interrupted")
+        self.assertEqual(outcome.to_dict()["extras"]["resume_warning"], core._interrupt_warning)
         self.assertEqual((outcome.completed, outcome.failed, outcome.archived), (2, 1, 3))
         self.assertEqual(
             calls,
