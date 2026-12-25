@@ -255,7 +255,7 @@ def _prerequisites(document: Mapping[str, Any], artifact: Mapping[str, Any]) -> 
             "input_columns": input_columns,
             "input_columns_scope": "Direct identifier references in the shipped card's input bindings; no general expression or callable introspection.",
             "bundled_header": bundled_header,
-            "note": "Supply the CSV at this path with the columns referenced by the task. The scaffold supplies data/points.csv.",
+            "note": "The scaffold supplies data/points.csv. For another file, set Sampling.Bounds.variables to the input columns. Check for duplicate IDs, blank rows and whitespace in headers.",
         })
     for module in (document.get("Calculators") or {}).get("Modules") or []:
         execution = module.get("execution") or {}

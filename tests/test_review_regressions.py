@@ -123,13 +123,15 @@ def test_unknown_failure_policy_is_rejected(subtests):
 
 def test_plugin_manual_generational_budget_matches_profile():
     from jarvishep2.cli.man import _plugin_method_page
-    record = SimpleNamespace(options_schema=None, description="test", profile="generational",
+    record = SimpleNamespace(hooks=(), options_schema=None, description="test", profile="generational",
                              version="1", source="user", source_path="sampler.py")
     with mock.patch("jarvishep2.sampler_catalog.plugin_record", return_value=record):
         page = _plugin_method_page("SliceMCMC")
     keys = {item["name"] for item in page["keys"]}
     assert "max_evaluations" in keys and "point_number" not in keys
     assert "max_evaluations:" in page["examples"][0]
+    assert page["capabilities"]["resume"] == "unsupported"
+    assert "unchecked" in page["options_schema_scope"]
 
 
 def test_decimal_adaptation_scale_is_valid():

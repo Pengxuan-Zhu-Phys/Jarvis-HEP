@@ -485,14 +485,14 @@
         },
         "uuid_column": {
           "$ref": "#/$defs/nonemptyString",
-          "description": "Optional column name for sample UUIDs."
+          "description": "Optional sample ID column (default uuid). Explicit nonempty IDs must be unique."
         },
         "variables": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/nonemptyString"
           },
-          "description": "Ordered list of variable column names to load."
+          "description": "List input columns explicitly when replaying results. By default all columns except the resolved UUID column are loaded, including status and sample_index if present."
         },
         "delimiter": {
           "type": "string",

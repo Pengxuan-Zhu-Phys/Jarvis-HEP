@@ -170,11 +170,12 @@ def _print_fixed_options_panel(
         pad_edge=typer.rich_utils.STYLE_OPTIONS_TABLE_PAD_EDGE,
         padding=typer.rich_utils.STYLE_OPTIONS_TABLE_PADDING,
     )
-    table.add_column(width=_HELP_PRIMARY_COLUMN_WIDTH, no_wrap=True)
+    labels = [_fixed_option_label(param, ctx) for param in params]
+    width = max(_HELP_PRIMARY_COLUMN_WIDTH, *(primary.cell_len for primary, _ in labels))
+    table.add_column(width=width, no_wrap=True)
     table.add_column(width=_HELP_ALIAS_COLUMN_WIDTH, no_wrap=True)
     table.add_column(justify="left", ratio=1)
-    for param in params:
-        primary, aliases = _fixed_option_label(param, ctx)
+    for param, (primary, aliases) in zip(params, labels):
         table.add_row(
             primary,
             aliases,

@@ -282,6 +282,12 @@ the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
   retire sealed SAMPLE bucket state to a disk journal, stream HDF5-to-CSV
   exports and spill large resume index gaps to temporary storage. Allow space
   for these files when planning long scans.
+- Add a compact agent checklist, complete Grid and MCMC templates and method-aware variable examples.
+- Expose operator_checks in validate and agent inspect. JV2-OPR-003 warns about an output
+  absent from registered metadata and becomes an error under --strict. Python paths remain unverified.
+- Add Jarvis agent results TASK.yaml [--check] --json for read-only archive checks.
+  It exits 1 for unreadable or empty archives, wholly missing outputs or no finite declared
+  likelihood. Review partial gaps even on exit 0. Run and check keep their execution exit codes.
 
 ## 2.1.5 — 2026-12-13
 - Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card

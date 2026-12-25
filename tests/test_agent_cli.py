@@ -147,6 +147,31 @@ def test_cli_authoring_diagnosis_repair_loop_without_runtime(tmp_path):
         core.assert_not_called()
         redis.assert_not_called()
     assert not any((project / name).exists() for name in ("outputs", "logs", "checkpoints"))
+    for method, key in (("Grid", "num"), ("Bridson", "length")):
+        doc = yaml.safe_load(json.loads(invoke("agent", "template", method.lower(), "--json")[1])["body"])
+        del doc["Sampling"]["Variables"][0]["distribution"]["parameters"][key]
+        task.write_text(yaml.safe_dump(doc))
+        status, text = invoke("validate", str(task), "--json")
+        assert status == 2
+        problem = next(i for i in json.loads(text)["issues"] if i["code"] == "JV2-VAR-031")
+        assert key in yaml.safe_load(problem["example"])["parameters"]
+
+    doc = yaml.safe_load(json.loads(invoke("agent", "template", "grid", "--json")[1])["body"])
+    doc["Operas"]["Modules"][0]["output"][0]["entry"] = "energy"
+    task.write_text(yaml.safe_dump(doc))
+    for cmd in (["validate"], ["agent", "inspect"]):
+        status, text = invoke(*cmd, str(task), "--strict", "--json")
+        assert status == 2
+        payload = json.loads(text)
+        assert payload["operator_checks"][0]["status"] == "undeclared_entry"
+        assert any(i["code"] == "JV2-OPR-003" for i in payload["issues"])
+    doc["Operas"]["Modules"][0]["operator"] = "helper.eggbox2d_misspelled"
+    task.write_text(yaml.safe_dump(doc))
+    status, text = invoke("validate", str(task), "--strict", "--json")
+    check = json.loads(text)["operator_checks"][0]
+    assert status == 0 and check["status"] == "unverified"
+    assert "helper.eggbox2d" in check["candidates"]
+
 
 
 def test_fragment_identity_is_consistent_in_man_and_template():
@@ -161,12 +186,16 @@ def test_fragment_identity_is_consistent_in_man_and_template():
 def test_registered_plugin_schema_is_exposed_without_importing_plugin(tmp_path, monkeypatch):
     from types import SimpleNamespace
     schema = {"type": "object", "properties": {"step": {"type": "number", "minimum": 0, "maximum": 1}}, "additionalProperties": False}
-    record = SimpleNamespace(options_schema=schema, description="Test metadata", profile="independent",
+    record = SimpleNamespace(hooks=("prepare", "draw"), options_schema=schema, description="Test metadata", profile="independent",
                              version="1.0", source="user", source_path=str(tmp_path / "unimportable.py"))
     monkeypatch.setattr("jarvishep2.sampler_catalog.plugin_record", lambda name: record)
     from jarvishep2.cli.man import _plugin_method_page, _print_page
     page = _plugin_method_page("MetadataOnly")
     assert page["options_schema"] == schema
+    assert "plugin-specific Bounds" in page["options_schema_scope"]
+    assert page["capabilities"]["resume"] == "unsupported"
+    record.hooks += ("checkpoint", "resume")
+    assert _plugin_method_page("MetadataOnly")["capabilities"]["resume"] == "implemented"
     out = io.StringIO()
     with redirect_stdout(out):
         _print_page(page, as_json=True)

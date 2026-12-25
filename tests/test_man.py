@@ -365,6 +365,9 @@ class ManCliTests(unittest.TestCase):
         self.assertEqual(full_order, sorted(full_order, key=lambda item: (item[0].casefold(), item[1].casefold())))
         self.assertNotIn("Jarvis man sampler --full", full["see_also"])
 
+        csv = resolve_man_request(["sampler.CSV"])
+        columns = next(row for row in csv["keys"] if row["name"] == "variables")
+        self.assertIn("sample_index", columns["description"])
         mcmc_page = resolve_man_request(["sampler.MCMC"])
         self.assertEqual(mcmc_page["capabilities"]["type"], "MCMC")
         self.assertNotIn("stateless", mcmc_page["capabilities"])
@@ -522,10 +525,9 @@ class ManCliTests(unittest.TestCase):
                 self.assertTrue(linked.get("body"), msg=link)
                 self.assertEqual(linked["artifact"]["kind"], "complete_task_card", msg=link)
 
-        mcmc = resolve_man_request(["sampler.MCMC"])
-        self.assertFalse(
-            any(str(item).startswith("Jarvis man example.") for item in mcmc["see_also"])
-        )
+        for method in ("Grid", "MCMC"):
+            page = resolve_man_request([f"sampler.{method}"])
+            self.assertIn(f"Jarvis man example.{method.lower()}", page["see_also"])
 
     def test_random_sampler_exposes_complete_example_refs(self) -> None:
         page = resolve_man_request(["sampler.Random"])
@@ -574,6 +576,10 @@ class ManCliTests(unittest.TestCase):
             set(item_schema["properties"]["distribution"]["properties"]["type"]["enum"]),
             set(PARAMS_REQUIRED),
         )
+        for row in page["list_rows"]:
+            for method, key in (("Grid", "num"), ("Bridson", "length")):
+                self.assertIn(key, row["examples_by_method"][method])
+                self.assertIn(key, row["required_by_method"][method])
         variants = {variant["type"]: variant for variant in item_schema["distribution_variants"]}
         self.assertEqual(set(variants), set(PARAMS_REQUIRED))
         for dtype, req in PARAMS_REQUIRED.items():
@@ -775,6 +781,14 @@ class ManCliTests(unittest.TestCase):
         payload = json.loads(out.getvalue())
         self.assertEqual(payload["diagnostics"], [])
         self.assertEqual(payload["related_diagnostics"][0], "JV2-ENV-019")
+        for code, topic in (
+            ("JV2-ENV-054", "$.EnvReqs.V2"),
+            ("JV2-ENV-033", "$.EnvReqs.V2.factory.watchdog"),
+            ("JV2-ENV-042", "$.EnvReqs.V2.redis"),
+            ("JV2-MAP-003", "$.Sampling.Mapper"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(resolve_man_request([], code=code)["path"], topic)
         for code in known_diagnostic_codes():
             self.assertIsNotNone(man_target_for_code(code), msg=code)
             cmd = man_command_for(code)
@@ -799,6 +813,9 @@ class ManCliTests(unittest.TestCase):
         self.assertIsNotNone(iss.hint)
         self.assertIn("Jarvis man", iss.hint or "")
         self.assertNotIn("docs/", iss.hint or "")
+        hint = man_command_for("JV2-SCH-001", "$.Sampling.Variables[0].distribution.type")
+        self.assertEqual(hint, "Run: Jarvis man yaml.Sampling.Variables")
+        self.assertEqual(man_command_for("JV2-SCH-001", "$.unknown"), "Run: Jarvis man yaml")
         # Schema path also rewritten
         report = validate_task_config(
             {
@@ -875,6 +892,13 @@ class ManCliTests(unittest.TestCase):
         )
 
     def test_man_uses_list_words_without_array_suffixes(self) -> None:
+        nuisance = resolve_man_request(["yaml.Sampling.Nuisance"])
+        fields = {row["name"]: row for row in nuisance["keys"]}
+        self.assertTrue(all(row["description"] for row in fields.values()))
+        self.assertEqual(fields["max_attempt"]["default"], 50)
+        self.assertEqual(fields["target_mode"]["default"], "min")
+        self.assertIs(fields["rerun_physics"]["default"], True)
+        self.assertIn("NuisanceLogL", fields["log_likelihood"]["description"])
         pages = [
             resolve_man_request(["calculator.execution"]),
             resolve_man_request(["calculator.module"]),

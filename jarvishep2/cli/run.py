@@ -205,8 +205,11 @@ def dispatch_validate(
             example=None, as_json=as_json,
         )
         return EXIT_RUN_FAILED
+    from jarvishep2.cli.operator_hints import check_bindings
+    bindings = check_bindings(config, report, strict=strict)
     if as_json:
         payload = {
+            "operator_checks": bindings,
             "ok": report.ok,
             "task_yaml": str(config.get("task_yaml") or task_yaml),
             "scan_name": str(config.get("scan_name") or ""),
@@ -216,6 +219,9 @@ def dispatch_validate(
         print(json.dumps(payload, indent=2, sort_keys=True))
         return EXIT_OK if report.ok else EXIT_USAGE
 
+    for binding in bindings:
+        if binding.get("note"):
+            print(f"{binding['path']} {binding['operator']!r}: {binding['note']}", file=sys.stderr)
     if report.ok:
         # Mirror run-path logging: explicit success line on stderr for humans.
         print(

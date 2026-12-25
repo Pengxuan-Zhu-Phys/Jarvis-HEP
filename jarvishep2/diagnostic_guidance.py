@@ -9,6 +9,19 @@ from __future__ import annotations
 import re
 
 
+DISTRIBUTION_EXAMPLES = {
+    "Beta": {"alpha": 2.0, "beta": 5.0},
+    "Binomial": {"n": 10, "p": 0.5},
+    "Exponential": {"rate": 1.0},
+    "Flat": {"min": 0.0, "max": 1.0},
+    "Gamma": {"shape": 2.0, "scale": 1.0},
+    "Log": {"min": 1.0e-3, "max": 1.0e3},
+    "Log-Normal": {"mean": 0.0, "stddev": 1.0},
+    "Logit": {"location": 0.0, "scale": 1.0},
+    "Normal": {"mean": 0.0, "stddev": 1.0},
+    "Poisson": {"lambda": 1.0},
+}
+
 _VARIABLE_EXAMPLE = """Variables:
   - name: x
     distribution:
@@ -252,11 +265,17 @@ def guidance_for(code: str, path: str, message: str) -> tuple[str, str | None]:
     # Parameter-level codes must win over the Sampling.Variables list prefix
     # (D21.14: JV2-VAR-031 used to suggest "provide a non-empty variable list").
     if code == "JV2-VAR-031":
-        missing = re.findall(r"missing required key\(s\) for type \w+:\s*(.+)$", message)
-        keys = missing[0].strip() if missing else "the keys named in the error"
+        match = re.search(r"for type ([\w-]+):\s*(.+)$", message)
+        keys = match[2] if match else "the keys named in the error"
+        params = dict(DISTRIBUTION_EXAMPLES.get(match[1], {})) if match else {}
+        for key, value in (("num", 10), ("length", 1.0)):
+            if key in keys.split(", "):
+                params[key] = value
+        example = ", ".join(f"{name}: {value}" for name, value in params.items())
         return (
-            f"Add the required distribution parameter(s) under parameters: {keys}.",
-            "parameters: {min: 0.0, max: 1.0}",
+            f"Add the required distribution parameter(s) under parameters: {keys}. "
+            "Preserve existing ranges and other method parameters.",
+            "parameters: {" + example + "}" if example else None,
         )
     if code == "JV2-VAR-032":
         return (

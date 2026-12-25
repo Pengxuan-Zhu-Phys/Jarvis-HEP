@@ -129,7 +129,7 @@ def _emit(payload: dict[str, Any], *, section: str | None = None) -> None:
     preview = _Preview()
     # Preserve response/navigation metadata; bound user-controlled document data.
     # Effective settings take precedence over potentially huge user kwargs.
-    for key in ("paths", "scan_name", "runtime", "runtime_decisions", "policies", "policy_notes", "sources", "issues", "explanation_unavailable", "merged_envreqs", "raw_task_card"):
+    for key in ("paths", "scan_name", "runtime", "runtime_decisions", "policies", "policy_notes", "sources", "issues", "operator_checks", "explanation_unavailable", "merged_envreqs", "raw_task_card"):
         if key in payload:
             payload[key] = preview.take(payload[key], f"$.{key}")
     payload["preview"] = {
@@ -346,6 +346,8 @@ def dispatch_inspect(argv: list[str] | None = None) -> int:
     try:
         from jarvishep2.task_validation import validate_task_config
         report = validate_task_config(config, strict=args.strict)
+        from jarvishep2.cli.operator_hints import check_bindings
+        payload["operator_checks"] = check_bindings(config, report, strict=args.strict)
         payload["ok"] = report.ok
         payload["metadata"]["validation_completed"] = True
         payload["issue_count"] = len(report.issues)

@@ -180,6 +180,9 @@ class CliParseTests(unittest.TestCase):
         self.assertIn("╰", help_text)
 
     def test_help_uses_a_shared_fixed_description_column(self) -> None:
+        for command in ("run", "check"):
+            parser = build_parser()._subparsers._group_actions[0].choices[command]
+            self.assertIn("--skip-library-installation", parser.format_help())
         help_text = build_parser().format_help()
 
         def column_of(fragment: str) -> int:

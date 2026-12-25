@@ -54,14 +54,24 @@
       "x-jarvis-zone": "closed",
       "description": "Profile1D nuisance configuration. Its nested keys use lower snake_case.",
       "properties": {
-        "method": {"type": "string", "enum": ["Profile1D", "profile1d", "profile_1d"]},
-        "max_attempt": {"$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/integerish"},
+        "method": {
+          "description": "Profile one nuisance variable by golden-section search.",
+          "default": "Profile1D",
+          "type": "string", "enum": ["Profile1D", "profile1d", "profile_1d"]
+        },
+        "max_attempt": {
+          "description": "Probe budget per sample. Use 1 for a single probe. Zero falls back to 50.",
+          "default": 50,
+          "$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/integerish"
+        },
         "variables": {
+          "description": "Provide one variable with distribution.parameters.min and max. Profile1D uses only the first entry.",
           "type": "array",
           "minItems": 1,
           "items": {"$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/variable"}
         },
         "log_likelihood": {
+          "description": "Named expressions summed for each probe. Reference NuisanceLogL explicitly in Sampling.LogLikelihood to include the best score.",
           "type": "array",
           "items": {
             "type": "object",
@@ -74,9 +84,18 @@
             "additionalProperties": false
           }
         },
-        "target_mode": {"type": "string", "enum": ["min", "minimize", "max", "maximize"]},
-        "rerun_physics": {"type": "boolean"},
+        "target_mode": {
+          "description": "Minimize the score by default. Choose max to maximize a log likelihood.",
+          "default": "min",
+          "type": "string", "enum": ["min", "minimize", "max", "maximize"]
+        },
+        "rerun_physics": {
+          "description": "Re-evaluate physics for each probe. Set false only for a nuisance used solely in expressions.",
+          "default": true,
+          "type": "boolean"
+        },
         "pass_condition": {
+          "description": "Passing probes win equal-score ties. If the best probe fails a condition, the sample is marked Failed.",
           "type": "array",
           "items": {
             "type": "object",

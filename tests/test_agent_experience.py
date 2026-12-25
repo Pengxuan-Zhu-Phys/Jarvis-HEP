@@ -36,6 +36,11 @@ def test_short_bootstrap_keeps_all_rules_and_workflows_with_far_less_output():
     assert json.loads(start)["start"]["verify"][0]["argv"][2] == "results"
     assert short["rules"] == full["rules"]
     assert short["workflows"] == full["workflows"]
+    steps = short["workflows"]["answer_question"]
+    status, routes = invoke(*steps[1]["argv"][1:])
+    assert status == 0 and json.loads(routes)["question_routes"] == full["question_routes"]
+    assert all("|" not in row["argv"][1] for row in full["question_routes"])
+    assert any(step.get("argv", [])[1:3] == ["agent", "inspect"] for step in short["workflows"]["author_yaml"])
     assert short["output_contract"] == full["output_contract"]
     assert "body_markdown" not in short and "command_catalog" not in short
 

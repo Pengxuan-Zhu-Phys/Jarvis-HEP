@@ -81,6 +81,44 @@ class AgentInspectTests(unittest.TestCase):
         self.assertEqual(payload["sources"]["runtime_fields"]["$.Runtime.batch_size"]["layer"], "internal_normalization")
         self.assertFalse(payload["preview"]["truncated"])
 
+        import h5py
+        from jarvishep2.cli.agent_results import dispatch_results
+        database = self.root / "outputs" / "inspection" / "DATABASE"
+        (database / "test").mkdir(parents=True)
+        self.document["Sampling"]["LogLikelihood"] = [{"name": "LogL", "expression": "z"}]
+        self.document["Operas"]["Modules"][0]["output"] = [{"name": "z", "entry": "z"}]
+        self.save()
+        for rel, value in (("samples.hdf5", 1), ("samples.0001.hdf5", 2), ("test/samples.hdf5", None)):
+            with h5py.File(database / rel, "w") as db:
+                db["records"] = [json.dumps({"uuid": rel, "LogL": value, "z": value}).encode()]
+        self.document["Sampling"]["Method"] = "MCMC"
+        self.document["Sampling"]["Bounds"] = {"num_chains": 1, "num_iters": 3, "proposal_scale": 0.1}
+        self.save()
+        (database / "sampler_summary.json").write_text(json.dumps({
+            "method": "MCMC", "chains": [{}], "total_proposed": 3, "total_accepted": 1,
+        }))
+        for flags, expected, count in (([], 0, 2), (["--check"], 1, 1)):
+            with self.subTest(flags=flags), contextlib.redirect_stdout(io.StringIO()) as stream:
+                code = dispatch_results([str(self.card), *flags, "--json"])
+                data = json.loads(stream.getvalue())
+                self.assertEqual(code, expected)
+                self.assertEqual(data["archived"], count)
+                if flags:
+                    self.assertIsNone(data["mcmc_summary"])
+                else:
+                    self.assertEqual(data["mcmc_summary"]["total_proposed"], 3)
+                self.assertEqual(data["finite_logl_fraction"], 1 - expected)
+                self.assertEqual(data["observables"]["z"]["valid"], count - expected)
+
+        with h5py.File(database / "samples.0002.hdf5", "w") as db:
+            db["records"] = [json.dumps({"uuid": "samples.hdf5", "LogL": -1, "z": None}).encode()]
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(dispatch_results([str(self.card), "--json"]), 0)
+            report = json.loads(stream.getvalue())
+            self.assertEqual(report["result_quality"], "review")
+            self.assertEqual(report["duplicate_uuids"], 1)
+            self.assertEqual(report["missing_observables"], {"z": 1})
+
     def test_task_overrides_defaults_and_reports_field_sources(self) -> None:
         defaults = self.root / "deps" / "defaults.yaml"
         defaults.write_text(yaml.safe_dump({"EnvReqs": {
@@ -138,6 +176,7 @@ class AgentInspectTests(unittest.TestCase):
                  for path in self.root.rglob("*") if path.is_file()}
         self.assertEqual(status, 0)
         self.assertTrue(payload["ok"])
+        self.assertEqual(payload["operator_checks"][0]["status"], "unverified")
         self.assertNotIn("user_operator", sys.modules)
         self.assertFalse(sentinel.exists())
         self.assertEqual(before, after)

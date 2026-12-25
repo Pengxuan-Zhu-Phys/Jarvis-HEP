@@ -135,20 +135,21 @@ _CODE_INDEX: dict[str, dict[str, Any]] = {
     "JV2-VAR-040": {"kind": "yaml", "path": "Sampling.Variables"},
     "JV2-VAR-041": {"kind": "yaml", "path": "Sampling.Variables"},
     # Mapper
-    "JV2-MAP-001": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-002": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-003": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-004": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-005": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-006": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-007": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-010": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-050": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-051": {"kind": "yaml", "path": "Sampling"},
-    "JV2-MAP-052": {"kind": "yaml", "path": "Sampling"},
+    "JV2-MAP-001": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-002": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-003": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-004": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-005": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-006": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-007": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-010": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-050": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-051": {"kind": "yaml", "path": "Sampling.Mapper"},
+    "JV2-MAP-052": {"kind": "yaml", "path": "Sampling.Mapper"},
     # Operas
     "JV2-OPR-001": {"kind": "operas"},
     "JV2-OPR-002": {"kind": "operas"},
+    "JV2-OPR-003": {"kind": "operas"},
     "JV2-EXP-001": {"kind": "operas"},
     "JV2-EXP-002": {"kind": "yaml", "path": "Sampling"},
     # Calculator modes / pools
@@ -173,33 +174,34 @@ _CODE_INDEX: dict[str, dict[str, Any]] = {
     "JV2-ARC-015": {"kind": "yaml", "path": "EnvReqs.V2.archiver"},
     "JV2-ENV-001": {"kind": "yaml", "path": "EnvReqs"},
     "JV2-ENV-002": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-003": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-010": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-011": {"kind": "yaml", "path": "EnvReqs"},
+    "JV2-ENV-003": {"kind": "yaml", "path": "EnvReqs.V2"},
+    "JV2-ENV-010": {"kind": "yaml", "path": "EnvReqs.V2"},
+    "JV2-ENV-011": {"kind": "yaml", "path": "EnvReqs.V2"},
     "JV2-ENV-012": {"kind": "yaml", "path": "EnvReqs.V2.checkpoint"},
     "JV2-ENV-013": {"kind": "yaml", "path": "EnvReqs.V2.checkpoint"},
     "JV2-ENV-014": {"kind": "yaml", "path": "EnvReqs.V2.checkpoint"},
     "JV2-ENV-019": {"kind": "yaml", "path": "EnvReqs.V2.worker"},
-    "JV2-ENV-020": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-021": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-022": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-030": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-031": {"kind": "yaml", "path": "EnvReqs"},
+    "JV2-ENV-020": {"kind": "yaml", "path": "EnvReqs.V2.worker"},
+    "JV2-ENV-021": {"kind": "yaml", "path": "EnvReqs.V2.worker"},
+    "JV2-ENV-022": {"kind": "yaml", "path": "EnvReqs.V2.worker"},
+    "JV2-ENV-030": {"kind": "yaml", "path": "EnvReqs.V2.factory"},
+    "JV2-ENV-031": {"kind": "yaml", "path": "EnvReqs.V2.factory"},
     "JV2-ENV-032": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-033": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-034": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-035": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-036": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-037": {"kind": "yaml", "path": "EnvReqs"},
+    "JV2-ENV-033": {"kind": "yaml", "path": "EnvReqs.V2.factory.watchdog"},
+    "JV2-ENV-034": {"kind": "yaml", "path": "EnvReqs.V2.factory.watchdog"},
+    "JV2-ENV-035": {"kind": "yaml", "path": "EnvReqs.V2.monitor"},
+    "JV2-ENV-036": {"kind": "yaml", "path": "EnvReqs.V2.monitor"},
+    "JV2-ENV-037": {"kind": "yaml", "path": "EnvReqs.V2.factory.watchdog"},
     "JV2-ENV-038": {"kind": "yaml", "path": "EnvReqs.V2.factory.archive_backpressure"},
-    "JV2-ENV-040": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-041": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-042": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-043": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-050": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-051": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-052": {"kind": "yaml", "path": "EnvReqs"},
-    "JV2-ENV-053": {"kind": "yaml", "path": "EnvReqs"},
+    "JV2-ENV-040": {"kind": "yaml", "path": "EnvReqs.V2.redis"},
+    "JV2-ENV-041": {"kind": "yaml", "path": "EnvReqs.V2.redis"},
+    "JV2-ENV-042": {"kind": "yaml", "path": "EnvReqs.V2.redis"},
+    "JV2-ENV-043": {"kind": "yaml", "path": "EnvReqs.V2.redis"},
+    "JV2-ENV-050": {"kind": "yaml", "path": "EnvReqs.V2.sample_directory"},
+    "JV2-ENV-051": {"kind": "yaml", "path": "EnvReqs.V2.sample_directory"},
+    "JV2-ENV-052": {"kind": "yaml", "path": "EnvReqs.V2.sample_directory"},
+    "JV2-ENV-053": {"kind": "yaml", "path": "EnvReqs.V2.sample_directory"},
+    "JV2-ENV-054": {"kind": "yaml", "path": "EnvReqs.V2"},
     "JV2-ENV-060": {"kind": "yaml", "path": "EnvReqs.V2.check_modules"},
     "JV2-ENV-061": {"kind": "yaml", "path": "EnvReqs.V2.check_modules"},
     "JV2-ENV-062": {"kind": "yaml", "path": "EnvReqs.V2.check_modules"},
@@ -212,6 +214,7 @@ _CODE_INDEX: dict[str, dict[str, Any]] = {
     "JV2-LOAD-004": {"kind": "center"},
     "JV2-VAL-001": {"kind": "center"},
     "JV2-CLI-001": {"kind": "center"},
+    "JV2-MAN-001": {"kind": "center"},
     "JV2-MAN-002": {"kind": "center"},
     "JV2-AGENT-001": {"kind": "center"},
     "JV2-ENC-001": {"kind": "center"},
@@ -232,62 +235,27 @@ def man_target_for_code(code: str) -> dict[str, Any] | None:
 
 def man_command_for(code: str, path: str | None = None) -> str:
     """Return an executable ``Jarvis man ...`` hint for validate JSON."""
-    entry = man_target_for_code(code)
-    if entry is None:
-        # Fall back to path-based yaml man when possible.
-        p = str(path or "").strip()
-        if p:
-            if p.startswith("$."):
-                p = p[2:]
-            elif p.startswith("$"):
-                p = p[1:].lstrip(".")
-            return f"Run: Jarvis man yaml.{p}"
-        return "Run: Jarvis man"
-    kind = entry.get("kind")
-    if kind == "sampler":
-        method = entry.get("method")
-        if method:
-            return f"Run: Jarvis man sampler.{method}"
-        return "Run: Jarvis man sampler"
-    if kind == "calculator":
-        topic = entry.get("topic")
-        if topic:
-            return f"Run: Jarvis man calculator.{topic}"
-        return "Run: Jarvis man calculator"
-    if kind == "operas":
-        return "Run: Jarvis man operas"
-    if kind == "tokens":
-        return "Run: Jarvis man tokens"
-    if kind == "yaml":
-        p = entry.get("path") or path
-        if p:
-            p = str(p)
-            if p.startswith("$."):
-                p = p[2:]
-            elif p.startswith("$"):
-                p = p[1:].lstrip(".")
-            return f"Run: Jarvis man yaml.{p}"
-        if path:
-            p = str(path)
-            if p.startswith("$."):
-                p = p[2:]
-            elif p.startswith("$"):
-                p = p[1:].lstrip(".")
-            return f"Run: Jarvis man yaml.{p}"
-        return "Run: Jarvis man yaml"
-    return "Run: Jarvis man"
+    return " ".join(["Run: Jarvis man", *resolve_tokens_for_code(code, path)])
+
+
+def _yaml_topic(path: str | None) -> str:
+    """Map untrusted diagnostic paths to known pages, excluding indexes and leaf keys."""
+    field = str(path or "").strip().lstrip("$.").split("[", 1)[0]
+    for topic in (
+        "Sampling.Variables", "Sampling.Bounds", "Sampling.LogLikelihood",
+        "Sampling.Mapper", "Sampling.Nuisance", "EnvReqs.V2",
+        "Scan", "Sampling", "Calculators", "Operas", "EnvReqs", "LibDeps",
+    ):
+        if field == topic or field.startswith(topic + "."):
+            return f"yaml.{topic}"
+    return "yaml"
 
 
 def resolve_tokens_for_code(code: str, path: str | None = None) -> list[str]:
     """Argv tokens for ``resolve_man_request`` / ``dispatch_man`` (dotted topic)."""
     entry = man_target_for_code(code)
     if entry is None:
-        if path:
-            p = str(path)
-            if p.startswith("$."):
-                p = p[2:]
-            return [f"yaml.{p}"]
-        return []
+        return [_yaml_topic(path)] if path else []
     kind = entry.get("kind")
     if kind == "sampler":
         method = entry.get("method")
@@ -300,13 +268,8 @@ def resolve_tokens_for_code(code: str, path: str | None = None) -> list[str]:
     if kind == "tokens":
         return ["tokens"]
     if kind == "yaml":
-        p = entry.get("path") or path
-        if not p:
-            return ["yaml"]
-        p = str(p)
-        if p.startswith("$."):
-            p = p[2:]
-        return [f"yaml.{p}"]
+        topic = entry.get("path")
+        return [f"yaml.{topic}" if topic else _yaml_topic(path)]
     return []
 
 

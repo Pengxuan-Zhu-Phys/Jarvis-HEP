@@ -65,8 +65,8 @@ _CALC_MODULE_FIELD_HELP: dict[str, str] = {
 _OPERAS_FIELD_HELP: dict[str, str] = {
     "name": "Module id for the execution plan / logs.",
     "operator": (
-        "Registered Jarvis-Operas full name. Must return a mapping (dict), "
-        "not a bare scalar. Inspect signatures with: Jarvis operas info NAME"
+        "Registered Jarvis-Operas name or Python dotted callable path. Must return a mapping (dict). "
+        "Jarvis operas info NAME --json covers registered names only. Python imports are checked at runtime."
     ),
     "call_mode": "call (sync) or acall (async wrapper).",
     "selection": "Optional expression; false skips this Opera for the sample.",
@@ -79,7 +79,7 @@ _OPERAS_FIELD_HELP: dict[str, str] = {
     ),
     "output": (
         "List of {name, entry} bindings from the operator mapping into observables. "
-        "Use entry (not expression) for output columns."
+        "Use entry for the returned key and name for its local alias. Without units use a dot path (z for /z)."
     ),
 }
 
@@ -404,6 +404,8 @@ _EXAMPLE_CATALOG: dict[str, str] = {
     "random-calculator": "bin/quickstart_random_calculator.yaml",
     "bridson": "bin/quickstart_bridson_operas.yaml",
     "csv": "bin/quickstart_csv_operas.yaml",
+    "grid": "bin/quickstart_grid_operas.yaml",
+    "mcmc": "bin/quickstart_mcmc_operas.yaml",
     "dynesty": "bin/sampling/Sampling_Dynesty_Simple.yaml",
     "dynesty-full": "bin/sampling/Sampling_Dynesty_Full.yaml",
     "multinest": "bin/sampling/Sampling_MultiNest_Simple.yaml",
@@ -415,6 +417,8 @@ _METHOD_EXAMPLE_TOPICS: dict[str, tuple[str, ...]] = {
     "Random": ("random", "random-operas", "random-calculator"),
     "Bridson": ("bridson",),
     "CSV": ("csv",),
+    "Grid": ("grid",),
+    "MCMC": ("mcmc",),
     "Dynesty": ("dynesty",),
     "MultiNest": ("multinest",),
 }
@@ -423,7 +427,7 @@ _METHOD_EXAMPLE_TOPICS: dict[str, tuple[str, ...]] = {
 _METHOD_DIAGNOSTICS: dict[str, list[str]] = {
     "Bridson": ["JV2-MTH-010", "JV2-MTH-011", "JV2-MTH-012", "JV2-MTH-013"],
     "Random": ["JV2-MTH-001", "JV2-MTH-020", "JV2-MTH-021", "JV2-SCH-001"],
-    "Grid": ["JV2-VAR-001", "JV2-SCH-001"],
+    "Grid": ["JV2-VAR-001", "JV2-VAR-031", "JV2-SCH-001"],
     "CSV": ["JV2-MTH-030", "JV2-MTH-031", "JV2-SCH-001"],
     "AdaptiveBridson": ["JV2-MTH-041", "JV2-MTH-042", "JV2-SCH-001"],
     "ToyMCMC": [
@@ -905,6 +909,9 @@ def _mcmc_runtime_page() -> dict[str, Any]:
             "• Coupled methods (EnsembleMCMC / DEMCMC / PT…): generation or half-ensemble "
             "barriers remain required for science; feedback stays on ``hep:feedback``.\n"
             "• Prefer ``num_chains >= workers`` so the async pipeline can keep workers busy.\n"
+            "• Output: samples.csv can include rejected proposals. Proposals rejected outside the prior can skip evaluation, so transitions can exceed archived rows. Check DATABASE/chain_history.csv "
+            "for repeated (chain_id, step) pairs after resume. Summary R-hat and ESS use accepted "
+            "logL values in the retained history window and cannot establish convergence.\n"
             "• Reference Bounds profile: ``Jarvis man sampler.ToyMCMC``."
         ),
         "chain": [
@@ -1079,6 +1086,11 @@ def _plugin_method_page(method: str) -> dict[str, Any]:
         "summary": summary,
         "keys": _annotate_nav(keys),
         "options_schema": schema,
+        "options_schema_scope": (
+            "OPTIONS_SCHEMA covers plugin-specific Bounds only. The example includes defaults. "
+            "Supply any remaining required options before validation."
+            if schema else "No OPTIONS_SCHEMA. Plugin-specific Bounds pass through unchecked."
+        ),
         "examples": [_plugin_example(method, schema, record.profile)],
         "diagnostics": ["JV2-PLG-002", "JV2-PLG-003", "JV2-PLG-004"],
         "see_also": [
@@ -1089,7 +1101,7 @@ def _plugin_method_page(method: str) -> dict[str, Any]:
         "further_reading": None,
         "capabilities": {
             "type": "plugin",
-            "resume": "implemented",
+            "resume": "implemented" if {"checkpoint", "resume"}.issubset(record.hooks) else "unsupported",
             "profile": record.profile,
             "version": record.version,
             "source": record.source_path
@@ -1752,18 +1764,7 @@ def _path_page(
             PARAMS_REQUIRED,
         )
 
-        parameter_examples: dict[str, dict[str, Any]] = {
-            "Beta": {"alpha": 2.0, "beta": 5.0},
-            "Binomial": {"n": 10, "p": 0.5},
-            "Exponential": {"rate": 1.0},
-            "Flat": {"min": 0.0, "max": 1.0},
-            "Gamma": {"shape": 2.0, "scale": 1.0},
-            "Log": {"min": 1.0e-3, "max": 1.0e3},
-            "Log-Normal": {"mean": 0.0, "stddev": 1.0},
-            "Logit": {"location": 0.0, "scale": 1.0},
-            "Normal": {"mean": 0.0, "stddev": 1.0},
-            "Poisson": {"lambda": 1.0},
-        }
+        from jarvishep2.diagnostic_guidance import DISTRIBUTION_EXAMPLES as parameter_examples
         value_rules: dict[str, list[str]] = {
             "Beta": ["alpha > 0", "beta > 0"],
             "Binomial": ["n is a non-negative integer", "0 <= p <= 1"],
@@ -1803,6 +1804,11 @@ def _path_page(
                     "required_parameters": req,
                     "allowed_parameters": allowed,
                     "optional_parameters": optional,
+                    "required_by_method": {"Grid": ["num"], "Bridson": ["length"]},
+                    "examples_by_method": {
+                        "Grid": {**parameter_examples[dtype], "num": 10},
+                        "Bridson": {**parameter_examples[dtype], "length": 1.0},
+                    },
                     "parameter_example": parameter_examples[dtype],
                 }
             )
@@ -1873,7 +1879,8 @@ def _path_page(
                 "• Scope: list of sampling variables.\n"
                 "• Item shape: name required; description optional; distribution.type and distribution.parameters required.\n"
                 "• Choices: every supported distribution and its complete parameter vocabulary is listed below.\n"
-                "• Method additions: Bridson requires parameters.length; Grid requires parameters.num."
+                "• Method additions: Bridson requires parameters.length; Grid requires parameters.num. "
+                "These override optional_parameters for every distribution."
             ),
             "list_title": "Distributions",
             "list_rows": list_rows,
@@ -2548,7 +2555,7 @@ def _operas_page() -> dict[str, Any]:
             "• Units: input.unit is the source; output.unit is storage. Any unit enables canonical processing.\n"
             "• unit_policy: strict requires confirmed input sources; it is independent of validate --strict.\n"
             "• Unit entry: dot path or JSON Pointer; output entry '' preserves the canonical result.\n"
-            "• validate checks structure; run/check preflight verifies registered JO contracts.\n"
+            "• validate compares available output metadata without importing task callables. Verify actual values with Jarvis agent results TASK.yaml --json.\n"
             "• DATABASE/unit_execution.json maps columns to units once per scan. Jarvis check uses DATABASE/test/."
         ),
         "keys": keys,
@@ -2883,7 +2890,7 @@ def resolve_man_request(
 
     if head == "agent-readme":
         if rest or io_type or direction or full:
-            raise KeyError("agent-readme accepts only --json; use Jarvis agent --help for helpers")
+            raise KeyError("agent-readme accepts --brief and --json. Use Jarvis agent --help for helpers.")
         from jarvishep2.cli.agent import agent_contract
         return agent_contract()
 
@@ -3361,6 +3368,7 @@ def _print_man_help() -> None:
     for option, description in (
         ("-h, --help", "Show this card."),
         ("--json", "Emit a machine-readable page; preferred for coding agents."),
+        ("--brief", "For agent-readme, show the short agent contract."),
         ("--code JV2-XXX-NNN", "Jump from a diagnostic code to its relevant man page."),
         ("--type TYPE", "Open a Portal file-type table, for example --type JSON."),
         (
