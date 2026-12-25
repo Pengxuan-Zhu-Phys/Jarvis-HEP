@@ -404,6 +404,72 @@ class ArchiveHandoffUnitTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(other_bucket["bucket_dir"] + ".tar.gz"))
             self.assertFalse(os.path.exists(bucket["bucket_dir"]))
 
+    def test_final_packing_waits_for_progress_but_not_for_a_stall(self) -> None:
+        def pack(path, *, cancelled, **kwargs):
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
+                time.sleep(0.05)
+                if (not stalled and cancelled()) or cancel.is_set():
+                    raise InterruptedError
+            return pack_bucket_dir(path, cancelled=cancelled, **kwargs)
+
+        from jarvishep2.io.sample_bucket import pack_bucket_dir
+
+        # Packing takes 1.2 s in each case, longer than both limits below.
+        for stalled, interrupted, packed in ((False, False, True), (True, False, False), (False, True, False)):
+            with (self.subTest(stalled=stalled, interrupted=interrupted),
+                  tempfile.TemporaryDirectory() as tmpdir,
+                  mock.patch("jarvishep2.io.archiver._PACK_STALL_TIMEOUT_SEC", 0.4),
+                  mock.patch("jarvishep2.io.archiver._PACK_INTERRUPT_TIMEOUT_SEC", 0.4),
+                  mock.patch("jarvishep2.io.archiver.pack_bucket_dir", side_effect=pack)):
+                cancel = threading.Event()
+                redis = make_fakeredis_queue()
+                redis.connect()
+                sample_root = os.path.join(tmpdir, "SAMPLE")
+                redis.init_sample_buckets(sample_root=sample_root, limit=1, pack=True, enabled=True)
+                bucket = redis.allocate_sample_bucket()
+                os.makedirs(os.path.join(bucket["bucket_dir"], "first"))
+                redis.finish_sample_bucket(bucket["bucket_id"])
+                redis.seal_current_sample_bucket()
+                archiver = SimpleArchiver(
+                    redis, os.path.join(tmpdir, "DATABASE", "samples.hdf5"), sample_root=sample_root,
+                    archiver_config={"batch_size": 1}, scan_name="final-pack", cancel_packing=cancel,
+                )
+                archiver.start()
+                redis.submit_result({"uuid": "first", "sample_index": 0, **bucket})
+                try:
+                    self.assertTrue(archiver.stop(producers_stopped=True, interrupted=interrupted))
+                finally:
+                    redis.close()
+                self.assertEqual(archiver.records_written, 1)
+                self.assertEqual(os.path.isfile(bucket["bucket_dir"] + ".tar.gz"), packed)
+                self.assertEqual(os.path.isdir(bucket["bucket_dir"]), not packed)
+
+    def test_parent_waits_while_the_child_reports_packing_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            process = ArchiverProcess({}, db_path=os.path.join(tmpdir, "s.hdf5"), sample_root=tmpdir)
+        started = time.monotonic()
+
+        def join(timeout):
+            time.sleep(timeout)
+            if advancing:
+                process._pack_progress.value = time.monotonic()
+
+        def alive():
+            return not advancing or time.monotonic() - started < 0.8
+
+        with (mock.patch("jarvishep2.io.archiver._PACK_STALL_TIMEOUT_SEC", 0.3),
+              mock.patch.object(process, "join", side_effect=join),
+              mock.patch.object(process, "is_alive", side_effect=alive)):
+            advancing = True
+            self.assertTrue(process.stop(timeout=0.25))
+            advancing = False
+            self.assertFalse(process.stop(timeout=0.25))
+            with mock.patch.object(process, "join", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    process.stop(timeout=0.25)
+            self.assertTrue(process._cancel_packing.is_set())
+
     def test_archive_receipts_cursor_stops_at_the_first_missing_index(self) -> None:
         from jarvishep2.sample import Sample
         from jarvishep2.sampling.archive_receipts import ArchiveReceipts

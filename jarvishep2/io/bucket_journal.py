@@ -19,7 +19,7 @@ RETIRE = BUCKET_META + ":retire"
 # A late completion must not resurrect a retired bucket. Absence of the
 # journal token also prevents a stale archiver from deleting a new run.
 _RETIRE = """
-local owner,epoch,writer,path,bid,n,packed=unpack(ARGV)
+local owner,epoch,writer,path,bid,n,packed,kept=unpack(ARGV)
 if redis.call('GET',KEYS[1])~=owner or
    redis.call('HGET',KEYS[2],'journal')~=path then return 0 end
 local field='bucket/'..bid
@@ -29,8 +29,8 @@ if epoch~='' then
 elseif redis.call('EXISTS',KEYS[4])==1 then return 0 end
 local s=redis.call('HMGET',KEYS[3],'sealed','active','assigned','completed','archived','packing','packed')
 if s[1]~='1' or s[2]~='0' or s[3]~=n or s[4]~=n or s[5]~=n
-    or s[6]=='1' or (s[7] or '0')~=packed then return 0 end
-if packed=='0' then
+    or (s[6] or '0')~=kept or (s[7] or '0')~=packed then return 0 end
+if packed=='0' and kept=='0' then
     if redis.call('LINDEX',KEYS[5],0)~=bid then return 0 end
     redis.call('LPOP',KEYS[5])
 end
@@ -85,7 +85,7 @@ class BucketJournal:
         self.pack = meta["pack"] == "1"
         self.error = None
 
-    def retire(self, bid, file=None):
+    def retire(self, bid, file=None, *, kept=False):
         bid = int(bid)
         state = self.q.get_bucket_state(bid)
         n = int(state.get("assigned", 0))
@@ -95,7 +95,8 @@ class BucketJournal:
         if (
             n <= 0
             or artifact.resolve().parent != self.root
-            or self.pack != bool(file)
+            or self.pack != bool(file or kept)
+            or (kept and file)
             or (
                 file
                 and (
@@ -109,7 +110,7 @@ class BucketJournal:
             raise RuntimeError(f"invalid SAMPLE product {bid}")
         with connect(self.path) as db:
             db.execute(
-                "INSERT INTO sealed VALUES (?,?,?,?)", (bid, n, str(artifact), size)
+                "INSERT INTO sealed VALUES (?,?,?,?)", (bid, n, str(artifact), None if kept else size)
             )
         key = BUCKET_STATE.format(id=bid)
         try:
@@ -127,18 +128,19 @@ class BucketJournal:
                 self.path,
                 bid,
                 n,
-                int(self.pack),
+                int(bool(file)),
+                int(kept),
             )
         except Exception as exc:
             from jarvishep2.queue._redis_proc_board import _lua_unavailable
 
             if self.epoch or not _lua_unavailable(exc):
                 raise
-            ok = self._legacy_retire(key, bid, n)
+            ok = self._legacy_retire(key, bid, n, kept)
         if not ok:
             raise RuntimeError(f"SAMPLE retirement refused for {bid}")
 
-    def _legacy_retire(self, key, bid, n):
+    def _legacy_retire(self, key, bid, n, kept):
         """Redis adapters without Lua may only retire legacy buckets."""
         from redis.exceptions import WatchError
 
@@ -156,8 +158,8 @@ class BucketJournal:
                     if (
                         not state.get("sealed")
                         or state.get("active")
-                        or state.get("packing")
-                        or bool(state.get("packed")) != self.pack
+                        or bool(state.get("packing")) != kept
+                        or bool(state.get("packed")) != (self.pack and not kept)
                         or any(
                             state.get(k) != n
                             for k in ("assigned", "archived", "completed")
@@ -196,8 +198,9 @@ def verify_journal(q, meta, first, path):
     last = int(meta["current"]) - (meta["count"] == "0")
     with connect(path) as db:
         db.execute("CREATE TEMP TABLE files(bid INTEGER PRIMARY KEY, path TEXT)")
-        if pack and last >= first:
-            with open(archive_manifest_path(str(root)), encoding="utf8") as stream:
+        manifest = Path(archive_manifest_path(str(root)))
+        if pack and last >= first and manifest.exists():
+            with manifest.open(encoding="utf8") as stream:
                 for line in stream:
                     info = json.loads(line)
                     bid = int(info["bucket"])
@@ -212,12 +215,15 @@ def verify_journal(q, meta, first, path):
         ):
             artifact = Path(file)
             name = format_bucket_name(bid, width=int(meta["width"]))
+            # NULL records an explicitly skipped tar. A normal tar must still
+            # match the manifest and the recorded, non-zero byte count.
+            directory = not pack or size is None
             if (
                 bid != expected
                 or n <= 0
                 or artifact.resolve().parent != root
                 or (
-                    pack
+                    not directory
                     and (
                         listed != file
                         or not artifact.is_file()
@@ -226,7 +232,7 @@ def verify_journal(q, meta, first, path):
                         or artifact.name.split("__")[0].removesuffix(".tar.gz") != name
                     )
                 )
-                or (not pack and (not artifact.is_dir() or artifact.name != name))
+                or (directory and (listed or not artifact.is_dir() or artifact.name != name))
             ):
                 raise RuntimeError(f"missing SAMPLE product {expected}")
             expected += 1

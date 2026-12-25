@@ -193,6 +193,13 @@ def pack_bucket_dir(
         pruning = os.path.join(parent, f".{os.path.basename(out_path)}.pruning")
         os.rename(source, pruning)
         sync_dir(parent)
+        # The callback only reports progress while deleting many small files.
+        with os.scandir(pruning) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                    if cancelled is not None:
+                        cancelled()
         shutil.rmtree(pruning, ignore_errors=True)
 
     if manifest_jsonl_path:

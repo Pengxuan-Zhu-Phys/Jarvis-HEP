@@ -9,6 +9,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Mapping
+from multiprocessing import parent_process
 from typing import Any
 from uuid import uuid4
 
@@ -48,7 +49,10 @@ Process = get_spawn_context().Process
 # milestones.  The forced final update is still emitted regardless of this
 # interval.
 DATARECORDER_PROGRESS_INTERVAL = 500
-_PACK_SHUTDOWN_TIMEOUT_SEC = 10.0
+# A finished scan waits for packing as long as it makes progress. An interrupted
+# scan gives it a short total budget.
+_PACK_STALL_TIMEOUT_SEC = 60.0
+_PACK_INTERRUPT_TIMEOUT_SEC = 10.0
 _PACK_WORKERS = 2
 _PACK_POLL_SEC = 0.2
 
@@ -352,6 +356,8 @@ class SimpleArchiver:
         logger: Any | None = None,
         pending_batch: Any | None = None,
         cancel_packing: Any | None = None,
+        pack_progress: Any | None = None,
+        skip_final_packing: Any | None = None,
     ) -> None:
         self.redis = redis_queue
         # Process mode publishes the in-memory batch length so the parent stall
@@ -429,10 +435,15 @@ class SimpleArchiver:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._pack_finish = threading.Event()
+        self.skip_final_packing = (skip_final_packing if skip_final_packing is not None
+                                   else get_spawn_context().RawValue("b", False))
         self._pack_cancel = cancel_packing if cancel_packing is not None else threading.Event()
         self._pack_threads: list[threading.Thread] = []
         self._pack_stats_lock = threading.Lock()
         self._pack_level = int(cfg.get("compress_level", SAMPLE_DIRECTORY_DEFAULTS["compress_level"]))
+        self._pack_progress = 0.0
+        # Process mode lets the parent see that final packing still advances.
+        self._pack_progress_published = pack_progress
         self._manifest_jsonl = archive_manifest_path(self.sample_root)
         # DATABASE / samples.hdf5 row counter → separate DataRecorder sink.
         self._datarecorder_logger = get_jarvis_logger("datarecorder")
@@ -646,12 +657,14 @@ class SimpleArchiver:
             if not bucket_dir:
                 continue
             archive = None
+            kept = False
             observed_success = False
-            next_progress = time.monotonic() + 1
+            self._pack_progress = time.monotonic()
+            next_progress = self._pack_progress + 1
 
             def cancelled() -> bool:
                 nonlocal next_progress
-                now = time.monotonic()
+                now = self._pack_progress = time.monotonic()
                 if self._pack_owner is not None and now >= next_progress:
                     next_progress = now + 1
                     try:
@@ -659,16 +672,20 @@ class SimpleArchiver:
                     except Exception:
                         # Pressure telemetry must not interrupt writing a tar.
                         pass
-                return self._pack_cancel.is_set()
+                return self._pack_cancel.is_set() or (
+                    self.skip_final_packing.value and self._pack_finish.is_set()
+                )
 
             try:
                 self._logger.info("Packing SAMPLE bucket %s", _short_path(bucket_dir))
+                if self.skip_final_packing.value and self._pack_finish.is_set():
+                    raise InterruptedError
                 archive = pack_bucket_dir(
                     bucket_dir,
                     sample_root=sample_root,
                     manifest_jsonl_path=self._manifest_jsonl,
                     prune=True,
-                    cancelled=cancelled if self._pack_owner else self._pack_cancel.is_set,
+                    cancelled=cancelled,
                     compress_level=self._pack_level,
                 )
                 if archive is None:
@@ -696,6 +713,10 @@ class SimpleArchiver:
                 if isinstance(exc, InterruptedError) and self._pack_cancel.is_set():
                     self._logger.info("SAMPLE bucket left unpacked -> %s", _short_path(bucket_dir))
                     return
+                if isinstance(exc, InterruptedError) and self.skip_final_packing.value and self._pack_finish.is_set():
+                    # A user skip still owes the same product and row checks.
+                    kept = True
+                    continue
                 # Leave packing flag set; operator can inspect / re-seal later.
                 _log_archiver_kv(
                     self._logger,
@@ -714,36 +735,67 @@ class SimpleArchiver:
                 if self._pack_owner is not None:
                     try:
                         self.redis._pack_transition(
-                            "finish", self._pack_owner, str(bucket_id), int(observed_success)
+                            "skip" if kept else "finish", self._pack_owner, str(bucket_id), int(observed_success)
                         )
                     except Exception as exc:
                         self._logger.warning("SAMPLE bucket pressure update failed -> %s", exc)
 
-                if self._journal and archive is not None:
+                if self._journal and (archive is not None or kept):
                     try:
-                        self._journal.retire(bucket_id, archive)
+                        self._journal.retire(bucket_id, archive, kept=kept)
                     except Exception as exc:
                         self._journal.error = exc
                         return
 
-    def _finish_bucket_packing(self, *, drain: bool) -> None:
+    def _finish_bucket_packing(self, *, drain: bool, interrupted: bool = False) -> None:
         if not self._pack_threads:
             return
 
-        def join_packers(timeout: float) -> list[threading.Thread]:
-            deadline = time.monotonic() + timeout
-            for packer in self._pack_threads:
-                packer.join(timeout=max(0.0, deadline - time.monotonic()))
-            return [packer for packer in self._pack_threads if packer.is_alive()]
+        def join_packers(timeout: float, *, cancelling: bool = False) -> list[threading.Thread]:
+            since = time.monotonic()
+            next_notice = since + 1.0
+            while alive := [packer for packer in self._pack_threads if packer.is_alive()]:
+                now = time.monotonic()
+                if not cancelling:
+                    if self._pack_cancel.is_set() or (parent is not None and not parent.is_alive()):
+                        break
+                    if not interrupted:
+                        since = max(since, self._pack_progress)
+                        if self._pack_progress_published is not None:
+                            self._pack_progress_published.value = since
+                    if now >= next_notice:
+                        self._logger.info(
+                            "Final SAMPLE packing in progress (%d buckets packed). "
+                            "Ctrl+C skips remaining compression and keeps the unpacked directories.",
+                            self.buckets_packed, extra={"screen": True},
+                        )
+                        next_notice = now + 30.0
+                left = since + timeout - now
+                if left <= 0:
+                    break
+                alive[0].join(timeout=min(_PACK_POLL_SEC, left))
+            return alive
+
+        parent = parent_process()
 
         self._pack_finish.set()
         if not drain:
             self._pack_cancel.set()
-        self._pack_threads = join_packers(1.0 if self._pack_cancel.is_set() else _PACK_SHUTDOWN_TIMEOUT_SEC)
-        if self._pack_threads and not self._pack_cancel.is_set():
-            self._logger.warning("SAMPLE bucket packing timed out; leaving remaining directories unpacked")
-            self._pack_cancel.set()
-            self._pack_threads = join_packers(1.0)
+        if not self._pack_cancel.is_set():
+            self._pack_threads = join_packers(
+                _PACK_INTERRUPT_TIMEOUT_SEC if interrupted else _PACK_STALL_TIMEOUT_SEC
+            )
+            if self._pack_threads and not self._pack_cancel.is_set():
+                self._logger.warning(
+                    "SAMPLE bucket packing stopped (%s); leaving remaining directories unpacked",
+                    "scan interrupted" if interrupted else
+                    "control process exited" if parent is not None and not parent.is_alive() else
+                    f"no progress for {_PACK_STALL_TIMEOUT_SEC:g}s",
+                )
+                self._pack_cancel.set()
+        self._pack_threads = join_packers(1.0, cancelling=True)
+        if drain and self.skip_final_packing.value:
+            self._logger.info("Remaining SAMPLE directories kept unpacked.", extra={"screen": True})
 
     def _run_loop(self) -> None:
         # Thread shares the control process title; only Process-mode Archiver
@@ -808,7 +860,10 @@ class SimpleArchiver:
     def is_alive(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def stop(self, *, wait: bool = True, drain: bool = True, producers_stopped: bool = False) -> bool:
+    def stop(
+        self, *, wait: bool = True, drain: bool = True, producers_stopped: bool = False,
+        interrupted: bool = False,
+    ) -> bool:
         """Return true only after the loop and writer have both closed."""
         self._stop_event.set()
         if not drain:
@@ -831,7 +886,7 @@ class SimpleArchiver:
             self._pack_cancel.set()
             raise
         finally:
-            self._finish_bucket_packing(drain=drain)
+            self._finish_bucket_packing(drain=drain, interrupted=interrupted)
             if drain and self._journal:
                 self._journal.drain()
         _log_archiver_kv(
@@ -875,6 +930,9 @@ class ArchiverProcess(Process):
         self._stop_event = get_spawn_context().Event()
         self._producers_stopped = get_spawn_context().Event()
         self._cancel_packing = get_spawn_context().Event()
+        self.skip_final_packing = get_spawn_context().RawValue("b", False)
+        self._interrupted = get_spawn_context().Event()
+        self._pack_progress = get_spawn_context().Value("d", 0.0, lock=False)
         self.records_written = get_spawn_context().Value("i", 0)
         self.pending_batch = get_spawn_context().Value("i", 0)
         # 1 while the child archive loop is the one publishing pending_batch.
@@ -933,12 +991,15 @@ class ArchiverProcess(Process):
             logger=logger,
             pending_batch=self.pending_batch,
             cancel_packing=self._cancel_packing,
+            pack_progress=self._pack_progress,
+            skip_final_packing=self.skip_final_packing,
         )
         archiver.start()
         self._set_loop_alive(True)
         expected_owner = str(self.archiver_config.get("control_lock_owner") or "").strip()
         next_lease_check = 0.0
         missing_since: float | None = None
+        lost_control = False
         grace_sec = control_lock_missing_grace_sec()
 
         def _publish_archiver_board() -> None:
@@ -986,6 +1047,7 @@ class ArchiverProcess(Process):
                     now=now,
                     grace_sec=grace_sec,
                 )
+                lost_control = decision in ("shutdown_stolen", "shutdown_missing")
                 if decision == "shutdown_stolen":
                     logger.warning(
                         "control lock stolen by %r (expected %r); "
@@ -1012,7 +1074,10 @@ class ArchiverProcess(Process):
                 next_lease_check = now + 1.0
         finalization_error: Exception | None = None
         try:
-            if archiver.stop(wait=True, producers_stopped=self._producers_stopped.is_set()) is False:
+            if archiver.stop(
+                wait=True, producers_stopped=self._producers_stopped.is_set(),
+                interrupted=lost_control or self._interrupted.is_set(),
+            ) is False:
                 raise TimeoutError("Archiver thread did not stop; writer remains open")
         except Exception as exc:
             finalization_error = exc
@@ -1056,20 +1121,36 @@ class ArchiverProcess(Process):
 
     def stop(
         self, *, wait: bool = True, timeout: float = 5.0, drain: bool = True,
-        producers_stopped: bool = False,
+        producers_stopped: bool = False, interrupted: bool = False,
     ) -> bool:
         """Stop the child Archiver.
 
         The child always drains result rows before closing its writer.
-        ``drain=False`` stops SAMPLE packing promptly on interruption.
+        ``drain=False`` stops SAMPLE packing promptly. ``interrupted`` gives it
+        a short budget. Otherwise *timeout* restarts while packing progresses.
         """
         if not drain:
             self._cancel_packing.set()
         if producers_stopped:
             self._producers_stopped.set()
+        if interrupted:
+            self._interrupted.set()
         self._stop_event.set()
         if wait:
-            self.join(timeout=max(0.1, float(timeout)))
+            limit = max(0.1, float(timeout))
+            deadline = time.monotonic() + limit
+            seen = self._pack_progress.value
+            try:
+                while self.is_alive() and (left := deadline - time.monotonic()) > 0:
+                    self.join(timeout=min(_PACK_POLL_SEC, left))
+                    if self._pack_progress.value != seen:
+                        seen = self._pack_progress.value
+                        # The child reports a stall itself; let it exit first.
+                        deadline = time.monotonic() + _PACK_STALL_TIMEOUT_SEC + limit
+            except BaseException:
+                # Ctrl+C while waiting: do not leave a long packing job behind.
+                self._cancel_packing.set()
+                raise
         return not self.is_alive()
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import signal
 from types import SimpleNamespace
 from unittest import mock
 
@@ -35,6 +36,24 @@ def _core():
         _resolve_database_dir=mock.Mock(return_value="unused"), write_run_summary=mock.Mock(),
         _release_redis_control_lock=mock.Mock(), _stop_managed_redis=mock.Mock(),
     )
+
+
+def test_ctrl_c_during_shutdown_skips_only_compression(tmp_path):
+    core = _core()
+    core._signal_handlers_installed = False
+    core._previous_signal_handlers = {}
+    core._shutdown_in_progress = True
+    core._user_interrupt = False
+    core.archiver = ArchiverProcess({}, db_path=str(tmp_path / "db"), sample_root=str(tmp_path))
+    runtime = _RuntimeSupervisor(core)
+    with mock.patch("signal.signal") as install:
+        runtime._install_control_signal_handlers()
+        handler = next(c.args[1] for c in install.call_args_list if c.args[0] == signal.SIGINT)
+        handler(signal.SIGINT, None)
+        handler(signal.SIGINT, None)
+    assert core.archiver.skip_final_packing.value
+    assert not core.archiver._cancel_packing.is_set()
+    assert not core._interrupt_requested
 
 
 def test_summary_failure_still_releases_lock_and_stops_workers():
@@ -184,7 +203,8 @@ def test_archiver_child_reports_unclean_finalization_and_closes_redis(failure):
     if failure in {"drain", "close"}:
         child.stop.side_effect = OSError(f"{failure} failed")
     queue = mock.Mock()
-    with mock.patch.object(module, "SimpleArchiver", return_value=child), \
+    with mock.patch.object(module.signal, "signal"), \
+         mock.patch.object(module, "SimpleArchiver", return_value=child), \
          mock.patch.object(module, "RedisQueue", return_value=queue), \
          mock.patch("jarvishep2.proc_title.set_process_title"), \
          mock.patch("jarvishep2.logging.setup_jarvis_logging"), \
@@ -194,7 +214,9 @@ def test_archiver_child_reports_unclean_finalization_and_closes_redis(failure):
                 ArchiverProcess.run(process)
         else:
             ArchiverProcess.run(process)
-    child.stop.assert_called_once_with(wait=True, producers_stopped=False)
+    child.stop.assert_called_once_with(
+        wait=True, producers_stopped=False, interrupted=False,
+    )
     queue.close.assert_called_once()
     assert process.records_written.value == 3
 

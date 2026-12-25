@@ -249,15 +249,17 @@ def test_streaming_csv_and_sparse_resume(tmp_path, monkeypatch):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("pack", [False, True])
+@pytest.mark.parametrize("pack", [False, True, "skip"])
 @pytest.mark.parametrize("managed", [False, True])
-def test_bucket_retirement_and_product_proof(rig, tmp_path, managed, pack):
+def test_bucket_retirement_and_product_proof(rig, tmp_path, managed, pack, monkeypatch):
     from jarvishep2.io import bucket_journal
     from jarvishep2.io.archiver import SimpleArchiver
     from jarvishep2.management.archive import ArchiveManager
     from jarvishep2.management.general import BOARD
     from jarvishep2.management.seal import verify
 
+    skip = pack == "skip"
+    pack = bool(pack)
     q, m = rig
     if not managed:
         q.r.delete(BOARD)
@@ -278,6 +280,20 @@ def test_bucket_retirement_and_product_proof(rig, tmp_path, managed, pack):
     else:
         bucket_journal.configure(q, cfg, db)
     w = SimpleArchiver(q, db, sample_root=str(root), archiver_config=cfg)
+    if skip:
+        # Keep one real tar, then interrupt a running pack with more queued.
+        from jarvishep2.io.sample_bucket import pack_bucket_dir
+
+        def partial(path, **kwargs):
+            if not w.buckets_packed:
+                return pack_bucket_dir(path, **kwargs)
+            assert w._pack_finish.wait(5)
+            w.skip_final_packing.value = True
+            assert kwargs["cancelled"]()
+            raise InterruptedError
+
+        monkeypatch.setattr("jarvishep2.io.archiver._PACK_WORKERS", 1)
+        monkeypatch.setattr("jarvishep2.io.archiver.pack_bucket_dir", partial)
     w.start()
     try:
         for i in range(11):
@@ -294,7 +310,10 @@ def test_bucket_retirement_and_product_proof(rig, tmp_path, managed, pack):
     assert not list(q.r.hscan_iter(BOARD, match="bucket/*"))
     if managed:
         assert verify(a) == 11
-        if pack:
+        if skip:
+            assert len(list(root.glob("*.tar.gz"))) == 1
+            next(p for p in root.iterdir() if p.is_dir()).rename(tmp_path / "missing")
+        elif pack:
             from jarvishep2.queue.redis_queue import BUCKET_META
 
             q.r.hset(BUCKET_META, "failed_buckets", 1)

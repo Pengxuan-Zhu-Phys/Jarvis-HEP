@@ -1257,7 +1257,11 @@ class _RuntimeSupervisor:
 
         def _stop_handler(signum: int, _frame: Any) -> None:
             if signum == signal.SIGINT and (core._shutdown_in_progress or core._user_interrupt):
-                return  # A repeated Ctrl+C must not interrupt the archive flush.
+                # Never acquire an Event lock in a signal handler or interrupt
+                # the result flush. The normal join loop cancels only packing.
+                if isinstance(core.archiver, (SimpleArchiver, ArchiverProcess)):
+                    core.archiver.skip_final_packing.value = True
+                return
             if not core._interrupt_requested:
                 core._user_interrupt = True
             core._interrupt_requested = True
@@ -1416,6 +1420,7 @@ class _RuntimeSupervisor:
                         stopped = archiver.stop(
                             wait=wait, timeout=timeout, drain=drain,
                             producers_stopped=producers_stopped,
+                            **({"interrupted": True} if interrupted else {}),
                         )
                         archiver_stopped = not archiver.is_alive()
                         if stopped is False or not archiver_stopped:
@@ -1426,6 +1431,7 @@ class _RuntimeSupervisor:
                         stopped = archiver.stop(
                             wait=wait, drain=drain,
                             **({"producers_stopped": True} if producers_stopped else {}),
+                            **({"interrupted": True} if interrupted else {}),
                         )
                         archiver_stopped = (
                             not archiver.is_alive() if isinstance(archiver, SimpleArchiver)

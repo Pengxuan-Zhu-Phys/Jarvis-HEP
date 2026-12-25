@@ -59,6 +59,11 @@ the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 - Use gzip level 1 by default for SAMPLE buckets to reduce compression
   time. Archives may be larger. Set `EnvReqs.V2.sample_directory.compress_level`
   to an integer from 0 to 9 to override the default.
+- Let a finished scan wait for the last SAMPLE buckets while packing makes
+  progress. Large buckets no longer turn a completed scan into a failed run
+  after 10 seconds. Packing without progress for 60 seconds is still stopped.
+  Show final packing progress and let Ctrl+C skip remaining compression.
+  Verify the retained SAMPLE directories and completed archives before success.
 - Keep a running scan alive when a replacement Worker fails to initialize
   or disconnects during activation. Wait for exit before retrying the slot.
   Initial pool startup still fails fast.

@@ -152,6 +152,8 @@ if not assigned then return 0 end
 redis.call('HDEL', active, bucket)
 redis.call('HINCRBY', meta, 'active_buckets', -1)
 redis.call('HINCRBY', meta, 'outstanding_points', -tonumber(assigned))
+-- An explicit final skip leaves the claimed directory for journal verification.
+if op == 'skip' then progress() return 1 end
 if arg == '1' then
     redis.call('HSET', ARGV[5] .. bucket, 'packed', 1, 'packing', 0)
     redis.call('HINCRBY', meta, 'completed_buckets', 1)
