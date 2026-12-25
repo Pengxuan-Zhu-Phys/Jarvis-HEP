@@ -224,6 +224,13 @@ Jarvis man calculator.execution.output --type JSON
 `Jarvis validate` checks a card for mistakes without starting a scan (and
 without needing Redis). Run it before every `Jarvis run`.
 
+An expression with no known source for a variable raises `JV2-EXP-002`.
+Check spelling and any outputs supplied at runtime. For registered Operas,
+`validate --json` and `agent inspect --json` include `operator_checks`.
+`JV2-OPR-003` means the available metadata does not list the requested
+output. Metadata may be partial. Python import paths remain unverified.
+Use `Jarvis validate TASK.yaml --strict` to treat these warnings as errors.
+
 Define each sample variable once in the YAML. Multiple modules can read the
 same input. Give their outputs distinct names, even when their selections
 are mutually exclusive or one module runs after the other. For example, two
@@ -433,13 +440,17 @@ final JSON or usable checkpoint.
 Usage and configuration errors before execution return 2. A runtime
 failure returns 1. For an unexpected `ValueError` during a scan or check,
 the terminal shows the traceback and JSON reports the error type and message.
-An interrupted run returns 130. Preserve the stopped scan, then use
+An interrupted run returns 130. Check `extras.resume_warning` in the JSON
+response before using `resume_command`. If external Calculators may still
+be writing, wait for them to exit. Preserve the stopped scan and use
 `Jarvis run TASK.yaml --resume --json` with its matching checkpoint.
 When a short scan has results but no checkpoint, choose a new `Scan.name`
 or move the previous results aside before starting again.
 
-Read `Jarvis agent results TASK.yaml --json` after execution. The CLI writes
-one `run_outcome.json` in the corresponding database directory on return.
+Read `Jarvis agent results TASK.yaml --json` after execution. When the CLI
+returns a scan outcome, it writes `DATABASE/run_outcome.json`. A module
+check uses `DATABASE/test/run_outcome.json`. A forced exit may leave an
+old or missing file.
 For a scan, this file and `run --json` include `archived_total` across all
 shards. On resume, `archived` can count only new writes. Agent results
 compare the full database with `archived_total` to verify completion.
@@ -476,7 +487,8 @@ For a scan named `my_scan`, the project folder typically contains:
 outputs/my_scan/
 ├── DATABASE/
 │   ├── samples.hdf5              # results for every evaluated point
-│   └── samples.csv               # same results as CSV, written when the scan finishes
+│   ├── samples.csv               # same results as CSV, written when the scan finishes
+│   └── run_outcome.json          # CLI exit status and counts for the last run
 ├── SAMPLE/
 │   ├── 000001/<uuid>/             # files produced for each point (if kept)
 │   └── 000001.tar.gz              # the same files, compressed in groups (if enabled)
@@ -513,13 +525,25 @@ Worker result completes each sample. MCMC checkpoints also preserve chain
 state, random generators and pending proposals. Independent chains can save
 with evaluations in flight. Coupled methods save after a full round.
 
-Press `Ctrl+C` to stop the scan. Resume requires a valid saved snapshot.
-Jarvis checks the configuration and archived results before continuing.
+**Stopping a scan.** Press `Ctrl+C` once. Workers stop taking new samples
+and share a five-second window to finish current work. Closing the archive
+and Redis can take a few more seconds. If a Worker must be stopped, a
+Calculator it started can keep running. Jarvis reports the last recorded
+process group IDs (PGIDs) when available. Wait for these jobs to exit before
+reusing their directories. A PGID is diagnostic information only. Jarvis
+still checks directory ownership, the saved snapshot and the archived
+results before resuming.
+
+**Finishing a scan.** During final SAMPLE compression, Jarvis displays a
+notice after one second and repeats it every 30 seconds. It waits while
+packing advances. In this phase `Ctrl+C` skips the remaining compression
+and lets Jarvis finish verifying the results. Completed archives and
+uncompressed directories can coexist. An incomplete archive or a missing
+directory still fails verification.
 
 **Saving disk space.** By default Jarvis keeps a folder of files for every
-point under `SAMPLE/`. Bucket compression runs alongside HDF5 writes. On
-shutdown, any bucket whose compression cannot finish in time remains available
-as a directory. For large scans where you only need the numbers in
+point under `SAMPLE/`. Bucket compression runs alongside HDF5 writes.
+For large scans where you only need the numbers in
 `DATABASE/`, set:
 
 ```yaml
@@ -606,6 +630,11 @@ also include automated tests and acceptance runs managed with
 [Jarvis-Forge](https://github.com/Pengxuan-Zhu-Phys/Jarvis-Forge).
 
 ## Development
+
+The [historical engineering review](.github/reviews/2026-12-20/README.md)
+and its reproduction scripts target revision `96e2e046`. For the current
+implementation, see the [Manager Team ledger](.github/reviews/2026-12-20/calculator-packs-ledger.md)
+and [built-in sampler checkpoints](.github/reviews/2026-12-20/checkpoint-internal.md).
 
 ```bash
 python3 -m pip install -e .
