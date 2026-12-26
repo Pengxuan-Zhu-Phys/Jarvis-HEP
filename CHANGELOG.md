@@ -3,8 +3,7 @@
 User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
-## Unreleased
-
+## 2.1.6 — 2026-12-27
 ### Compatibility and upgrade notes
 
 - **Finish ongoing scans in their original environment.** Built-in samplers
