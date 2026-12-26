@@ -55,6 +55,8 @@ _RECORD_SKIP_KEYS = frozenset(
         "screen",
         "file_only",
         "sample_failure",
+        "progress_line",
+        "progress_done",
         "_log_domain",
         "raw",
         "colorize",
@@ -577,6 +579,7 @@ class _ConsoleHandler(logging.StreamHandler):
         super().__init__(sys.stderr)
         self._threshold = level
         self._examples: set[str] = set()
+        self._progress_visible = False
         self.setLevel(logging.INFO if level == logging.WARNING else level)
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -607,6 +610,25 @@ class _ConsoleHandler(logging.StreamHandler):
             # handle() holds the handler lock. setStream() flushes the old,
             # already closed stream, so it cannot be used for this recovery.
             self.stream = current
+        try:
+            if self._progress_visible:
+                self.stream.write("\r\x1b[2K")
+                self._progress_visible = False
+            line = getattr(record, "progress_line", None)
+            if line:
+                if getattr(self.stream, "isatty", lambda: False)():
+                    import shutil
+
+                    width = max(1, shutil.get_terminal_size().columns - 1)
+                    self._progress_visible = not getattr(record, "progress_done", False)
+                    self.stream.write(line[:width] + ("" if self._progress_visible else "\n"))
+                else:
+                    self.stream.write(record.getMessage() + "\n")
+                self.flush()
+                return
+        except (ValueError, OSError):
+            self.handleError(record)
+            return
         super().emit(record)
 
 

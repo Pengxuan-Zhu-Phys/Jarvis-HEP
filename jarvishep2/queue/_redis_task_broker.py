@@ -41,6 +41,8 @@ local meta, ready = KEYS[8], KEYS[9]
 if not redis.call('LPOS', KEYS[1], ARGV[1]) then return 0 end
 -- Redis scripts do not roll back earlier writes on a wrong-type error.
 redis.call('LLEN', KEYS[2])
+redis.call('SCARD', KEYS[3]..':busy')
+if ARGV[8] ~= '' then redis.call('HLEN', KEYS[3]..':timing') end
 if ARGV[5] ~= '' then redis.call('LLEN', KEYS[6]) end
 local field = 'pending/' .. ARGV[2]
 local bucket = redis.call('HGET', meta, field)
@@ -68,6 +70,21 @@ if bucket then
     enqueue(bucket, state)
 end
 redis.call('LREM', KEYS[1], 1, ARGV[1])
+if redis.call('LLEN', KEYS[1]) == 0 then
+    redis.call('SREM', KEYS[3]..':busy', KEYS[1])
+end
+-- Commit the timers once, under the same ownership and backpressure checks.
+if ARGV[8] ~= '' then
+    local timing = KEYS[3]..':timing'
+    redis.call('HINCRBY', timing, 'count', 1)
+    redis.call('HINCRBY', timing, 'eval_us', ARGV[8])
+    redis.call('HINCRBY', timing, 'commands_us', ARGV[9])
+    redis.call('HINCRBY', timing, 'covered_us', ARGV[10])
+    if ARGV[3] == 'completed' then
+        redis.call('HINCRBY', timing, 'ok_us', ARGV[8])
+        redis.call('HINCRBY', timing, 'bin/'..ARGV[11], 1)
+    end
+end
 -- Managed publication appends CONTROL_LOCK and BOARD after the queue keys.
 if #KEYS==11 then redis.call('HDEL',KEYS[11],'calc_wait/'..ARGV[2]) end
 return 1
@@ -337,9 +354,10 @@ class _TaskBroker:
 
     def commit_inflight_result(
         self, worker_id: str, task: Mapping[str, Any], info: Mapping[str, Any],
-        feedback: Mapping[str, Any] | None, *, queue: str | None = None,
+        feedback: Mapping[str, Any] | None, *, queue: str | None = None, timing=None,
     ) -> bool:
         """Publish a claimed attempt's result, feedback, counts and ACK together."""
+        from jarvishep2.monitoring.timing import timing_args
         from jarvishep2.queue._redis_proc_board import _lua_unavailable
 
         self._require_client()
@@ -359,7 +377,7 @@ class _TaskBroker:
                 _COMMIT_INFLIGHT, 9, inflight, ARCHIVE_QUEUE, SAMPLE_STATS,
                 INFLIGHT_UUIDS, op_count, destination, budget.BUDGET, BUCKET_META, BUCKET_READY_QUEUE,
                 raw, uuid, counter, result, reply, str(info.get("bucket_id") or ""),
-                BUCKET_STATE.format(id=""),
+                BUCKET_STATE.format(id=""), *timing_args(timing),
             ), on_full=self._archive_full)
         except Exception as exc:
             if not _lua_unavailable(exc):

@@ -54,7 +54,7 @@ end
 local payload = redis.call('LINDEX', KEYS[2], 0)
 if n_start == 1 and ARGV[1] then
     if payload ~= ARGV[1] then return {'stale'} end
-    count_claim(KEYS[3], KEYS[4], ARGV[2])
+    count_claim(KEYS[3], KEYS[4], ARGV[2], KEYS[2])
     return {'claimed'}
 end
 return {'ok', payload}

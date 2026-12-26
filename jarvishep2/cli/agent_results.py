@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shlex
 import sys
 from collections import Counter
@@ -46,6 +47,13 @@ def _absent(value):
     )
 
 
+def _quality_limit_mib():
+    value = os.environ.get("JARVIS_AUTO_QUALITY_MIB", "128")
+    if not value.isascii() or not value.isdecimal() or len(value) > 9:
+        raise ValueError("JARVIS_AUTO_QUALITY_MIB must be a non-negative integer in MiB")
+    return int(value)
+
+
 def result_report(config, *, check=False, auto=False):
     from jarvishep2.io.database import discover_samples_hdf5_shards
     from jarvishep2.io.resume_index import DiskSet, insert
@@ -55,8 +63,10 @@ def result_report(config, *, check=False, auto=False):
     if not paths:
         raise FileNotFoundError(f"No archived sample shards under {root}")
     # A normal run must not acquire an unbounded second pass over a large scan.
-    if auto and sum(Path(p).stat().st_size for p in paths) > 32 * 1024**2:
-        return None
+    if auto:
+        limit = _quality_limit_mib()
+        if not limit or sum(Path(p).stat().st_size for p in paths) > limit * 1024**2:
+            return None
     card = getattr(config, "raw_task_card", config)
     names = sorted({b["name"] for b in _outputs(card) if isinstance(b, Mapping) and b.get("name")})
     present = Counter()
@@ -191,7 +201,8 @@ def show_result_hint(config, task, *, check, examples=None):
                 print(finding, file=sys.stderr)
             examples = examples or data["failure_examples"]
         else:
-            print("Automatic quality check skipped for archives over 32 MiB.", file=sys.stderr)
+            print(f"Automatic quality check skipped (JARVIS_AUTO_QUALITY_MIB={_quality_limit_mib()}).",
+                  file=sys.stderr)
     except Exception as exc:
         print(f"Archive quality unavailable ({exc}).", file=sys.stderr)
     if examples:

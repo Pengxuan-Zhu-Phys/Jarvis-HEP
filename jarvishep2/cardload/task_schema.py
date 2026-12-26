@@ -448,6 +448,12 @@ def _validate_selected_io(
                         mode["execution"],
                     ))
         for execution_prefix, execution in executions:
+            from jarvishep2.calculators.file_execution import validate_execution
+
+            try:
+                validate_execution(execution, module)
+            except ValueError as exc:
+                issues.append(issue("error", "JV2-SCH-001", execution_prefix, str(exc)))
             for direction in ("input", "output"):
                 entries = execution.get(direction)
                 if not isinstance(entries, list):

@@ -2363,6 +2363,7 @@ def _calculator_page(
             "status": "stable",
             "summary": (
                 "• Fields: path, commands, input list, and output list.\n"
+                "• Optional clean_outputs, batch_size or python_callable. Choose at most one.\n"
                 "• Paths: quote token paths, for example path: \"&J/bin\".\n"
                 "• Portal: Use --type TYPE --direction input|output for Portal file-type tables."
             ),
@@ -2387,6 +2388,37 @@ def _calculator_page(
                         "default": None,
                         "aliases": [],
                         "description": "Shell commands or {cmd,cwd} objects to run.",
+                    },
+                    {
+                        "name": "clean_outputs",
+                        "type": "boolean",
+                        "required": False,
+                        "default": False,
+                        "aliases": [],
+                        "description": "Remove declared output files inside the pack or sample before writing inputs.",
+                    },
+                    {
+                        "name": "batch_size",
+                        "type": "integer",
+                        "required": False,
+                        "default": None,
+                        "aliases": [],
+                        "description": (
+                            "Group 2 to 64 points for a single Calculator. End one command with @BatchFiles "
+                            "to pass consecutive input and output path pairs. Requires one JSON input and "
+                            "one JSON output. Failed groups can retry individual points within the same timeout."
+                        ),
+                    },
+                    {
+                        "name": "python_callable",
+                        "type": "string",
+                        "required": False,
+                        "default": None,
+                        "aliases": [],
+                        "description": (
+                            "Load a trusted package.module:function or &J/path.py:function once per Worker. "
+                            "Takes and returns one JSON dictionary. Omit commands, timeout and env_setup."
+                        ),
                     },
                     {
                         "name": "input",

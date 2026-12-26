@@ -72,8 +72,7 @@ class SampleExecutor:
             self._layer_pool = None
         self.portal_loops.close()
 
-    def process(self, sample: Sample) -> None:
-        """Run mapper, layers, calculators, operas, likelihood, and nuisance."""
+    def prepare_sample(self, sample: Sample) -> None:
         worker = self._worker
         unit_identity = worker.worker_config.get("unit_execution_identity")
         if unit_identity:
@@ -88,7 +87,15 @@ class SampleExecutor:
         delay_sec = float(worker.worker_config.get("test_process_delay_sec", 0) or 0)
         if delay_sec > 0:
             time.sleep(delay_sec)
+
+    def process(self, sample: Sample, *, after_calculator=False) -> None:
+        """Run mapper, layers, calculators, operas, likelihood, and nuisance."""
+        worker = self._worker
+        if not after_calculator:
+            self.prepare_sample(sample)
         plan = sample.execution_plan
+        if after_calculator:
+            plan = plan[1:]
         profiler = getattr(worker, "_nuisance_profiler", None)
         if (profiler is not None and profiler.re_run_physics
                 and any(step.type == "nuisance_optimize" for step in plan)):

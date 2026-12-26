@@ -32,6 +32,9 @@
       "type": "object",
       "x-jarvis-zone": "closed",
       "properties": {
+        "batch_size": {"type": "integer", "minimum": 2, "maximum": 64},
+        "python_callable": {"type": "string", "minLength": 3},
+        "clean_outputs": {"type": "boolean"},
         "path": {"$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/nonemptyString"},
         "commands": {"type": "array", "items": {"oneOf": [{"$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/nonemptyString"}, {"$ref": "https://jarvis-hep.org/schema/v2/core/common.json#/$defs/command"}]}},
         "input": {"type": "array", "items": {"type": "object", "x-jarvis-zone": "delegated", "additionalProperties": true}},

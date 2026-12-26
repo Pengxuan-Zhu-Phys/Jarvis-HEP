@@ -53,6 +53,8 @@ def run_plot(
     try:
         sys.argv = argv
         plotter = plotter_cls()
+        if hasattr(plotter, "compact_console"):
+            plotter.compact_console = True
         plotter.init()
         return 0
     except SystemExit as exc:

@@ -21,6 +21,7 @@ from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.redis_queue import RedisQueue
 from jarvishep2.runtime_config import WATCHDOG_DEFAULTS
 from jarvishep2.runtime.worker import Worker
+from jarvishep2.monitoring.run_summary import ProgressRate, format_scan_progress
 
 
 
@@ -47,6 +48,7 @@ class _MonitorLoop:
         self._logger = get_jarvis_logger("factory.monitor")
         self._progress_start = None
         self._next_progress = 0.0
+        self._progress_rate = ProgressRate()
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._snapshot_lock:
@@ -54,6 +56,7 @@ class _MonitorLoop:
 
     def clear(self) -> None:
         self._last_op_counts.clear()
+        self._progress_rate = ProgressRate()
         self._progress_start = None
         with self._snapshot_lock:
             self._snapshot = {}
@@ -197,14 +200,31 @@ class _MonitorLoop:
         )
 
         self._last_op_counts = dict(op_counts)
-        if report:
-            from jarvishep2.monitoring.run_summary import format_scan_progress
-
-            self._logger.info(format_scan_progress(
-                core.config, core.sampler, snap["sample_stats"], elapsed=now - self._progress_start,
-                restored=core._persisted_records_count if core._resume_policy == "resume" else 0,
-            ), extra={"screen": True})
+        if self._progress_start is not None and core is not None:
+            with self._snapshot_lock:
+                if not core._scan_completed and not core._shutdown_in_progress:
+                    self._progress(core, snap["sample_stats"], report=report)
         return snap
+
+    def _progress(self, core, stats, *, report, final=False):
+        now = time.monotonic()
+        elapsed = now - (self._progress_start if self._progress_start is not None else now)
+        restored = core._persisted_records_count if core._resume_policy == "resume" else 0
+        finished = int(stats.get("completed", 0)) + int(stats.get("failed", 0))
+        rate = self._progress_rate.observe(now, finished - restored)
+        if report:
+            options = dict(elapsed=elapsed, restored=restored, rate=rate, warming=not rate, final=final)
+            args = (core.config, core.sampler, stats)
+            self._logger.info(format_scan_progress(*args, **options), extra={
+                "screen": True, "progress_done": final,
+                "progress_line": format_scan_progress(*args, compact=True, **options),
+            })
+
+    def finish_progress(self, core, outcome):
+        with self._snapshot_lock:
+            stats = dict(completed=outcome.completed, failed=outcome.failed,
+                         running=outcome.extras.get("running", 0))
+            self._progress(core, stats, report=True, final=True)
 
     def start(self, *, update_hz: float) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -520,6 +540,7 @@ class TaskFactory(ManagerTeam):
         submitted = 0
         ok = 0
         failed = 0
+        timings = {}
         if self.redis is not None:
             stats = self.redis.fetch_sample_stats()
             lengths = self.redis.get_queue_lengths()
@@ -529,19 +550,23 @@ class TaskFactory(ManagerTeam):
             queued = int(lengths.get("task_queue_length", 0) or 0)
             # op_count counts Redis sends, including watchdog retries.
             submitted = ok + failed + running + queued
+            if isinstance(self.redis, RedisQueue):
+                timings = self.redis.fetch_run_timings()
         alive = sum(1 for worker in self.workers if worker.is_alive())
         return {
             "submitted": submitted,
             "ok": ok,
             "failed": failed,
-            "configured_workers": len(self.workers),
-            "peak_active_workers": max(self._peak_workers_alive, alive),
-            # Instantaneous alive count is not a true mean; leave unset until tracked.
+            "configured_workers": self._workers_total or len(self.workers),
+            "peak_alive_workers": max(self._peak_workers_alive, alive),
+            "peak_active_workers": 0,
+            # The summary computes mean busy Workers using elapsed wall time.
             "mean_active_workers": None,
             "total_point_eval_sec": None,
             "completed_durations_sec": None,
             "retry_count": None,
             "run_started_at": self._run_started_at,
+            **timings,
         }
 
     @staticmethod

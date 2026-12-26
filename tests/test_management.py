@@ -1834,3 +1834,45 @@ def test_only_permanent_loss_of_whole_pool_stops_manager():
     assert set(factory._parked) == {a, b}
     for worker, _, _ in factory._parked.values():
         worker._writer_pids.retire.assert_not_called()
+
+
+@pytest.mark.parametrize("gate", [True, False])
+@pytest.mark.parametrize("codec", ["json", "msgpack"])
+def test_batch_partial_commit_recovery_and_timing(rig, gate, codec, request):
+    from redis import Redis
+
+    from jarvishep2.management.tasks import TaskManager
+
+    q, m = rig
+    if codec == "msgpack":
+        client = Redis(unix_socket_path=q.r.connection_pool.connection_kwargs["path"])
+        request.addfinalizer(client.close)
+        q = RedisQueue({"codec": codec}, client=client)
+    w = activate(q, m, gate, codec)
+    tasks = [dict(uuid=f"p{i}", u_coords=[0.1]) for i in range(4)]
+    q.push_many_tasks(tasks)
+    first = w.pull_task_to_inflight("0")
+    m.command(1, "pause", "user")
+    assert len(w.batch_attempts(first, 3)) == 1
+    m.command(2, "resume", "user")
+    attempts = w.batch_attempts(first, 3)
+    assert [a[0] for a in attempts] == tasks[:3]
+    assert q.fetch_run_timings()["peak_active_workers"] == 1
+    assert q.fetch_sample_stats()["running"] == 3
+    assert w.commit_inflight_result("0", first, first, None, timing=(500000, 300000, 300000))
+    assert not w.commit_inflight_result("0", first, first, None, timing=(500000, 300000, 300000))
+    assert q.fetch_run_timings()["total_point_eval_sec"] == .5
+    q.r.hset(BOARD, "worker/0", "revoked/session")
+    assert TaskManager(q, {}, 1).recover(w.identity, writers_stopped=True)
+    q.r.hset(BOARD, "worker/0", "session")
+    assert q.fetch_sample_stats()["running"] == 0
+    for task in tasks[1:]:
+        new = w.pull_task_to_inflight("0")
+        assert new["uuid"] == task["uuid"]
+        assert new.get("_retry_count", 0) == int(task["uuid"] != "p3")
+        assert w.commit_inflight_result("0", new, new, None, timing=(100000, 0, 0))
+    metrics = q.fetch_run_timings()
+    assert metrics["external_tool_time_sec"] == .3
+    assert metrics["avg_point_eval_sec"] == .2
+    assert metrics["median_point_eval_sec"] == pytest.approx(.1, rel=.01)
+    assert metrics["peak_active_workers"] == 1

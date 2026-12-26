@@ -435,14 +435,14 @@ class Jarvis2Core:
                         if not isinstance(dependency, Mapping):
                             continue
                         name = str(dependency.get("name") or "unnamed")
-                        feature_found = bool(report.summary.get(f"ROOT-{name}", False))
+                        feature_found = report.summary.get(f"ROOT-{name}")
                         feature_required = bool(dependency.get("required", False))
                         status = "PASS" if feature_found else "FAIL" if feature_required else "WARN"
                         lines.append(
                             format_check(
                                 f"feature {name}",
                                 "yes" if feature_required else "optional",
-                                "yes" if feature_found else "no",
+                                {True: "yes", False: "missing", None: "unknown"}[feature_found],
                                 status,
                                 child=True,
                             )
@@ -992,6 +992,8 @@ class Jarvis2Core:
                 if callable(export_best_fit):
                     export_best_fit()
                 self._scan_completed = True
+                if isinstance(self.factory, TaskFactory):
+                    self.factory._monitor.finish_progress(self, outcome)
                 if self._sampler_log is not None:
                     self._sampler_log.result(outcome)
 

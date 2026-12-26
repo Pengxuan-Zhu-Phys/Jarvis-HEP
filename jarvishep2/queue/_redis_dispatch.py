@@ -117,6 +117,7 @@ end
 redis.call('INCRBY', KEYS[6], #retries)
 redis.call('LPUSH', KEYS[5], unpack(retries))
 redis.call('DEL', KEYS[7])
+redis.call('SREM', KEYS[9]..':busy', KEYS[7])
 local released = 0
 for i = 1, #retries do
     released = released + redis.call('SREM', KEYS[8], ARGV[3*i])
@@ -129,10 +130,16 @@ return #retries
 # Registration and release use the exact wire UUID (including whitespace).
 # Check the set before changing running, including on a replayed claim.
 _COUNT_CLAIM = """
-local function count_claim(stats, members, uuid)
+local function count_claim(stats, members, uuid, inflight)
     if redis.call('SISMEMBER', members, uuid) == 0 then
         redis.call('HINCRBY', stats, 'running', 1)
         redis.call('SADD', members, uuid)
+        if redis.call('SADD', stats..':busy', inflight) == 1 then
+            local busy = redis.call('SCARD', stats..':busy')
+            if busy > tonumber(redis.call('HGET', stats..':timing', 'peak') or 0) then
+                redis.call('HSET', stats..':timing', 'peak', busy)
+            end
+        end
     end
 end
 """
@@ -147,7 +154,7 @@ if not payload then return {'empty'} end
 local digest = redis.sha1hex(payload)
 local uuid = redis.call('HGET', KEYS[4], digest)
 if not uuid then return {'unregistered', payload} end
-count_claim(KEYS[7], KEYS[8], uuid)
+count_claim(KEYS[7], KEYS[8], uuid, KEYS[6])
 redis.call('HDEL', KEYS[4], digest)
 """
 

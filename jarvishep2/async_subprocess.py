@@ -750,6 +750,9 @@ class AsyncSubprocessScheduler:
 
         finished_at = _utc_now_iso()
         duration = max(0.0, time.monotonic() - started_ts)
+        timer = getattr(job.invocation, "timer", None)
+        if timer is not None:
+            timer.command(started_ts, duration)
         result = SubprocessResult(
             task_id=task_id,
             returncode=int(rc),

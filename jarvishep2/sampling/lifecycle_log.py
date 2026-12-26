@@ -161,7 +161,13 @@ class SamplerLifecycleLog:
             ("failed", failed),
             ("elapsed", elapsed),
         ]
-        rows.extend(_hook_rows(self.sampler, "log_summary_rows", self.logger))
+        totals = dict(rows)
+        for key, value in _hook_rows(self.sampler, "log_summary_rows", self.logger):
+            if key in totals:
+                if totals[key] == value:
+                    continue
+                key = f"sampler {key}"
+            rows.append((key, value))
         self.logger.info(format_two_column_log(f"{self.method} Sampler Summary ->", rows),
                          extra={"file_only": True})
 

@@ -24,11 +24,16 @@ from jarvishep2.calculators.calculator_spec import (
     next_cwd_from_command,
 )
 from jarvishep2.calculators.runtime_preparer import RuntimePreparer
+from jarvishep2.calculators.file_execution import clean_outputs, execute_files, validate_execution
 from jarvishep2.sampling.sampling_utils import evaluate_module_selection
 
 
 class CalculatorPointError(RuntimeError):
     """Point rejected after a completed command or a synchronous result read."""
+
+
+class CalculatorTimeout(CalculatorPointError):
+    """The command exhausted its execution budget."""
 
 
 class CalculatorModule:
@@ -42,6 +47,8 @@ class CalculatorModule:
         self.installation = list(self.spec.installation)
         self.initialization = list(self.spec.initialization)
         self.execution = dict(self.config.get("execution") or {})
+        validate_execution(self.execution, self.config)
+        self._python_callback = None
         self.commands_template = list(self.spec.commands)
         self.input_specs = list(self.spec.input_specs)
         self.output_specs = list(self.spec.output_specs)
@@ -247,7 +254,7 @@ class CalculatorModule:
             return self.ensure_install_logger()
         return self._logger()
 
-    def update_sample_logger(self, sample_info: Mapping[str, Any]) -> None:
+    def update_sample_logger(self, sample_info: Mapping[str, Any], *, announce=True) -> None:
         """Bind the per-Sample logger as ``Sample@… (Module-No.pack)`` (V1 contract)."""
         parent = None
         if isinstance(sample_info, Mapping):
@@ -270,7 +277,7 @@ class CalculatorModule:
             self.logger = binder(module=module_label)
         else:
             self.logger = parent
-        if self.logger is not None:
+        if announce and self.logger is not None:
             self.logger.info("Module load instance and logger is correctly set!")
 
     def close_sample_logger(self) -> None:
@@ -362,6 +369,8 @@ class CalculatorModule:
             # Only an execution result can reject a point. A failed build or
             # reset can leave the whole directory invalid for its next owner.
             failure = CalculatorPointError if stage == "execution" else RuntimeError
+            if stage == "execution" and getattr(result, "timed_out", False):
+                failure = CalculatorTimeout
             raise failure(
                 self._format_command_failure(
                     stage=stage,
@@ -455,7 +464,7 @@ class CalculatorModule:
         ensure_sample_materialized(info)
         self.sample_info = info
 
-    def load_input(self, input_data: Mapping[str, Any]) -> dict[str, Any]:
+    def load_input(self, input_data: Mapping[str, Any], *, private_path=None) -> dict[str, Any]:
         """Write calculator inputs via Portal; SAMPLE save via HEP FileOperation.
 
         Merge policy (HEP-owned):
@@ -474,7 +483,7 @@ class CalculatorModule:
             if logger is not None:
                 name = str(spec.get("name") or "").strip() or "input"
                 logger.debug(f"Adding the file {name} as '{self._portal_type_label(spec)}' type")
-            path = self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
+            path = private_path or self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
             portal_obs = write_io_input_sync(
                 spec, input_data, context=context, path=path, loops=self._portal_loops
             )
@@ -498,7 +507,7 @@ class CalculatorModule:
                     merged[name] = saved
         return merged
 
-    def read_output(self) -> dict[str, Any]:
+    def read_output(self, *, private_path=None) -> dict[str, Any]:
         merged: dict[str, Any] = {}
         if not self.output_specs:
             return merged
@@ -509,7 +518,7 @@ class CalculatorModule:
             if logger is not None:
                 name = str(spec.get("name") or "").strip() or "output"
                 logger.debug(f"Loading the file {name} as '{self._portal_type_label(spec)}' type")
-            path = self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
+            path = private_path or self._resolve_runtime_tokens(str(spec.get("path", "")), stage="execution", field="path")
             try:
                 portal_obs = read_io_output_sync(
                     spec, context=context, path=path, loops=self._portal_loops
@@ -573,6 +582,13 @@ class CalculatorModule:
             self._require_scheduler()
             if not runtime_prepared:
                 self.prepare_runtime(sample_info)
+            if "python_callable" in self.execution or "batch_size" in self.execution:
+                result = execute_files(self, [sample_info])[0]
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            if self.execution.get("clean_outputs"):
+                clean_outputs(self)
             input_data = dict(sample_info.get("observables") or sample_info.get("params") or {})
             result: dict[str, Any] = {}
             deadline = None

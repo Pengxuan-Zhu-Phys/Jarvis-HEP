@@ -496,7 +496,8 @@ class RedisQueue(
                     batch.clear()
             if batch:
                 deleted += flush(batch)
-        return deleted + flush([*keys, ARCHIVE_BUDGET, BUCKET_META + ":retire"], final=True)
+        return deleted + flush([*keys, ARCHIVE_BUDGET, BUCKET_META + ":retire",
+                                SAMPLE_STATS + ":timing", SAMPLE_STATS + ":busy"], final=True)
 
     def reset_run_ephemeral_keys(
         self,
@@ -629,6 +630,12 @@ class RedisQueue(
             return flat_status({name: occupancy(rows) for name, rows in managed.items()})
         calc_status = self._ctrl().hgetall(CALC_STATUS) or {}
         return {key: _coerce_numeric(value) for key, value in calc_status.items()}
+
+    def fetch_run_timings(self):
+        from jarvishep2.monitoring.timing import timing_metrics
+
+        data = self._ctrl().hgetall(SAMPLE_STATS + ":timing")
+        return timing_metrics({_redis_text(k): int(v) for k, v in data.items()})
 
     def fetch_sample_stats(self) -> dict[str, int | float | str]:
         """Read the sample stats hash (monitor subsystem fetch)."""

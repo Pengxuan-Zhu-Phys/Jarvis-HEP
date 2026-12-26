@@ -4,6 +4,13 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
+- Check Minuit2 in the matching ROOT runtime when root-config cannot
+  query that feature. Distinguish missing features from failed probes.
+- Report live and busy Workers, measured command time, evaluation quantiles
+  and accurate success percentages. Stabilize the ETA and print final progress.
+  Raise the configurable automatic archive check limit to 128 MiB.
+- Add optional Calculator output cleanup, batched JSON file pairs and
+  Worker-local Python functions. Keep point-level feedback and recovery.
 - Give Workers one shared five-second grace period on Ctrl+C. Report
   last recorded Calculator process groups after a forced Worker stop
   and warn users to wait for external jobs before resume. Keep the

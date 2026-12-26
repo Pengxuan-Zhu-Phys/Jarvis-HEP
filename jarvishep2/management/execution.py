@@ -23,7 +23,7 @@ class ManagedCalculator:
         self._seq = 0
         self.active_claim = None
 
-    def run(self, module, step, sample, mode):
+    def run(self, module, step, sample, mode, *, batch=None):
         with self._lock:
             worker = self.worker
             if getattr(worker, "_management_unresolved", False):
@@ -47,7 +47,7 @@ class ManagedCalculator:
                     worker.worker_config.get("shared_mode_affinity_wait_sec", 3.0)
                 ),
             )
-            jobs = Invocation(worker._scheduler, slot=self.slot)
+            jobs = Invocation(worker._scheduler, slot=self.slot, timer=getattr(worker, "_evaluation_timer", None))
             try:
                 try:
                     claim = self.claims.acquire(self._seq, **params)
@@ -77,9 +77,13 @@ class ManagedCalculator:
                         claim.pool, claim.pack, sample.uuid,
                     )
                 try:
-                    updated = module.execute(
-                        sample.info, runtime_prepared=True, selection_checked=True
-                    )
+                    if batch is not None:
+                        from jarvishep2.calculators.file_execution import execute_files
+
+                        results = execute_files(module, [member.info for member in batch])
+                        reusable = True
+                        return claim.pack, results
+                    updated = module.execute(sample.info, runtime_prepared=True, selection_checked=True)
                 except CalculatorPointError:
                     # The Worker must still archive this point as Failed.
                     reusable = True

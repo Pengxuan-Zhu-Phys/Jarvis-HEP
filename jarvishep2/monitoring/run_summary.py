@@ -7,6 +7,7 @@ import csv
 import json
 import math
 import statistics
+from collections import deque
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,13 @@ RUN_SUMMARY_FIELD_ORDER: tuple[str, ...] = (
     "cpu_percent_mean",
     "memory_rss_mb_peak",
     "open_file_peak",
+    # Append only, keeping the existing JSON/CSV field order stable.
+    "peak_alive_workers",
+    "peak_running_workers",
+    "mean_running_workers",
+    "worker_utilization",
+    "p95_point_eval_sec",
+    "p99_point_eval_sec",
 )
 
 
@@ -68,7 +76,28 @@ def planned_points(config, sampler=None):
     return None
 
 
-def format_scan_progress(config, sampler, stats, *, elapsed, restored=0):
+class ProgressRate:
+    """Up to a minute of completed work, starting after the first result."""
+
+    def __init__(self):
+        self.samples = deque()
+
+    def observe(self, now, finished):
+        if finished <= 0:
+            self.samples.clear()
+            return None
+        if not self.samples or now - self.samples[-1][0] >= 1:
+            self.samples.append((now, finished))
+        while len(self.samples) > 1 and self.samples[1][0] <= now - 60:
+            self.samples.popleft()
+        start, base = self.samples[0]
+        if now - start < 15 or finished <= base:
+            return None
+        return (finished - base) / (now - start)
+
+
+def format_scan_progress(config, sampler, stats, *, elapsed, restored=0, rate=None,
+                         warming=False, final=False, compact=False):
     """Worker terminal counts include the restored prefix, elapsed time does not."""
     from jarvishep2.log_kv import format_duration
 
@@ -79,13 +108,21 @@ def format_scan_progress(config, sampler, stats, *, elapsed, restored=0):
     total = None
     if not config.get("_check_modules_sample_layout") and not (config.get("Sampling") or {}).get("selection"):
         total = planned_points(config, sampler)
-    eta = "n/a"
-    if total and restored < finished < total:
-        remaining = elapsed * (total - finished) / (finished - restored)
+    if final and not running and total is None:
+        total = finished
+    eta = "00:00:00" if total and finished == total else "n/a"
+    if total and restored < finished < total and not warming:
+        remaining = (total - finished) / rate if rate else elapsed * (total - finished) / (finished - restored)
         eta = "~" + format_duration(math.ceil(remaining)).split(".")[0]
     target = f" total={total}" if total and total >= finished else ""
+    percent = f" {format_percent(finished / total)}" if target else ""
+    speed = f" {rate:.2f}/s" if rate else ""
+    duration = format_duration(elapsed).split(".")[0]
+    if compact:
+        count = f"{finished}/{total}" if target else str(finished)
+        return f"{count}{percent} fail={failed} run={running} ETA={eta}{speed} {duration}"
     return (f"Scan progress -> completed={ok} failed={failed} running={running}{target} "
-            f"elapsed={format_duration(elapsed).split('.')[0]} ETA={eta}")
+            f"elapsed={duration} ETA={eta}{percent}{speed}")
 
 
 def _utc_iso_from_epoch(epoch: float) -> str:
@@ -147,7 +184,7 @@ def build_run_summary(
     end_epoch: float | None = None,
     configured_workers: int | None = None,
     resource_summary: Mapping[str, Any] | None = None,
-    external_tool_time_sec: float = 0.0,
+    external_tool_time_sec: float | None = None,
     crashed_subtasks: int = 0,
     skipped_subtasks: int | None = None,
 ) -> dict[str, Any]:
@@ -170,16 +207,16 @@ def build_run_summary(
             if _coerce_float(item) is not None
         ]
     total_point_eval_sec = _coerce_float(metrics.get("total_point_eval_sec"))
-    external_tool_time_sec = max(0.0, float(external_tool_time_sec))
-    if total_point_eval_sec is None:
+    if external_tool_time_sec is None:
+        external_tool_time_sec = _coerce_float(metrics.get("external_tool_time_sec"))
+    covered = _coerce_float(metrics.get("external_covered_sec", external_tool_time_sec))
+    if total_point_eval_sec is None or covered is None:
         time_in_framework_sec = None
         framework_overhead_fraction = None
     else:
-        time_in_framework_sec = max(0.0, float(total_point_eval_sec - external_tool_time_sec))
-        framework_overhead_fraction = _safe_div(
-            time_in_framework_sec,
-            time_in_framework_sec + external_tool_time_sec,
-        )
+        # Same-layer Calculators can overlap. Subtract the union of intervals.
+        time_in_framework_sec = max(0.0, total_point_eval_sec - covered)
+        framework_overhead_fraction = _safe_div(time_in_framework_sec, total_point_eval_sec)
 
     retry_count = metrics.get("retry_count")
     if retry_count is not None:
@@ -192,6 +229,12 @@ def build_run_summary(
     samples_per_min = _safe_div(measured * 60.0, wall_time_sec)
     avg_sample_sec = _safe_div(wall_time_sec, measured)
 
+    if configured_workers is None:
+        configured_workers = _coerce_int(metrics.get("configured_workers"))
+    peak = _coerce_int(metrics.get("peak_active_workers"))
+    mean = _coerce_float(metrics.get("mean_active_workers"))
+    if mean is None:
+        mean = _safe_div(total_point_eval_sec, wall_time_sec)
     summary = {
         "run_id": str(run_id or metrics.get("run_id") or "jarvis2-run"),
         "project_name": project_name,
@@ -206,16 +249,12 @@ def build_run_summary(
         "samples_per_sec": samples_per_sec,
         "samples_per_min": samples_per_min,
         "throughput_points_per_min": samples_per_min,
-        "configured_workers": (
-            configured_workers
-            if configured_workers is not None
-            else _coerce_int(metrics.get("configured_workers"))
-        ),
-        "peak_active_workers": _coerce_int(metrics.get("peak_active_workers")),
-        "mean_active_workers": _coerce_float(metrics.get("mean_active_workers")),
+        "configured_workers": configured_workers,
+        "peak_active_workers": peak,
+        "mean_active_workers": mean,
         "avg_sample_sec": avg_sample_sec,
-        "avg_point_eval_sec": _mean(completed_durations_sec),
-        "median_point_eval_sec": _median(completed_durations_sec),
+        "avg_point_eval_sec": metrics.get("avg_point_eval_sec", _mean(completed_durations_sec)),
+        "median_point_eval_sec": metrics.get("median_point_eval_sec", _median(completed_durations_sec)),
         "time_in_external_tools_sec": external_tool_time_sec,
         "time_in_framework_sec": time_in_framework_sec,
         "framework_overhead_fraction": framework_overhead_fraction,
@@ -225,9 +264,28 @@ def build_run_summary(
         "cpu_percent_mean": _coerce_float(resource.get("cpu_percent_mean")),
         "memory_rss_mb_peak": _coerce_float(resource.get("memory_rss_mb_peak")),
         "open_file_peak": _coerce_int(resource.get("open_file_peak")),
+        "peak_alive_workers": _coerce_int(metrics.get("peak_alive_workers")),
+        "peak_running_workers": peak,
+        "mean_running_workers": mean,
+        "worker_utilization": _safe_div(mean, configured_workers),
+        "p95_point_eval_sec": metrics.get("p95_point_eval_sec"),
+        "p99_point_eval_sec": metrics.get("p99_point_eval_sec"),
     }
     validate_run_summary(summary)
     return summary
+
+
+def format_percent(value):
+    if value is None:
+        return "n/a"
+    text = f"{100 * value:.2f}%"
+    if 0 < value < 1 and text in {"0.00%", "100.00%"}:
+        text = f"{100 * value:.5f}%"
+        if text == "100.00000%":
+            return ">99.99999%"
+        if text == "0.00000%":
+            return "<0.00001%"
+    return text
 
 
 def format_scan_performance_log(summary: Mapping[str, Any]) -> str:
@@ -244,7 +302,7 @@ def format_scan_performance_log(summary: Mapping[str, Any]) -> str:
             number = float(value)
         except (TypeError, ValueError):
             return str(value)
-        if abs(number) >= 1000 or (0 < abs(number) < 0.001):
+        if 0 < abs(number) < 0.001:
             return f"{number:.4g}"
         return f"{number:.{digits}f}".rstrip("0").rstrip(".")
 
@@ -254,7 +312,10 @@ def format_scan_performance_log(summary: Mapping[str, Any]) -> str:
     rows: list[tuple[str, Any]] = [
         ("scan", summary.get("project_name") or "?"),
         ("sampler", summary.get("sampler_name") or "?"),
-        ("workers (configured / peak)", f"{summary.get('configured_workers')} / {summary.get('peak_active_workers')}"),
+        ("workers (configured / busy peak)", f"{_fmt(summary.get('configured_workers'))} / {_fmt(summary.get('peak_active_workers'))}"),
+        ("peak alive workers", _fmt(summary.get("peak_alive_workers"))),
+        ("mean busy workers", _fmt(summary.get("mean_active_workers"), digits=2)),
+        ("worker utilization", format_percent(summary.get("worker_utilization"))),
         # Redis Worker SAMPLE counters (full pipeline → archive).
         ("samples submitted", submitted),
         ("samples completed", finished),
@@ -267,14 +328,17 @@ def format_scan_performance_log(summary: Mapping[str, Any]) -> str:
         rows.append(("nested iterations (niter)", summary.get("niter")))
     rows.extend(
         [
-            ("success rate", _fmt(summary.get("success_rate"), digits=4)),
+            ("success rate", format_percent(summary.get("success_rate"))),
             ("wall time (sec)", _fmt(summary.get("wall_time_sec"), digits=3)),
             ("samples / sec", _fmt(summary.get("samples_per_sec"), digits=4)),
             ("samples / min", _fmt(summary.get("samples_per_min"), digits=2)),
             ("wall sec / successful sample", _fmt(summary.get("avg_sample_sec"), digits=4)),
         ]
     )
-    for key, label in (("avg_point_eval_sec", "avg eval"), ("median_point_eval_sec", "median eval")):
+    for key, label in (("avg_point_eval_sec", "avg eval"), ("median_point_eval_sec", "median eval"),
+                       ("p95_point_eval_sec", "p95 eval"), ("p99_point_eval_sec", "p99 eval"),
+                       ("time_in_external_tools_sec", "external commands, summed"),
+                       ("time_in_framework_sec", "outside commands, summed")):
         if summary.get(key) is not None:
             rows.append((f"{label} (sec)", _fmt(summary[key])))
     from jarvishep2.log_kv import format_two_column_log

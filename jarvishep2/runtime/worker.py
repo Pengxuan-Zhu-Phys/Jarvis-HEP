@@ -27,6 +27,7 @@ from jarvishep2.likelihood import LogLikelihoodEvaluator, require_log_density
 from jarvishep2.Module.calculator import CalculatorModule
 from jarvishep2.logging import get_jarvis_logger, setup_jarvis_logging
 from jarvishep2.mapper import build_mapper
+from jarvishep2.monitoring.timing import EvaluationTimer
 from jarvishep2.mp_context import get_spawn_context
 from jarvishep2.operas import preload_operas
 from jarvishep2.operas_functions import (
@@ -71,7 +72,7 @@ def _session_leader_pids(pids: list[int]) -> list[int]:
 
 def submit_terminal_result(
     redis: RedisQueue, config: Mapping[str, Any], info: dict[str, Any], *,
-    task: Mapping[str, Any] | None = None, worker_id: str | None = None,
+    task: Mapping[str, Any] | None = None, worker_id: str | None = None, timing=None,
 ) -> bool:
     """Publish the terminal state. Return whether this also consumed the claim."""
     feedback = None
@@ -93,7 +94,7 @@ def submit_terminal_result(
         feedback = build_feedback_record(source, spec=config.get("feedback_return"), terminal_version=version)
 
     if worker_id is not None and task is not None and isinstance(redis, RedisQueue):
-        if not redis.commit_inflight_result(worker_id, task, info, feedback, queue=queue):
+        if not redis.commit_inflight_result(worker_id, task, info, feedback, queue=queue, timing=timing):
             raise RuntimeError(f"lost inflight ownership for {info['uuid']}")
         return True
 
@@ -787,11 +788,17 @@ class Worker(Process):
         self._inflight_acked = submit_terminal_result(
             self._redis, self.worker_config, info, task=task,
             worker_id=str(self.worker_id) if claimed is not None else None,
+            timing=getattr(self, "_evaluation_timing", None),
         )
         self._inflight_submitted = True
 
     def process_task(self, task: Mapping[str, Any]) -> None:
         """Core pipeline: rebuild Sample, execute workflow, submit result."""
+        self._evaluation_timer = EvaluationTimer()
+        sample, sample_config, top = self._prepare_task(task)
+        self._finish_task(sample, sample_config, top)
+
+    def _prepare_task(self, task):
         sample_config = dict(self.worker_config.get("sample_config") or {})
         store_samples = sample_config.get("store_samples", True)
         payload = stamp_task_sample_bucket(
@@ -842,10 +849,18 @@ class Worker(Process):
             if str(self.worker_config.get("console_level") or "WARNING").upper() == "DEBUG"
             else "ERROR",
         )
+        return sample, sample_config, top
+
+    def _finish_task(self, sample, sample_config, top, *, batch_time=None, error=None):
         try:
-            sample.set_config(sample_config)
-            sample.start()
-            self._get_executor().process(sample)
+            if error is not None:
+                raise error
+            if batch_time is None:
+                sample.set_config(sample_config)
+                sample.start()
+                self._get_executor().process(sample)
+            else:
+                self._get_executor().process(sample, after_calculator=True)
             if self.worker_config.get(LIKELIHOOD_FEEDBACK_VERSION) and sample.status != "Failed":
                 require_log_density(sample.observables.get("LogL"))
         except Exception as exc:
@@ -867,6 +882,9 @@ class Worker(Process):
                 # Write Sample SUMMARY while the file logger is still open, then stage.
                 sample.close()
                 self._handoff_sample_to_staging(sample)
+                self._evaluation_timing = self._evaluation_timer.finish()
+                if batch_time is not None:
+                    self._evaluation_timing = tuple(a + b for a, b in zip(self._evaluation_timing, batch_time))
                 self._stage_and_submit(sample)
                 # Managed attempts complete their bucket in the ACK script.
                 if getattr(self, "_claimed_task", None) is None and self._redis is not None:
@@ -886,6 +904,70 @@ class Worker(Process):
             with self._hb_lock():
                 self._current_sample_uuid = None
                 self._current_task = None
+
+    def _batch_module(self, task):
+        # The fast path shares one pack for the first step. Other plans still
+        # run through the regular layer executor with a single file pair.
+        if (len(self._calculators) != 1 or self._nuisance_profiler or self._sample_monitor
+                or self.worker_config.get("unit_execution_identity")):
+            return None
+        module = next(iter(self._calculators.values()))
+        if not module.execution.get("batch_size") or module.spec.mode_parent:
+            return None
+        plan = task.get("execution_plan") or []
+        if (plan and plan[0].get("type") == "calculator" and plan[0].get("name") == module.name
+                and all(step.get("type") in ("opera", "likelihood") for step in plan[1:])):
+            return module
+        return None
+
+    def _process_batch(self, module, attempts):
+        """Keep each task independently bound, logged, scored, acknowledged and replayable."""
+        self._evaluation_timer = EvaluationTimer()
+        pending = []
+        selected = []
+        errors = {}
+        for attempt in attempts:
+            self._claimed_task = self._redis.bind_attempt(attempt)
+            sample, config, top = self._prepare_task(attempt[0])
+            pending.append((attempt, sample, config, top))
+            try:
+                sample.set_config(config)
+                sample.start()
+                self._get_executor().prepare_sample(sample)
+                if module.should_run(sample.info):
+                    selected.append(sample)
+            except Exception as exc:
+                errors[sample.uuid] = exc
+        if selected:
+            step = module.name
+            managed = self._managed_calculators[step]
+            try:
+                pack, results = managed.run(module, step, selected[0], "", batch=selected)
+            except Exception as exc:
+                if getattr(self, "_management_unresolved", False):
+                    raise
+                errors.update((sample.uuid, exc) for sample in selected)
+            else:
+                for sample, result in zip(selected, results, strict=True):
+                    if isinstance(result, Exception):
+                        errors[sample.uuid] = result
+                        continue
+                    try:
+                        self._merge_calculator_observables(sample, step, pack, result)
+                    except Exception as exc:
+                        errors[sample.uuid] = exc
+
+        batch_time = self._evaluation_timer.finish(len(pending))
+        for attempt, sample, config, top in pending:
+            self._claimed_task = self._redis.bind_attempt(attempt)
+            with self._hb_lock():
+                self._current_sample_uuid = sample.uuid
+                self._current_task = dict(attempt[0])
+            self._inflight_submitted = self._inflight_acked = False
+            self._evaluation_timer = EvaluationTimer()
+            self._finish_task(sample, config, top, batch_time=batch_time, error=errors.get(sample.uuid))
+            if not self._inflight_submitted or not self._inflight_acked:
+                break
 
     def _main_loop(self) -> None:
         assert self._redis is not None
@@ -919,7 +1001,12 @@ class Worker(Process):
                 self._sample_started = time.monotonic()
                 self._next_progress_log = self._sample_started + 300
             self._heartbeat("busy")
-            self.process_task(task)
+            module = self._batch_module(task)
+            if module is None:
+                self.process_task(task)
+            else:
+                attempts = self._redis.batch_attempts(task, module.execution["batch_size"])
+                self._process_batch(module, attempts)
             self._claimed_task = None
             # ACK is part of the guarded terminal transaction. An unconfirmed
             # response must never be followed by a UUID-only acknowledgement.

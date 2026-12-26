@@ -170,6 +170,33 @@ def _check_os(requirements: Sequence[Any], report: EnvironmentRequirementReport)
         )
 
 
+def _root_feature(command: str, expected: str) -> bool | None:
+    """Keep a negative answer distinct from an unsupported or failed probe."""
+    try:
+        result = _run_command(command)
+        if result.returncode == 0:
+            return result.stdout.strip() == expected
+        if (shlex.split(command) == ["root-config", "--has-minuit2"]
+                and expected == "yes" and "unknown feature" in f"{result.stderr or ''} {result.stdout or ''}".lower()):
+            # Some ROOT builds provide the minimizer without a configure flag.
+            # Use the matching ROOT shell, with no user macros or interactive prompt.
+            bindir = _run_command("root-config --bindir")
+            if bindir.returncode or not bindir.stdout.strip():
+                return None
+            from pathlib import Path
+
+            probe = subprocess.run(
+                [str(Path(bindir.stdout.strip()) / "root"), "-n", "-l", "-b", "-q", "-e",
+                 'auto m = ROOT::Math::Factory::CreateMinimizer("Minuit2","Migrad"); '
+                 'gSystem->Exit(m ? 0 : 42);'],
+                capture_output=True, timeout=15, check=False,
+            )
+            return {0: True, 42: False}.get(probe.returncode)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def _check_root(requirement: Mapping[str, Any], report: EnvironmentRequirementReport) -> None:
     if not bool(requirement.get("required", False)):
         # A task may deliberately avoid a ROOT version check but still need its
@@ -226,21 +253,13 @@ def _check_root(requirement: Mapping[str, Any], report: EnvironmentRequirementRe
         command = item.get("check_command")
         required = bool(item.get("required", False))
         if not isinstance(command, str) or not command.strip():
-            report.warnings.append(f"CERN ROOT dependency {name} has no check_command; skipping it")
-            continue
-        try:
-            dependency_result = _run_command(command)
-        except (FileNotFoundError, ValueError):
-            dependency_result = None
-        expected = str(item.get("expected_output") or "").strip()
-        found = bool(
-            dependency_result is not None
-            and dependency_result.returncode == 0
-            and dependency_result.stdout.strip() == expected
-        )
+            found = None
+        else:
+            found = _root_feature(command, str(item.get("expected_output") or "").strip())
         report.summary[f"ROOT-{name}"] = found
         if not found:
-            message = f"CERN ROOT feature {name} does not meet the requirement"
+            detail = "could not be checked" if found is None else "does not meet the requirement"
+            message = f"CERN ROOT feature {name} {detail}"
             (report.errors if required else report.warnings).append(message)
 
 

@@ -10,7 +10,8 @@ import threading
 class Invocation:
     """A timed-out waiter can close admission, but cannot declare a running job finished."""
 
-    def __init__(self, scheduler, *, slot=None):
+    def __init__(self, scheduler, *, slot=None, timer=None):
+        self.timer = timer
         self.slot = slot
         self.scheduler = scheduler
         self._lock = threading.Lock()

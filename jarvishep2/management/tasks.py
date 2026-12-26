@@ -11,6 +11,7 @@ from jarvishep2.logging import get_jarvis_logger
 from jarvishep2.management.general import BOARD, PERMIT
 from jarvishep2.management.workers import Identity
 from jarvishep2.queue._redis_dispatch import (
+    _CLOCK,
     _CLAIM,
     _MANAGED_CLAIM,
     _REQUEUE,
@@ -79,13 +80,43 @@ if not payload then
     local obj=cjson.decode(payload)
     if type(obj.uuid)~='string' then return {'fallback'} end
     redis.call('LMOVE',KEYS[1],KEYS[2],'LEFT','LEFT')
-    count_claim(KEYS[3],KEYS[4],obj.uuid)
+    count_claim(KEYS[3],KEYS[4],obj.uuid,KEYS[2])
 else
     return {'unregistered',payload}
 end
 return {'ok',payload}
 """
 )
+
+# Extend an existing authorized claim without waiting for a full batch. The
+# caller has decoded the candidate wire bytes (JSON or msgpack). Never take a
+# different point if a competing Worker won the race for the queue head.
+_EXTEND = _CLOCK + _COUNT_CLAIM + """
+if redis.call('LINDEX',KEYS[6],-1) ~= ARGV[2] then return {'stopped'} end
+local function owned()
+    return {'ok', unpack(redis.call('LRANGE',KEYS[6],0,-2))}
+end
+if redis.call('LLEN',KEYS[6]) > 1 then return owned() end
+local admission = ARGV[1] ~= ''
+if admission and (state[1] ~= ARGV[1] or state[6] == '1' or closed) then return {'paused'} end
+for i=4,3+tonumber(ARGV[3])*2,2 do
+    local payload,uuid=ARGV[i],ARGV[i+1]
+    if redis.call('LINDEX',KEYS[5],0) ~= payload then break end
+    if admission then
+        local digest = redis.sha1hex(payload)
+        if redis.call('HGET',KEYS[4],digest) ~= uuid then break end
+        local row = redis.call('HGET',KEYS[3],uuid)
+        if row then
+            local credit = cjson.decode(row)
+            redis.call('HSET',KEYS[3],uuid,cjson.encode({credit[1]+math.max(0,clock-credit[2])}))
+        end
+        redis.call('HDEL',KEYS[4],digest)
+    end
+    redis.call('LMOVE',KEYS[5],KEYS[6],'LEFT','LEFT')
+    count_claim(KEYS[7],KEYS[8],uuid,KEYS[6])
+end
+return owned()
+"""
 
 
 class ManagedQueue(RedisQueue):
@@ -273,6 +304,34 @@ class ManagedQueue(RedisQueue):
         key = self._inflight_key(worker_id)
         raw = self._ctrl().lindex(key, 0)
         return self._run_occupancy(key, raw) if raw is not None else None
+
+    def bind_attempt(self, attempt):
+        """Select the original claim for bucket operations and terminal publication."""
+        self._attempt = attempt
+        return attempt[0]
+
+    def batch_attempts(self, first, limit):
+        """Retain the original wire and retry identity for each individual ACK."""
+        if not self._attempt or first is not self._attempt[0] or not 2 <= limit <= 64:
+            raise ValueError("invalid Calculator batch claim")
+        attempts = [self._attempt]
+        candidates = []
+        for raw in self._ctrl().lrange(TASK_QUEUE, 0, limit - 2):
+            task = self._decode_task_payload(raw)
+            if task.get("execution_plan") != first.get("execution_plan"):
+                break
+            candidates.extend((raw, task["uuid"]))
+        if candidates:
+            reply = self._guarded(_EXTEND, 8, (
+                *DISPATCH_KEYS, TASK_QUEUE, self._key, SAMPLE_STATS, INFLIGHT_UUIDS,
+                self._dispatch_epoch or "", self._attempt[3], len(candidates) // 2, *candidates,
+            ), claim=True)
+            if self._dispatch_wait_reason == "stopped":
+                raise RuntimeError("Worker lost its Calculator batch claim")
+            for raw in reversed(reply[1:]):
+                task = self._decode_task_payload(raw)
+                attempts.append((task, task["uuid"], task.get("_retry_count"), raw))
+        return attempts
 
 
 class TaskManager:

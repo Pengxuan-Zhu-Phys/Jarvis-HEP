@@ -134,8 +134,10 @@ class Bridson(PointSetSampler):
             raise ValueError("Bridson requires Sampling.Bounds.max_attempt")
         self._radius = float(bounds["radius"])
         self._k = int(bounds["max_attempt"])
-        # V2 backpressure: at most Bounds.max_worker (default = Runtime.workers).
-        self._max_inflight = max(1, int(bounds.get("max_worker", workers) or workers))
+        # Give each Worker room for one batch. Explicit backpressure still wins.
+        modules = (self.config.get("Calculators") or {}).get("Modules") or []
+        size = (modules[0].get("execution") or {}).get("batch_size", 1) if len(modules) == 1 else 1
+        self._max_inflight = max(1, int(bounds.get("max_worker") or workers * size))
 
     def initialize(self, *, reset: bool = True) -> None:
         ndim = len(self.vars)

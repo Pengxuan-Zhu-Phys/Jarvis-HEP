@@ -557,6 +557,75 @@ folder and deleted after each point. Results, error status for failed points,
 resume data and the main logs are kept; per-point files and per-point logs
 are not. See [`store_samples`](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/core/environment/#store_samples) for details.
 
+### Reading scan diagnostics
+
+Interactive terminals refresh one line. Redirected runs write one plain line per
+update. The ETA uses up to 60 seconds of recent completions and waits for 15
+seconds of activity after the first new result. It stays unavailable when the
+scan has no target or the window has no completions. Restored rows count toward
+progress but do not inflate the current run's throughput.
+
+In `run_summary.json`, `peak_alive_workers` counts live processes and
+`peak_active_workers` counts Workers simultaneously holding work. A batch
+occupies one Worker. Mean busy Workers and utilization use the evaluation time
+of committed attempts divided by wall time and, for utilization, configured
+Workers. Startup and shutdown count toward wall time. These figures do not
+measure CPU load. The mean and approximate median, p95 and p99 cover successful
+evaluations. Shared batch costs are divided among the points.
+
+External command time sums individual durations and can exceed wall time.
+Time outside commands excludes the union of concurrent command intervals
+and includes in-process Python work. Missing measurements remain null.
+The automatic quality check reads up to 128 MiB of HDF5 shards by default.
+Set `JARVIS_AUTO_QUALITY_MIB` to a non-negative integer to adjust the limit
+or to `0` to disable the automatic check. Explicit `Jarvis agent results`
+checks always inspect the full archive.
+
+### Reducing Calculator startup costs
+
+The default remains one command sequence per point. Choose at most one of
+these options in a module's `execution` block.
+
+- Set `clean_outputs: true` to remove stale declared output files before
+  writing the inputs. Use separate paths for inputs and outputs. Only files
+  inside the Calculator pack or the sample directory qualify. Remove any
+  redundant cleanup command from `commands`.
+- Use `batch_size` from 2 to 64 with a program that accepts consecutive
+  input and output path pairs. Keep the existing JSON input and output
+  specifications and replace the command list, for example
+
+  ```yaml
+  execution:
+    batch_size: 4
+    commands:
+      - python3 lzeft_point.py @BatchFiles
+    # Keep the input and output lists here.
+  ```
+
+  Jarvis expands the final unquoted `@BatchFiles` into quoted paths, one
+  `input.json output.json` pair per point in a private temporary directory.
+  Programs must accept a single pair as well. The Worker takes available
+  points with the same plan without waiting to fill a batch. Grouping applies
+  to a single Calculator as the first step, optionally followed by Operas
+  and likelihood evaluation. Modes, nuisance profiling, unit execution and
+  per-sample monitoring use one pair at a time. The pack is prepared once
+  per group. A nonzero exit triggers one isolated retry per pair within the
+  same Calculator timeout. A timed-out command is never retried this way.
+  Use idempotent programs with independent outputs. Each point still has
+  its own status, feedback and archive record. This option is independent
+  of `EnvReqs.V2.batch_size`.
+- Set `python_callable: "&J/calculators/model.py:calculate"` or
+  `python_callable: "package.module:calculate"` in place of `commands`.
+  Each Worker loads its function once per module. The function takes a
+  JSON object as a Python dictionary and returns a JSON-serializable
+  dictionary. Use trusted functions that can safely share a process and
+  do not rely on mutable state from previous points. This mode runs inside
+  the Worker and does not support command timeouts or `env_setup`.
+
+Both batch and callable execution require one JSON input and one JSON output.
+Jarvis uses private paths for the exchange and keeps the configured Portal
+mappings and per-sample copies.
+
 ## Documentation
 
 - [Online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/)
