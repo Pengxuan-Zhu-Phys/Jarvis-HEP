@@ -4,297 +4,102 @@ User guides and reference documentation are available in
 the [online documentation](https://pengxuan-zhu-phys.github.io/Jarvis-Docs/).
 
 ## Unreleased
-- Check Minuit2 in the matching ROOT runtime when root-config cannot
-  query that feature. Distinguish missing features from failed probes.
-- Report live and busy Workers, measured command time, evaluation quantiles
-  and accurate success percentages. Stabilize the ETA and print final progress.
-  Raise the configurable automatic archive check limit to 128 MiB.
-- Add optional Calculator output cleanup, batched JSON file pairs and
-  Worker-local Python functions. Keep point-level feedback and recovery.
-- Give Workers one shared five-second grace period on Ctrl+C. Report
-  last recorded Calculator process groups after a forced Worker stop
-  and warn users to wait for external jobs before resume. Keep the
-  existing directory ownership checks and expose `extras.resume_warning`
-  in the interrupted CLI JSON result.
-- Test the MultiNest and Dynesty iteration-limit warning through Jarvis
-  logging, independently of which sampler ran first.
-- Stop immediately when managed Redis startup fails. Report the current
-  attempt's error and avoid cleanup requests through a failed connection.
-- Let the controller drain the Archiver on Ctrl+C. Workers stop taking new
-  samples and finish their current Calculator wait under the existing permit.
-  Report counts after the final flush and show a quoted resume command when
-  a checkpoint exists. An interrupted run still exits with code 130.
-- Report completed, failed and running samples every 10 seconds. Estimate
-  remaining time only for known evaluation totals, using work since resume.
-  Keep proposal milestones in files and show one performance table. Limit
-  repeated failure examples per Worker and keep full diagnostics in the logs.
-- Show the Calculator module, exit code and final diagnostic in failure
-  examples. Report result and log locations after a scan. Leave unmeasured
-  evaluation times empty and label wall time per successful sample separately.
-- Centralize reserved variable names in `card/reserved_variables.yaml`.
-  Validate archive, likelihood, MCMC, nuisance and feedback fields in
-  context. Report conflicting names together with paths and rename guidance
-  on stderr and in the JSON issues for validate, run and check.
-- Derive AdaptiveBridson feedback fields from the same expression names as
-  workflow dependencies. Keep lowercase `e` as a variable and exclude constants.
-- Update regression coverage for duplicate variable diagnostics and preflight
-  exit codes. Grid, Random, Bridson and CSV now check that a refused second
-  run preserves the original HDF5 data and CLI outcome byte for byte.
-- Reject sample names that shadow expression constants such as `E` during
-  YAML validation (JV2-VAR-014). Flag parser names such as `beta` when
-  used as variables in Worker expressions. Constant expressions still work.
-- Report a `ValueError` during scan or check execution as a runtime failure
-  (exit 1), with a traceback in text mode. Preflight errors still return 2.
-- Verify resumed scans against the cumulative `archived_total` in
-  `run_outcome.json` and `run --json`. Keep the existing `archived` count.
-- Use the CSV sampler's existing row count for the CLI plan when known.
-  Reporting never performs an extra input scan to obtain a total.
-- Document background runs, progress checks, targeted stops and checkpoint
-  recovery in the agent contract. Search for `stop a running scan` to find
-  the termination command and its help.
-- Warn about expression variables with no declared source (JV2-EXP-002).
-  The normal validation gate accepts warnings. Use `--strict` to reject them.
-- Add `run --json`, `check --json` and optional `run --skip-render-plots`.
-  Refuse a fresh run over existing samples without a checkpoint. Keep the
-  final CLI outcome in DATABASE/run_outcome.json (DATABASE/test for checks).
-  Agent results flag interrupted or incomplete archives and summarize
-  common failure messages from bounded Worker and Factory log excerpts.
-- Return exit 2 when a stop is declined or `kill --yes` lacks a target.
-  Confirmation hints preserve the selector and `--no-force`. Use `ps --json`
-  for process groups. Piped banners omit color and CLI errors point to help.
-- Rename a sealed SAMPLE bucket atomically after its archive is durable,
-  before deleting its files. Interrupted cleanup can leave a hidden
-  .pruning directory without blocking checkpoint verification.
-- Keep a completed result while the archive is full and management is
-  running. Retry the guarded commit without recomputing the point or
-  blocking the recovery loop.
-- Use gzip level 1 by default for SAMPLE buckets to reduce compression
-  time. Archives may be larger. Set `EnvReqs.V2.sample_directory.compress_level`
-  to an integer from 0 to 9 to override the default.
-- Let a finished scan wait for the last SAMPLE buckets while packing makes
-  progress. Large buckets no longer turn a completed scan into a failed run
-  after 10 seconds. Packing without progress for 60 seconds is still stopped.
-  Show final packing progress and let Ctrl+C skip remaining compression.
-  Verify the retained SAMPLE directories and completed archives before success.
-- Keep a running scan alive when a replacement Worker fails to initialize
-  or disconnects during activation. Wait for exit before retrying the slot.
-  Initial pool startup still fails fast.
-- Treat failed execution commands, including signals and confirmed
-  timeouts, as failed points. Allow time for process-group termination
-  before the Worker gives up. Keep unverified writers isolated.
-- Let built-in samplers in normal scans wait for slow Worker feedback
-  beyond one hour. Keep short control polls, explicit timeouts and the
-  existing archive, check and plugin deadlines.
-- Prefer valid Profile1D scores over NaN when selecting the best probe
-  and narrowing the search interval. Fail the sample if every score is NaN.
-- Include outputs declared by individual Calculator modes in agent archive
-  checks. A wholly missing mode output now fails the check even when the
-  other declared outputs are present.
-- Reuse existing flat SAMPLE directories on checkpoint resume. Workers
-  preserve earlier files and accept the same UUIDs as on a fresh scan.
-  Old files left in a reused directory may appear in the product list.
-- Bound UUID memory in agent archive checks using the existing temporary
-  SQLite index above 4,096 distinct IDs. Close it on success or read errors.
-- Release the checkpoint writer's snapshot and archive boundary before
-  signalling readiness for the next snapshot, including after a write error.
-- Clear stale in-flight UUIDs when restoring counters on a reused Redis
-  instance so a replayed task increments and decrements the running count once.
-- Service checkpoint requests when independent MCMC chains reject all
-  proposals locally. Save the chain progress and history boundary even
-  when no Worker feedback arrives.
-- Stop waiting for a PackID when a parallel Calculator on the same Worker
-  requires recovery. Active writers still finish before Worker exit, and
-  normal contention still waits for a free pack.
-- Bound Python memory during CSV UUID validation. After 4,096 distinct
-  nonempty IDs, move the set to temporary SQLite storage. Close the index
-  before replay or on validation failure. CSVs without a UUID column skip
-  this check.
-- Keep filtering inside Grid, Random, Bridson and CSV while servicing
-  control and checkpoint requests every 256 consecutive rejections.
-  Dispatch any partially filled batch at that point. Warn on screen at
-  most once per minute during prolonged rejection streaks.
-- Reject duplicate sample variable definitions in task YAML before running
-  a scan or check. The diagnostic identifies the variable and both YAML
-  locations. Repeated input references and local Opera aliases remain valid.
-- Store Opera column units once per scan in `DATABASE/unit_execution.json`.
-  Worker results, HDF5 rows and CSV exports omit the per-sample unit audit.
-  CSV replay ignores the old `_jarvis_units` column. Check batches keep their
-  own unit table in `DATABASE/test`. Resume checks the task and checkpoint
-  against the table without reading every row for units. Use a new scan
-  name for checkpoints created with the previous unit format.
-- Remove the retired `five` argument and duplicate EggBox scan from archive
-  tests. Keep the restart assertion in the existing Factory test.
-- Stream Grid candidates and seek directly by index during checks, scans
-  and resume. Grid checkpoints no longer write a point cloud. Start a new
-  scan name for older Grid snapshots containing a fixed data set.
-- Use fixed CSV points or sampler proposals for `Jarvis check`. Keep short
-  batches, report empty selections and propagate sampler errors. Feedback
-  samplers draw check points from the configured priors with selection applied.
-- Preserve YAML booleans in Calculator selection. A false condition skips
-  PackID acquisition and shared-mode scheduling. A true condition runs normally.
-- Honor Opera module selections during scans and Profile1D reevaluation.
-  A skipped call leaves observables and unit provenance untouched.
-- Remove `Operas.Modules[].timeout_sec` and its background thread. Delete
-  this field from existing cards. Workers wait for each Opera call to finish.
-  Calculator and `Jarvis check` timeouts are unchanged.
-- Log scan state changes, Worker replacement, Calculator recovery, task
-  retries and archive restarts through the existing Jarvis loggers. Include
-  checkpoint replay counts and feedback timeout details without logging
-  routine PackID allocations or heartbeats.
-- Render Profile1D probe values, best likelihood, status and attempt count
-  with the Sample logger's formatting convention.
-- Skip stale CSV exports when a live HDF5 shard is empty or missing.
-  Keep existing files and reuse valid sealed shards when plotting.
-- Use only available CSV records in Jarvis check and surface empty inputs
-  or invalid columns without generating random replacement points.
-- Include rejected steps in MCMC log-likelihood diagnostics. Report undefined
-  statistics for constant traces and keep hot replicas out of cold-chain summaries.
-- Propagate malformed nested feedback and Redis errors immediately instead
-  of polling until the likelihood timeout. Ordinary empty reads still wait.
-- Exclude manager pauses that begin during a blocking feedback read, including
-  nested sampling. Count overlapping archive and Calculator waits only once.
-- Use the current Worker result for archived UUID, status, sample index and
-  product metadata even when a replayed CSV contains fields from an earlier run.
-- Recheck the Calculator wait allowance for outstanding samples when a
-  concurrent reader delivers part of a nested sampling batch at timeout.
-- Defer a failed Sample's final submission to the next management tick when
-  the archive is full, keeping the manager responsive and the attempt tracked.
-- Let managed feedback samplers resume after temporary pauses without consuming
-  their feedback timeout. Drain pending results without starting new proposals.
-- Match Sample monitor details to the current UUID and Worker PID so a task
-  switch or a retry on a replacement Worker cannot show a stale step or start time.
-- Show quarantined PackIDs separately from free and busy slots in the monitor
-  overview and Calculator details using the existing pool snapshot.
-- Retire a dead Worker's FileOperation PID once the service has exited.
-  Reusing that PID no longer delays Pack recovery or Sample retries.
-- Check for queued feedback before timing out when a Calculator finishes
-  after a long wait for a PackID. Preserve MCMC chain routing and the
-  normal feedback path.
-- Prevent a retried Sample from reading stale output. After all previous
-  writers exit, the Worker starts with a clean `@Sdir` and keeps the original
-  UUID and bucket. With Sample storage enabled, the previous directory remains
-  under `SAMPLE/.retry-*` for diagnosis and is excluded from bucket archives.
-- Clear each dead Worker's Calculator PID and start time only after its
-  process group exits. Reuse of that group ID can no longer delay recovery
-  of other Packs held by the same Worker.
-- Reduce per-Sample Redis traffic. Workers publish `busy` once at task claim
-  and check the Sample monitor subscription in the same transaction.
-  Periodic heartbeats continue during long calculations.
-- Lower the default Factory snapshot rate from 120 Hz to 2 Hz. Explicit
-  refresh rates still apply. Each monitor frame reads Calculator occupancy,
-  quarantine counts and PackID owners together.
-- Skip ranking queries when only one shared Calculator mode remains.
-  PackID acquisition and YAML tie order are unchanged.
-- Remove obsolete Factory and archive compatibility code, the old executor
-  comparison script and the test-only Pack recovery shortcut. Recovery tests
-  now use the same ownership and writer checks as live scans.
-- Return independently drained Packs without waiting for slower sibling groups. Keep the Sample isolated until all its writers have exited.
-- After confirmed Worker death, time isolated Calculator groups independently. Verify ownership and process identity before TERM and KILL, then require writer exit before rebuilding and retrying.
-- Gate managed Calculator shell commands on PID publication. Record the session leader birth time in the existing writer slots so recovery can reject a recycled PID.
-- Record elapsed shadow installation time per physical Pack and compute recovery waits from the last successful install.
-- Preserve unarchived SAMPLE/test directories on retries and synchronize replacement UUIDs with sample metadata.
-- Charge parallel Dynesty proposals once across checkpoints and batch retirement. Use evaluated calls in nested summaries and require v2 native snapshots for Dynesty and MultiNest.
-- Stop admission when an unknown Calculator writer strands a revoked Worker task, even if another PackID is free.
-- Retire verified Calculator directories after failed checks while isolating failed archive queues and retaining the error and journal.
-- Make repeated Jarvis check runs append safely across sparse sample indices and reused UUIDs without opening formal checkpoints.
-- Remove the retired distributed checkpoint builder and its missing-fingerprint fallback. Test Mapper drift through the SQLite reader and atomic dataset writes through the live codec.
-- Clear only the failed Calculator job’s invocation if command preparation, opening logs or writer slot allocation fails before spawning.
-- Check SAMPLE product metadata across local directories and numbered archives. Reject conflicting copies and refresh the archive inventory during concurrent packing.
-- Use Dynesty’s cumulative likelihood calls for batch admission, including live-point setup. Finish already admitted work across restarts without charging returned live points twice.
-- Require versioned SQLite checkpoints for built-in samplers. Retire legacy file readers, migration, duplicate engine writes and unindexed writer takeover. Existing files are preserved. Plugin storage is unchanged.
-- Stop admission when unknown writers permanently quarantine an entire Calculator pool. Keep waiting for busy Packs and known groups.
-- Distinguish pre-spawn pipe exhaustion from uncertain post-spawn transport errors without extra per-job I/O.
-- Recheck the SQLite snapshot identity, completion seal and lease before isolating any output on resume.
-- Verify nested SAMPLE paths, entry types, link targets and file sizes across directory packing with one metadata digest per sealed shard.
-- Seal legacy completions against their source checkpoint, final HDF5 files and chain history when no SQLite snapshot was published.
-- Verify legacy AdaptiveBridson UUIDs independently of completion order and include acceptance indices in new samples.
-- Track Worker writer files by device, inode and size and reject missing or substituted evidence on same-boot takeover.
-- Carry nested sampling iteration and call budgets across repeated resumes. Refuse old in-flight dynamic batches with unprovable call limits.
-- Invalidate stale Shadow installs on verified takeover of interrupted or rebuild-pending Packs, including after Redis loss.
-- Clear proven Calculator exec failures and keep uncertain writers quarantined without stopping unrelated recovery.
-- Resume Calculator scans under a new PackID pool after local controller, Worker and subprocess checks. Preserve sampler state and published results, and release Pack reservations before recording scan completion.
-- Skip the extra full CSV parsing pass for sources without explicit UUIDs.
-- Verify legacy finite scan UUIDs against their ordered source, including selections and CSV identities.
-- Honor disabled checkpoints for SQLite and prevent implicit reuse of prior scan output.
-- Validate pending MCMC feedback across successive restarts against its verified archive prefix.
-- Drive SQLite snapshot requests from the manager and detect nonresponsive idle writers.
-- Protect sealed scans from rollback when the last asynchronous checkpoint lags completion.
-- Keep directory products valid when SAMPLE buckets are packed.
-- Release imported checkpoint data, avoid hydrating clouds during unit checks and reuse MCMC progress counts.
-- Use logical CSV records consistently, normalize sampler names and verify collision-suffixed SAMPLE archives.
-- Bind checkpoint identity to LibDeps declarations and resolved executable and source files, excluding build parallelism.
-- Reconcile legacy HDF5 history once before migration and enforce UUID uniqueness across verified runs.
-- Supervise checkpoint writers, retry failed captures and rebuild adaptive baselines after restarts.
-- Carry the logical scan ID across lease epochs for repeated Opera-only crash recovery.
-- Preserve rejected legacy checkpoints and stop startup on incompatible or declined resumes.
-- Sync sealed shards in the checkpoint writer, verify workflow and SAMPLE products on resume, and save the final finite batch after workers drain.
-- Save Dynesty and MultiNest only at idle engine barriers with matching engine, pool and archive cursors. Keep legacy snapshot readers.
-- Checkpoint AdaptiveBridson at feedback barriers with transactional site deltas and persistent historical exclusion keys.
-- Resume all eight MCMC methods at chain or exchange boundaries, replay durable feedback and verify the streamed history prefix.
-- Enable lazy checkpoints for Random, Grid, Bridson and CSV. Restore only missing work and persist fixed coordinates once.
-- Publish versioned SQLite checkpoints against sealed HDF5 shards and isolate uncommitted output on resume.
-- Add the built-in checkpoint activation policy and a single lazy writer.
-  Decide once after ten active minutes and skip scans already halfway done.
-- Roll back unpublished Calculator directory reservations after preflight
-  failure or early shutdown. Preserve changed markers and published runs.
-- Log long-running samples every five minutes with UUID, waiting Calculators,
-  held packs and local process IDs. Rate-limit repeated Worker warnings.
-- Replace exited Workers while their old attempts and packs remain isolated.
-  Requeue after local Calculator groups and FileOperation exit. Reinstall
-  affected shadow copies on the next exclusive claim, including warm caches.
-- Wait for busy Calculator slots until release or shutdown. Report contention
-  on Worker heartbeats and credit overlapping waits once per pending task.
-- Bind a SAMPLE bucket once per pending UUID across Worker retries. Complete
-  its counters with the guarded result and ACK, including retry exhaustion.
-- Give ArchiveManager sole authority to replace a writer after checking
-  persisted batches. Track the writer during Worker startup, quiesce the pool
-  even if startup fails, and publish manager state changes to the monitor.
-- Require a registered Worker generation for queue access, task completion
-  and Calculator calls. Retire the UUID-only acknowledgement and bare PackID
-  cleanup paths. A delayed reply can only confirm its own attempt.
-- Restrict Watchdog to observations. A stale heartbeat cannot trigger a
-  process kill, task retry or PackID release. Retry only a revoked attempt
-  after the manager has checked for outstanding writers.
-- Read Calculator occupancy and Worker ownership from the current manager
-  epoch in external monitors. Count quarantined packs separately from free slots.
-- Record rejected Calculator points as failed samples after confirmed execution
-  exit or an invalid result read. Keep unconfirmed writers and incomplete
-  installations isolated, including shared-mode packs.
-- Reuse a bounded Calculator thread pool within each Worker and a Portal
-  event loop per execution thread. Drain sibling calls after a failure and
-  discard loops with unfinished work before returning a Calculator pack.
-- Check Calculator selection once before claiming a pack and skip file-service
-  requests for unsaved inputs. Preserve temporary output copies and terminal
-  events while grouping file-only subprocess lines from the same pipe read.
-- Detach Calculator sample logs after failed installation or initialization.
-  Reuse an already installed ordinary PackID without reopening its installation
-  log or reading its stamp. Shared modes still check the on-disk stamp.
-- Run every scan with the five managers through `Jarvis run TASK.yaml`.
-  Remove the experimental `--manager-team` flag and its path shortcut.
-  Existing task cards, Worker counts and internal Watchdog defaults still apply.
-  Python scans and module checks use the same `TaskFactory`.
-- Coordinate task retries, Worker replacement, Calculator ownership and archive
-  delivery under one controller. Quarantine unconfirmed writers. On a clean
-  interrupt, finish active calls and verify archived rows before releasing
-  ownership. Resume accepts checkpoint replays of historical UUIDs while
-  rejecting duplicate writes within the new run.
-- Limit unflushed scan results to 8,192 rows and 64 MiB of encoded payloads.
-  Workers wait for capacity before publishing results. Oversized results and
-  waits exceeding 60 seconds report an error. These limits do not cap process RSS.
-- Manager Team checks UUIDs and batch delivery against a per-run SQLite index
-  in the database directory. A replacement writer can confirm a fully written
-  batch or retry a proven unwritten batch after the old process exits. Partial
-  writes and active SAMPLE bucket layouts require manual reconciliation.
-- Skip unused per-point archive receipts for built-in completion samplers,
-  retire sealed SAMPLE bucket state to a disk journal, stream HDF5-to-CSV
-  exports and spill large resume index gaps to temporary storage. Allow space
-  for these files when planning long scans.
-- Add a compact agent checklist, complete Grid and MCMC templates and method-aware variable examples.
-- Expose operator_checks in validate and agent inspect. JV2-OPR-003 warns about an output
-  absent from registered metadata and becomes an error under --strict. Python paths remain unverified.
-- Add Jarvis agent results TASK.yaml [--check] --json for read-only archive checks.
-  It exits 1 for unreadable or empty archives, wholly missing outputs or no finite declared
-  likelihood. Review partial gaps even on exit 0. Run and check keep their execution exit codes.
+
+### Compatibility and upgrade notes
+
+- **Finish ongoing scans in their original environment.** Built-in samplers
+  now use versioned SQLite checkpoints. They cannot resume from the
+  `runtime.pickle` or `state.pkl` files written by earlier releases. Jarvis
+  preserves those files. To start over, choose a new `Scan.name`. Plug-ins
+  retain their own checkpoint formats.
+- **Remove `Operas.Modules[].timeout_sec` from task cards.** Workers now wait
+  for each Opera call to finish. Calculator timeouts and `Jarvis check --timeout`
+  still apply. Run `Jarvis validate --strict TASK.yaml` before starting a scan.
+- **Update readers of unit metadata.** Scans that track units now store them
+  once in `DATABASE/unit_execution.json`. HDF5 rows and CSV exports omit
+  `_jarvis_units`. Module checks keep a separate unit table in `DATABASE/test`.
+- Validation rejects duplicate sample variables and names that shadow
+  expression constants such as `E`. Lowercase `e` remains available.
+  Undeclared expression inputs and outputs missing from an operator's
+  registered metadata produce warnings that become errors under `--strict`.
+
+### Running and resuming scans
+
+- Fresh scans with checkpointing enabled start saving snapshots after ten
+  active minutes if less than half the work is complete or the total is
+  unknown. Keep the checkpoint directory and scan output together. Use
+  `Jarvis run TASK.yaml --resume` with the same task definition. Work after
+  the last snapshot can repeat. If results exist without a usable checkpoint,
+  Jarvis refuses to overwrite them.
+- Press Ctrl+C once to stop taking new samples. Workers share five seconds
+  to finish current work, then Jarvis flushes the archive and reports the
+  saved counts. If external Calculators may still be writing, wait for them
+  to exit before resuming. The JSON result includes `extras.resume_warning`
+  in this case.
+- Jarvis replaces failed Workers and checks that previous writers have exited
+  before reusing Calculator directories. Retried samples keep their UUIDs
+  and get a clean working directory. The monitor shows quarantined slots
+  separately from busy and free slots.
+- Built-in samplers can wait more than an hour for slow Worker feedback.
+  Explicit timeouts still apply. Time spent paused or waiting for a free
+  Calculator slot no longer consumes the feedback timeout.
+- Workers wait when unflushed results reach 8,192 rows or 64 MiB of encoded
+  data. SAMPLE archives now default to gzip level 1. Set
+  `EnvReqs.V2.sample_directory.compress_level` from 0 to 9 to adjust it.
+  During final packing, Ctrl+C skips remaining compression and lets Jarvis
+  verify the retained files.
+
+### Calculator execution
+
+Per-point commands remain the default. To reduce startup costs, set one
+of the following options under `Calculators.Modules[].execution`.
+
+- `clean_outputs: true` removes stale declared output files inside the
+  Calculator or sample directory before writing inputs. Use separate paths
+  for inputs and outputs.
+- Set `batch_size` from 2 to 64 for a workflow that starts with a single
+  Calculator. End one command with an unquoted `@BatchFiles` to receive
+  input and output path pairs. The program must accept a single pair and
+  be safe to retry. After a nonzero exit, Jarvis can retry individual pairs
+  within the original timeout. Each point keeps its own result and feedback.
+- `python_callable: "package.module:calculate"` loads a trusted function
+  once per Worker. It accepts and returns a dictionary. Omit `commands`,
+  `timeout` and `env_setup`.
+
+Both batch and Python execution require one JSON input and one JSON output.
+
+### Results and diagnostics
+
+- `Jarvis run`, `Jarvis check` and `Jarvis ps` support `--json`.
+  Use `Jarvis run TASK.yaml --skip-render-plots` to defer plotting.
+  Preflight errors return 2, execution failures return 1 and interrupted
+  scans return 130.
+- `Jarvis agent results TASK.yaml --json` checks archived samples, UUIDs,
+  declared outputs and likelihoods. Compare `execution_status` with
+  `result_quality`. Use `--check` to inspect module checks. Interrupted,
+  incomplete and all-failed archives return 1. Review partial gaps even
+  when the command succeeds.
+- After a resume, `archived_total` in `DATABASE/run_outcome.json` includes
+  earlier shards. The automatic quality check now covers up to 128 MiB of
+  HDF5 data. Set `JARVIS_AUTO_QUALITY_MIB=0` to disable the automatic check.
+- Progress estimates use recent completions since startup or resume.
+  `peak_active_workers` now counts Workers holding work. Use
+  `peak_alive_workers` for live processes. The summary also reports
+  utilization, total command time and approximate median, p95 and p99
+  times for successful evaluations.
+
+### Sampling and calculation fixes
+
+- Grid generates points on demand. CSV replay rejects duplicate explicit
+  UUIDs, and `Jarvis check` reports empty or invalid CSV input without
+  substituting random points.
+- Profile1D restores the best valid probe and fails the sample if every
+  score is NaN. Opera and Calculator selections apply during reevaluation.
+- MCMC diagnostics include rejected steps and exclude hot replicas from
+  cold-chain summaries. Dynesty and MultiNest retain iteration and call
+  budgets across restarts.
+- When `root-config` cannot query Minuit2, Jarvis checks whether the matching
+  ROOT installation can create the minimizer.
 
 ## 2.1.5 — 2026-12-13
 - Require Jarvis-HEP-Sampler 1.2.2 or later for plugins that use the scan card
