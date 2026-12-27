@@ -1,0 +1,64 @@
+name: Jarvis-HEP smoke tests
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: [CHANGELOG.md]
+  pull_request:
+    branches: [master]
+    paths-ignore: [CHANGELOG.md]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Ubuntu / Python 3.10
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Redis and Fira Code for the scan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server fonts-firacode
+          redis-server --version
+
+      - name: Install Jarvis-HEP and check dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . "pytest>=9" fakeredis colorlog tomli
+          python -m pip check
+
+      - name: Check the installed CLI
+        working-directory: ${{ runner.temp }}
+        run: Jarvis --version
+
+      - name: Test packaging, task cards and subprocess timeouts
+        run: |
+          python -m pytest -q -m "not slow" \
+            tests/test_distribution_version.py \
+            tests/test_package_layout.py \
+            tests/test_sampler_sdk.py \
+            tests/test_task_schema.py \
+            tests/test_invocation.py \
+            tests/test_subprocess_scheduler.py
+
+      - name: Run one Bridson scan with Redis and plot rendering
+        run: >-
+          python -m pytest -q -m "not slow"
+          tests/test_samplers_catalog.py::StatelessDistributedRunTests::test_bridson_yaml_end_to_end_via_core_run

@@ -1,6 +1,9 @@
 import sys
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from unittest.mock import Mock, patch
+
 import pytest
+
 from jarvishep2.management.jobs import Invocation
 from jarvishep2.async_subprocess import (
     AsyncSubprocessScheduler,
@@ -34,11 +37,11 @@ def test_waiter_timeout_does_not_release_started_job():
 
     def started(job, timeout):
         job.invocation.begin(job.task_id)
-        raise TimeoutError
+        raise FutureTimeoutError
 
     scheduler.run.side_effect = started
     invocation = Invocation(scheduler)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(FutureTimeoutError):
         invocation.run(SubprocessJob(cmd="never"))
     assert not invocation.close()
 
@@ -56,7 +59,8 @@ def test_queue_timeout_cannot_launch_late_writer(tmp_path):
     try:
         first = scheduler.submit(command("import time;time.sleep(.35)"))
         invocation = Invocation(scheduler)
-        with pytest.raises(TimeoutError):
+        # Future.result() raises a distinct exception on Python 3.10.
+        with pytest.raises(FutureTimeoutError):
             invocation.run(command("open('unsafe','w').close()"), timeout=0.02)
         assert invocation.close()
         first.result(timeout=4)
