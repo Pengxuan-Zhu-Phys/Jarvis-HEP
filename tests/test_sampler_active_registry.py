@@ -16,8 +16,10 @@ import pytest
 import yaml
 
 from jarvishep2.database import SimpleHDF5Writer
+from jarvishep2.queue.redis_queue import RedisQueue
 from jarvishep2.sampling.stateless_batch import deterministic_sampler_uuid
 
+from scan_redis import archive_progress
 from test_sampler_cli_lifecycle import (
     CLI_BOOTSTRAP,
     SOURCE,
@@ -78,23 +80,26 @@ def _assert_rows(rows, binding, count):
     return result
 
 
-def _wait_for_durable_gate(process, database, entered, log, batch_size):
+def _wait_for_durable_gate(process, redis_config, entered, log, batch_size):
     deadline = time.monotonic() + 75
-    while time.monotonic() < deadline:
-        assert process.poll() is None, log.read_text(encoding="utf-8")[-8000:]
-        if entered.exists():
-            try:
-                rows = _rows(database)
-            except OSError:
-                rows = []
-            assert len(rows) <= GATE_INDEX
+    queue = RedisQueue(redis_config)
+    try:
+        while time.monotonic() < deadline:
+            assert process.poll() is None, log.read_text(encoding="utf-8")[-8000:]
+            if not entered.exists() or not entered.read_text():
+                time.sleep(.05)
+                continue
+            queue.connect()
+            rows, _ = archive_progress(queue, process.pid)
+            assert rows <= GATE_INDEX
             # Completion feedback can leave a partial batch in the producer
             # when the next candidate blocks inside the draw hook.
-            contiguous = [int(row["sample_index"]) for row in rows] == list(range(len(rows)))
-            if len(rows) >= GATE_INDEX - batch_size + 1 and contiguous:
+            if rows >= GATE_INDEX - batch_size + 1:
                 assert int(entered.read_text()) == GATE_INDEX
                 return rows
-        time.sleep(.05)
+            time.sleep(.05)
+    finally:
+        queue.close()
     pytest.fail(f"no live draw gate and durable prefix before deadline: {log}")
 
 
@@ -159,15 +164,16 @@ def test_active_scan_survives_registry_reload_and_remove(
         process = subprocess.Popen(command, cwd=cli.root, env=cli.env, stdout=handle,
                                    stderr=subprocess.STDOUT)
         try:
-            prefix = _wait_for_durable_gate(process, database, entered, log, batch_size)
+            prefix_count = _wait_for_durable_gate(
+                process, config["EnvReqs"]["V2"]["redis"], entered, log, batch_size,
+            )
             binding = json.loads(identity.read_text(encoding="utf-8"))
             assert binding["metadata"]["version"] == "1.0"
             assert binding["source_sha256"] == digest_v1
             bound_source = project / binding["source_file"]
             assert hashlib.sha256(bound_source.read_bytes()).hexdigest() == digest_v1
             original_identity = identity.read_bytes()
-            prefix_rows = _assert_rows(prefix, binding, len(prefix))
-            event("live-durable-prefix", pid=process.pid, count=len(prefix_rows))
+            event("live-durable-prefix", pid=process.pid, count=prefix_count)
 
             digest_v2 = _active_source(source, "2.0", .75)
             cli("reload-during-run", "sampler", "load", source)
@@ -203,9 +209,8 @@ def test_active_scan_survives_registry_reload_and_remove(
                 assert code == 130, log.read_text(encoding="utf-8")[-8000:]
                 _assert_port_closed(port)
                 persisted = _rows(database)
-                assert 0 < len(persisted) < BUDGET
+                assert prefix_count <= len(persisted) < BUDGET
                 before_resume = _assert_rows(persisted, binding, len(persisted))
-                assert before_resume[:len(prefix_rows)] == prefix_rows
                 assert checkpoint.exists()
                 event("interrupted-after-remove", exit_code=code, durable_rows=len(persisted),
                       redis_port_closed=True,
@@ -215,7 +220,7 @@ def test_active_scan_survives_registry_reload_and_remove(
                 release.touch()
                 code = process.wait(timeout=60)
                 assert code == 0, log.read_text(encoding="utf-8")[-8000:]
-                before_resume = prefix_rows
+                before_resume = _assert_rows(_rows(database)[:prefix_count], binding, prefix_count)
                 _assert_port_closed(port)
                 event("completed-after-remove", exit_code=code, redis_port_closed=True)
 

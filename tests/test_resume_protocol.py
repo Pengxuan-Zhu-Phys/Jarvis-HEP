@@ -14,15 +14,23 @@ import numpy as np
 import pytest
 import yaml
 
-from jarvishep2.database import SimpleHDF5Writer
+from jarvishep2.database import SimpleHDF5Writer, discover_samples_hdf5_shards
 from jarvishep2.distributor import Distributor
 from jarvishep2.runtime.checkpoint_store import load
 from jarvishep2.task_config import load_task_yaml
 
 
-def _rows(database):
-    return [row for file in sorted(database.parent.glob("samples*.hdf5"))
-            for row in SimpleHDF5Writer(str(file)).read_records()]
+def _rows(database, *, boundary=None):
+    files = discover_samples_hdf5_shards(str(database.parent))
+    if boundary is not None:
+        # A crashed Control can leave the Archiver holding the live shard.
+        # Only the numbered shards in the published cut belong to this prefix.
+        files = [file for file in files if Path(file) != database][:len(boundary["shards"])]
+        assert len(files) == len(boundary["shards"])
+    rows = [row for file in files for row in SimpleHDF5Writer(file).read_records()]
+    if boundary is not None:
+        assert len(rows) == boundary["rows"]
+    return rows
 
 
 DRIVER = r'''
@@ -374,7 +382,7 @@ def test_calculator_crash_restores_scan_and_reinitializes_pack(tmp_path):
                 cut = load(checkpoint)
                 count = cut["_archive_boundary"]["rows"]
                 assert 2 <= count < 12
-                prefix = _rows(database)[:count]
+                prefix = _rows(database, boundary=cut["_archive_boundary"])
                 (pack / "starts").write_text("")
         rows = _rows(database)
         assert rows[:count] == prefix
