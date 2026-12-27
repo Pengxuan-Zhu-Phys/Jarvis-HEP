@@ -26,6 +26,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Forge 1.2.14 reads Git metadata with the stdlib TOML reader.
+      # Set up the product interpreter last so python3 selects the HEP environment.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the Forge controller
+        run: python -m pip install "Jarvis-Forge==1.2.14"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
@@ -38,14 +45,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends redis-server fonts-firacode
           redis-server --version
 
-      - name: Install the product and the verification tools
+      - name: Install the product and its test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install . "Jarvis-Forge==1.2.14" "pytest>=9" fakeredis colorlog tomli
+          python -m pip install . "pytest>=9" fakeredis colorlog tomli
 
       - name: Run the shared CI profile
         shell: bash
         run: |
+          python3 --version
           jforge --home "$RUNNER_TEMP/forge" init
           jforge --home "$RUNNER_TEMP/forge" --json test run --profile ci | tee "$RUNNER_TEMP/ci.json"
 
