@@ -159,15 +159,16 @@ class _RuntimeSupervisor:
                     "Pre-Archiver HDF5 prepare failed (Archiver will retry): %s",
                     exc,
                 )
+        # Load historical rows before handing the live shard to the Archiver.
+        if (core._resume_policy == "resume" or core.config.get("_check_modules_sample_layout")
+                or not uses_checkpoint_resume_protocol(core.config)):
+            core._load_persisted_database_state(os.path.dirname(db_path))
         core.init_archiver(db_path)
         archive = getattr(core.factory, "archive_manager", None) if isinstance(core.factory, TaskFactory) else None
         core.factory.wait_for_worker_startup()
         if archive is not None:
             archive.start(core)
             core._logger.info("Manager Team active (TaskFactory)")
-        if (core._resume_policy == "resume" or core.config.get("_check_modules_sample_layout")
-                or not uses_checkpoint_resume_protocol(core.config)):
-            core._load_persisted_database_state(os.path.dirname(db_path))
         Jarvis2Core._bind_sampler_persistence(core)
         if core._resume_policy == "resume" and getattr(core.sampler, "uses_sample_checkpoint", False) is True:
             unfinished = getattr(core.sampler, "_unfinished", None)

@@ -11,10 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import uuid4
 
-from jarvishep2.check_modules import (
-    build_check_module_samples,
-    verify_check_modules_golden,
-)
+from jarvishep2.check_modules import build_check_module_samples
 from jarvishep2.log_kv import PermilleProgress, format_duration
 from jarvishep2.runtime_config import get_runtime_block, get_sample_directory_config
 from jarvishep2.sample import Sample
@@ -358,9 +355,8 @@ class _ScanDriver:
             require_worker_completion=True,
         )
         core._finalize_sample_buckets()
-        if verify_golden is not None:
-            task_result_dir = str(core.info.get("task_result_dir") or os.getcwd())
-            verify_check_modules_golden(task_result_dir=task_result_dir, golden=verify_golden)
+        # Verification reads the archive, so defer it until shutdown closes the writer.
+        core._pending_check_golden = verify_golden
         core._logger.info(
             "Jarvis check finished: submitted %d sample(s) "
             "(pipeline smoke only; "
@@ -643,7 +639,7 @@ class _ScanDriver:
             if core.factory is not None:
                 core.factory.raise_if_startup_failed()
             # Busy is sampled first. A flush holds the processor lock across the
-            # HDF5 write, and records_written moves only after that write starts.
+            # HDF5 write, and records_written moves only after that commit succeeds.
             busy = _archiver_persistence_busy(core.archiver)
             written = core._archiver_records_written()
             counters = core._live_sample_counters()

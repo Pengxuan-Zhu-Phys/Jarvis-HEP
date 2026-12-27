@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.slow
-
 import os
 import signal
 import tempfile
@@ -34,6 +32,7 @@ from jarvishep2.process_cleanup import (
 )
 from jarvishep2.redis_queue import make_fakeredis_queue
 
+from scan_redis import wait_for_archived_checkpoint
 from test_worker_mvp import (
     BENCHMARK_OPERA_MODULE,
     LIKELIHOOD_EXPRESSIONS,
@@ -41,6 +40,8 @@ from test_worker_mvp import (
     _normalize_database_records,
     _start_tcp_fakeredis,
 )
+
+pytestmark = pytest.mark.slow
 
 
 def _worker_config(tmpdir: str) -> dict[str, Any]:
@@ -175,8 +176,8 @@ def _run_seeded_scan(
     core.set_sampler(sampler)
     core.init_factory(worker_config=_worker_config(tmpdir))
     db_path = os.path.join(tmpdir, "DATABASE", "samples.hdf5")
-    core.init_archiver(db_path)
     persisted = read_persisted_uuids(os.path.dirname(db_path))
+    core.init_archiver(db_path)
     sampler.set_persisted_uuids(persisted)
 
     try:
@@ -354,18 +355,9 @@ class DistributedResumeTests(unittest.TestCase):
                 )
                 interrupted.start()
                 database_dir = os.path.join(resume_dir, "DATABASE")
-                deadline = time.monotonic() + 60.0
-                durable_at_interrupt: set[str] = set()
-                while time.monotonic() < deadline:
-                    durable_at_interrupt = read_persisted_uuids(database_dir)
-                    if (16 <= len(durable_at_interrupt) < point_count
-                            and os.path.exists(os.path.join(resume_dir, "checkpoints", f"{scan_prefix}-resume",
-                                                           "Random", "checkpoint.sqlite"))):
-                        break
-                    if not interrupted.is_alive():
-                        self.fail("control process exited before Ctrl+C checkpoint")
-                    time.sleep(0.05)
-                self.assertGreaterEqual(len(durable_at_interrupt), 16)
+                archived = wait_for_archived_checkpoint(
+                    redis_config, interrupted, minimum=16, total=point_count,
+                )
                 os.kill(interrupted.pid, signal.SIGINT)
                 interrupted.join(timeout=60.0)
                 self.assertFalse(interrupted.is_alive(), "Ctrl+C shutdown did not finish")
@@ -381,6 +373,7 @@ class DistributedResumeTests(unittest.TestCase):
                 state = load(checkpoint)["sampler_state"]
                 cursor = min(state["unfinished"], default=state["next_sample_index"])
                 rows_before_resume = self._database_records(database_dir)
+                self.assertGreaterEqual(len({r["uuid"] for r in rows_before_resume}), archived)
                 self.assertLess(len(rows_before_resume), point_count)
 
                 resumed = ctx.Process(
@@ -447,21 +440,9 @@ class DistributedResumeTests(unittest.TestCase):
                 )
                 first.start()
                 db_dir = os.path.join(tmpdir, "DATABASE")
-                deadline = time.monotonic() + 45.0
-                durable_before_kill: set[str] = set()
-                while time.monotonic() < deadline:
-                    try:
-                        durable_before_kill = read_persisted_uuids(db_dir)
-                    except OSError:
-                        durable_before_kill = set()
-                    if (1 <= len(durable_before_kill) < 200
-                            and os.path.exists(os.path.join(tmpdir, "checkpoints", scan_name,
-                                                           "Random", "checkpoint.sqlite"))):
-                        break
-                    if not first.is_alive():
-                        self.fail("control process exited before SIGKILL checkpoint")
-                    time.sleep(0.1)
-                self.assertTrue(durable_before_kill)
+                wait_for_archived_checkpoint(
+                    redis_config, first, minimum=1, total=200, timeout=45.0,
+                )
                 os.kill(first.pid, signal.SIGKILL)
                 first.join(timeout=10.0)
                 self.assertFalse(first.is_alive())

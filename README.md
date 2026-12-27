@@ -503,8 +503,16 @@ logs/my_scan/
 └── worker-00.log ...             # one log per parallel worker
 ```
 
-If a scan was interrupted, or you want to regenerate `samples.csv`, run
-`Jarvis convert TASK.yaml`.
+While a scan is running, the Archiver alone owns `samples.hdf5`. Use
+`Jarvis monitor SCAN --json` for progress. The Archiver reports rows after syncing a
+batch to disk. Checkpoints can verify closed, numbered shards without
+opening the active file.
+
+`Jarvis plot` reads the CSV files listed in the plot YAML. During a scan,
+those files only reflect previously exported data. The Archiver writes
+the final CSV when it closes, before automatic plotting starts. After
+the Archiver exits, you can read the original HDF5 `records` dataset or
+run `Jarvis convert TASK.yaml` to regenerate the CSV files.
 
 Built-in samplers store checkpoints in
 `checkpoints/<scan>/<sampler>/checkpoint.sqlite`. Fresh scans enable

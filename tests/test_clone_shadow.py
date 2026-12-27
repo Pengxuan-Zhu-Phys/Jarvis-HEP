@@ -175,13 +175,13 @@ class CloneShadowIntegrationTests(unittest.TestCase):
                     samples.append(sampler._build_sample([0.0, 0.0]))
                 core.submit_samples(samples)
                 core.wait_for_results(sample_count, timeout=60.0)
+                core.shutdown()
 
                 from jarvishep2.database import SimpleHDF5Writer
 
                 records = SimpleHDF5Writer(
                     os.path.join(tmpdir, "DATABASE", "samples.hdf5")
                 ).read_records()
-                core.shutdown()
         finally:
             server.shutdown()
             server.server_close()

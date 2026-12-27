@@ -246,6 +246,7 @@ def dispatch_convert(task_yaml: str) -> int:
         return EXIT_USAGE
 
     from jarvishep2.core import Jarvis2Core
+    from jarvishep2.io.database import ArchiveBusyError
     from jarvishep2.task_config import TaskCardLoadError
 
     try:
@@ -265,7 +266,11 @@ def dispatch_convert(task_yaml: str) -> int:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
 
-    results = core.convert()
+    try:
+        results = core.convert()
+    except ArchiveBusyError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_RUN_FAILED
     if not results:
         return EXIT_RUN_FAILED
 

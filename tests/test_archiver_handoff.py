@@ -222,8 +222,8 @@ class ArchiveHandoffUnitTests(unittest.TestCase):
                 self.assertEqual(writer.commit_batch(), 2)
                 self.assertEqual(writer.records_persisted, 2)
                 fsync.assert_called_once()
-                self.assertEqual(len(SimpleHDF5Writer(db_path).read_records()), 2)
                 writer.close()
+                self.assertEqual(len(SimpleHDF5Writer(db_path).read_records()), 2)
 
     def test_processor_persists_when_either_batch_or_interval_is_due(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -308,10 +308,10 @@ class ArchiveHandoffUnitTests(unittest.TestCase):
                     ),
                     1,
                 )
-            rows = SimpleHDF5Writer(db_path).read_records()
-            self.assertEqual([row["x"] for row in rows], [1.0, 99.0])
             self.assertEqual(processor.records_written, 2)
             writer.close()
+            rows = SimpleHDF5Writer(db_path).read_records()
+            self.assertEqual([row["x"] for row in rows], [1.0, 99.0])
 
     def test_receipts_follow_fsync_and_marker_follows_earlier_results(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -339,10 +339,11 @@ class ArchiveHandoffUnitTests(unittest.TestCase):
                     redis.get_archived_uuids("receipts"), {"u0", "u2", "barrier-1"}
                 )
                 # The marker is a barrier, not a row.
-                self.assertEqual(len(SimpleHDF5Writer(db_path).read_records()), 2)
+                self.assertEqual(archiver.records_written, 2)
             finally:
                 archiver.stop(wait=False, drain=False)
                 redis.close()
+            self.assertEqual(len(SimpleHDF5Writer(db_path).read_records()), 2)
 
     def test_slow_bucket_pack_does_not_block_hdf5_or_the_final_marker(self) -> None:
         from jarvishep2.io.sample_bucket import pack_bucket_dir
@@ -580,11 +581,11 @@ class ArchiveHandoffUnitTests(unittest.TestCase):
                 ),
                 1,
             )
+            writer.close()
             self.assertEqual(
                 SimpleHDF5Writer(db_path).read_records(),
                 [{"uuid": "failed-1", "status": "Failed"}],
             )
-            writer.close()
 
     def test_rolling_writer_seals_hdf5_and_exports_csv(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

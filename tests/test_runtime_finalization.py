@@ -203,7 +203,7 @@ def test_original_run_failure_is_not_masked_by_shutdown_error():
     shutdown.assert_called_once()
 
 
-def test_completed_scan_emits_plots_before_shutdown():
+def test_completed_scan_emits_plots_after_archiver_publishes_csv():
     from jarvishep2.runtime.core import Jarvis2Core
     from jarvishep2.run_outcome import RunOutcome
     core = Jarvis2Core({"Sampling": {"Method": "Grid"}})
@@ -219,7 +219,7 @@ def test_completed_scan_emits_plots_before_shutdown():
          mock.patch.object(core, "_emit_plot_scenes", side_effect=lambda: calls.append("plots")), \
          mock.patch.object(core, "shutdown", side_effect=lambda **_kw: calls.append("cleanup")):
         core._run_configured()
-    assert calls == ["plots", "cleanup"]
+    assert calls == ["cleanup", "plots"]
 
 
 @pytest.mark.parametrize("failure", ["thread-alive", "drain", "close", None])

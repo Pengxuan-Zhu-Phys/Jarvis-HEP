@@ -149,6 +149,7 @@ class Jarvis2Core:
         # the post-flush count rather than the pre-shutdown snapshot.
         self._final_archived_records: int | None = None
         self._final_sample_counters = None
+        self._pending_check_golden: Mapping[str, Any] | None = None
         self._interrupt_requested = False
         self._user_interrupt = False
         # Required sampler lifecycle records (Jarvis-Books Docs/Jarvis-HEP/specs/logging-spec.md §2).
@@ -680,7 +681,8 @@ class Jarvis2Core:
 
         ``timeout`` is a wait deadline (seconds) for samples to archive, not a
         fixed sleep. Default comes from ``EnvReqs.V2.check_modules.timeout_sec``
-        (120s); CLI ``Jarvis check --timeout SEC`` can override.
+        (120s); CLI ``Jarvis check --timeout SEC`` can override. Golden records
+        are checked during shutdown, after the Archiver closes the file.
         """
         return self._get_scan().run_check_modules(timeout=timeout, verify_golden=verify_golden)
 
@@ -948,7 +950,7 @@ class Jarvis2Core:
         self._install_control_signal_handlers()
         submitted = 0
         outcome: RunOutcome | None = None
-        shutdown_attempted = False
+        emit_plots = False
         if is_check:
             self._apply_check_modules_runtime_policy()
         try:
@@ -1008,7 +1010,7 @@ class Jarvis2Core:
                     if outcome.status == "partial_failure":
                         self._logger.warning("Some samples failed. Exporting results from surviving samples.")
                     self._finalize_nested_result_csv()
-                    self._emit_plot_scenes()
+                    emit_plots = True
                 else:
                     self._logger.info(
                         "Skipping nested CSV export and plot scenes: "
@@ -1055,11 +1057,13 @@ class Jarvis2Core:
             active_error = sys.exc_info()[1]
             try:
                 try:
-                    if not shutdown_attempted:
-                        self.shutdown(
-                            wait=True,
-                            write_run_summary=write_run_summary and not self._interrupt_requested,
-                        )
+                    self.shutdown(
+                        wait=True,
+                        write_run_summary=write_run_summary and not self._interrupt_requested,
+                    )
+                    # Closing the Archiver publishes the final samples.csv.
+                    if emit_plots and not self._interrupt_requested:
+                        self._emit_plot_scenes()
                 except Exception as exc:
                     if active_error is None:
                         raise
@@ -1517,7 +1521,14 @@ class Jarvis2Core:
         Managed Redis is always stopped last in an inner ``finally`` so a failure
         earlier in the chain cannot leave ``Jarvis-Redis:*`` orphaned.
         """
-        return self._get_runtime().shutdown(wait=wait, write_run_summary=write_run_summary)
+        self._get_runtime().shutdown(wait=wait, write_run_summary=write_run_summary)
+        golden = self._pending_check_golden
+        if golden is not None and self.archiver is None:
+            self._pending_check_golden = None
+            verify_check_modules_golden(
+                task_result_dir=str(self.info.get("task_result_dir") or os.getcwd()),
+                golden=golden,
+            )
 
 
 __all__ = ["Jarvis2Core"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import errno
+import fcntl
 import glob
 import hashlib
 import json
@@ -13,7 +14,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, MutableSet, Sequence
+from collections.abc import Iterator, Mapping, MutableSet, Sequence
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
 import h5py
@@ -127,14 +129,14 @@ def convert_hdf5_to_csv(
         result["status"] = "missing"
         return result
 
-    source_md5 = _file_md5(source)
-    md5_path = target + ".md5"
-    if os.path.isfile(target) and _read_export_md5(md5_path) == source_md5:
-        result["status"] = "skipped_unchanged"
-        result["md5"] = source_md5
-        return result
-
     with _open_hdf5_readonly(source) as db:
+        source_md5 = _file_md5(source)
+        md5_path = target + ".md5"
+        if os.path.isfile(target) and _read_export_md5(md5_path) == source_md5:
+            result["status"] = "skipped_unchanged"
+            result["md5"] = source_md5
+            return result
+
         records = db.get("records", ())
         size = len(records)
         if not size:
@@ -171,16 +173,14 @@ def convert_hdf5_to_csv(
                 pass
             raise
 
-    result["status"] = "converted"
-    result["rows"] = size
-    if _file_md5(source) == source_md5:
-        _write_export_md5(md5_path, source_md5)
-        result["md5"] = source_md5
-    else:
-        # The CSV is still a valid point-in-time snapshot, but must be
-        # regenerated next time so it is never marked as current incorrectly.
-        result["source_changed_during_export"] = True
-    return result
+        result["status"] = "converted"
+        result["rows"] = size
+        if _file_md5(source) == source_md5:
+            _write_export_md5(md5_path, source_md5)
+            result["md5"] = source_md5
+        else:
+            result["source_changed_during_export"] = True
+        return result
 
 
 def discover_database_hdf5(database_dir: str) -> list[str]:
@@ -220,41 +220,41 @@ def discover_samples_hdf5_shards(database_dir: str) -> list[str]:
     return ordered
 
 
-def _open_hdf5_readonly(path: str) -> h5py.File:
-    """Open DATABASE for control-side reads without blocking the Archiver writer.
+class ArchiveBusyError(RuntimeError):
+    """Another user of the active shard holds the archive lock."""
 
-    Cross-process note (macOS/HDF5): a reader opened with default file locking
-    holds an advisory lock that makes Archiver's append open fail with
-    ``errno 35 unable to lock file``.  Prefer ``locking=False``.
 
-    Same-process note: if a writer already has the file open with default
-    locking, HDF5 rejects a ``locking=False`` reader (``locking flag values
-    don't match``).  Fall back to the writer's locking mode in that case.
+@contextmanager
+def _archive_access(path: str, *, writer: bool = False) -> Iterator[None]:
+    """Coordinate Jarvis file access across processes and threads.
+
+    The DATABASE directory is a stable lock target across shard renames.
+    Immutable numbered shards can be checked independently of the writer.
     """
-    attempts: list[dict[str, Any]] = [
-        {"libver": "latest", "swmr": True, "locking": False},
-        {"libver": "latest", "swmr": True},
-        {"locking": False},
-        {},
-    ]
-    last_error: BaseException | None = None
-    for kwargs in attempts:
+    if os.path.basename(path) != "samples.hdf5":
+        yield
+        return
+    fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+    try:
         try:
-            return h5py.File(path, "r", **kwargs)
-        except TypeError as exc:
-            # Older h5py may not accept locking= / swmr=.
-            last_error = exc
-            continue
-        except OSError as exc:
-            last_error = exc
-            text = str(exc).lower()
-            if "locking flag" in text or "swmr" in text:
-                continue
-            # Fall through other OSErrors to try a simpler open once more.
-            continue
-    if last_error is not None:
-        raise last_error
-    return h5py.File(path, "r")
+            mode = fcntl.LOCK_EX if writer else fcntl.LOCK_SH
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ArchiveBusyError(
+                f"Archive in use: {path}. Wait for the archive to close. "
+                "Use the Archiver status board for live progress."
+            ) from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _open_hdf5_readonly(path: str) -> Iterator[h5py.File]:
+    """Offline readers never bypass the Archiver's lock."""
+    with _archive_access(path), h5py.File(path, "r") as handle:
+        yield handle
+
 
 def read_hdf5_uuids(hdf5_path: str) -> set[str]:
     """Read only the UUID field from one JSON-row HDF5 database.
@@ -398,12 +398,28 @@ def ensure_samples_csv_shards(
     would defeat sharding, so only a missing sealed CSV is regenerated.  The
     current ``samples.hdf5`` remains mutable and uses the normal MD5 refresh.
     """
-    paths = discover_samples_hdf5_shards(database_dir)
     active = os.path.abspath(os.path.join(str(database_dir), "samples.hdf5"))
+    if not os.path.isdir(database_dir):
+        return []
+    try:
+        with _archive_access(active):
+            return _refresh_samples_csv_shards(database_dir, active, preferred_columns)
+    except ArchiveBusyError:
+        # While the Archiver owns the archive, even a checkpoint shard may
+        # still be awaiting CSV export. Only use already published CSVs.
+        return [
+            csv_path for path in discover_samples_hdf5_shards(database_dir)
+            if os.path.isfile(csv_path := os.path.splitext(path)[0] + ".csv")
+        ]
+
+
+def _refresh_samples_csv_shards(
+    database_dir: str, active: str, preferred_columns: Sequence[str] | None,
+) -> list[str]:
     csv_paths: list[str] = []
-    for hdf5_path in paths:
+    for hdf5_path in discover_samples_hdf5_shards(database_dir):
         csv_path = os.path.splitext(hdf5_path)[0] + ".csv"
-        if os.path.abspath(hdf5_path) == active or not os.path.isfile(csv_path):
+        if hdf5_path == active or not os.path.isfile(csv_path):
             result = convert_hdf5_to_csv(
                 hdf5_path,
                 csv_path,
@@ -422,15 +438,14 @@ def convert_database_dir(
     preferred_columns: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert every ``*.hdf5`` under a DATABASE directory to sibling ``*.csv``."""
-    results: list[dict[str, Any]] = []
-    for hdf5_path in discover_database_hdf5(database_dir):
-        results.append(
-            convert_hdf5_to_csv(
-                hdf5_path,
-                preferred_columns=preferred_columns,
-            )
-        )
-    return results
+    if not os.path.isdir(database_dir):
+        return []
+    # Reject a live scan before writing any partial set of CSV files.
+    with _archive_access(os.path.join(database_dir, "samples.hdf5")):
+        return [
+            convert_hdf5_to_csv(path, preferred_columns=preferred_columns)
+            for path in discover_database_hdf5(database_dir)
+        ]
 
 
 class SimpleHDF5Writer:
@@ -477,7 +492,7 @@ class SimpleHDF5Writer:
         """Append one complete batch while opening the HDF5 file only once."""
         if not records:
             return 0
-        with self._lock:
+        with self._lock, _archive_access(self.db_path, writer=True):
             with h5py.File(self.db_path, "a", libver="latest") as handle:
                 return self._append_records(handle, records)
 
@@ -854,7 +869,24 @@ def prepare_hdf5_database_for_writer(
     path = os.path.abspath(str(db_path))
     if not os.path.isfile(path):
         return []
+    with _archive_access(path, writer=True):
+        return _prepare_hdf5_database_for_writer(
+            path, logger=logger, retries=retries, retry_sleep_sec=retry_sleep_sec,
+            scan_name=scan_name, probe_append=probe_append, allow_holder_pids=allow_holder_pids,
+        )
 
+
+def _prepare_hdf5_database_for_writer(
+    path: str,
+    *,
+    logger: Any | None,
+    retries: int = 8,
+    retry_sleep_sec: float = 0.12,
+    scan_name: str | None = None,
+    probe_append: bool = True,
+    allow_holder_pids: Sequence[int] | None = None,
+) -> list[str]:
+    """Recover a file while holding exclusive access to the active shard."""
     actions: list[str] = []
     last_error: BaseException | None = None
     protected = {int(p) for p in (allow_holder_pids or []) if int(p) > 0}
@@ -971,8 +1003,7 @@ def prepare_hdf5_database_for_writer(
             raise RuntimeError(
                 f"HDF5 database is locked by live process(es) {blocking}: {path}. "
                 "Stop the owning process (e.g. `Jarvis kill ZP -y`) then retry. "
-                "Control-side DATABASE reads must use locking=False so they do not "
-                f"block Archiver. Last open error: {last_error}"
+                f"Last open error: {last_error}"
             ) from last_error
 
         if (
@@ -1016,8 +1047,8 @@ def recover_stale_hdf5_write_flag(db_path: str) -> bool:
 class StreamingHDF5Writer:
     """Single-writer HDF5 stream with batch publication and explicit fsync.
 
-    The Archiver owns this object for its full lifetime. New files use HDF5
-    SWMR so a converter can read batches already published by ``flush``.
+    The Archiver exclusively owns the active file. Progress is published
+    through its status board after complete batches have been synced.
     """
 
     def __init__(
@@ -1036,63 +1067,51 @@ class StreamingHDF5Writer:
         if parent:
             os.makedirs(parent, exist_ok=True)
         self._handle: h5py.File | None = None
-        self._fallback: SimpleHDF5Writer | None = None
-        self._open_streaming_handle(recover_stale=recover_stale)
-        self.records_persisted = (
-            int(self._handle["records"].shape[0]) if self._handle is not None else 0
-        )
-
-    def _try_open_swmr_writer(self) -> None:
-        self._handle = h5py.File(self.db_path, "a", libver="latest")
-        SimpleHDF5Writer._ensure_records_dataset(self._handle)
-        self._handle.flush()
-        self._handle.swmr_mode = True
-
-    def _open_streaming_handle(self, *, recover_stale: bool) -> None:
+        self._resources = ExitStack()
+        self._file = ExitStack()
         try:
-            self._try_open_swmr_writer()
-            return
-        except OSError as exc:
-            if _is_recoverable_hdf5_open_error(exc):
-                if not recover_stale:
-                    raise RuntimeError(
-                        "stale HDF5 writer state or file lock detected; cleanup "
-                        "the owning runtime before requesting recovery"
-                    ) from exc
-                # prepare_hdf5_database_for_writer emits the single recovery
-                # summary when actions run; do not log again here.
-                prepare_hdf5_database_for_writer(
-                    self.db_path, logger=self._logger
-                )
+            self._resources.enter_context(_archive_access(self.db_path, writer=True))
+            self._resources.enter_context(self._file)
+            if os.path.isfile(self.db_path):
+                # Check for dirty legacy SWMR flags with the native driver.
                 try:
-                    self._try_open_swmr_writer()
-                    return
-                except OSError:
-                    raise
-                except RuntimeError:
-                    # Pre-SWMR superblock — fall through to one-shot writer.
-                    pass
-            else:
-                # Unknown OSError — do not silently swallow.
-                raise
-        except RuntimeError:
-            # Existing pre-SWMR files cannot change their superblock in place.
-            pass
-        if self._handle is not None:
-            try:
-                self._handle.close()
-            except Exception:
-                pass
-        self._handle = None
-        self._fallback = SimpleHDF5Writer(self.db_path)
+                    with h5py.File(self.db_path, "r"):
+                        pass
+                except OSError as exc:
+                    if not _is_recoverable_hdf5_open_error(exc):
+                        raise
+                    if not recover_stale:
+                        raise RuntimeError(
+                            "stale HDF5 writer state or file lock detected; cleanup "
+                            "the owning runtime before requesting recovery"
+                        ) from exc
+                    _prepare_hdf5_database_for_writer(self.db_path, logger=self._logger)
+            self._open_writer()
+        except BaseException:
+            self._resources.close()
+            raise
 
-    @staticmethod
-    def _fsync_descriptor(vfd_handle: Any) -> None:
-        if isinstance(vfd_handle, tuple):
-            vfd_handle = vfd_handle[0]
-        if not isinstance(vfd_handle, int):
-            raise OSError("HDF5 driver does not expose a file descriptor for fsync")
-        os.fsync(vfd_handle)
+    def _open_writer(self) -> None:
+        # Keep the existing file format. With a native latest-format writer,
+        # a hard exit outside SWMR can strand an unreadable superblock flag.
+        # Own the descriptor and its lock here, including through HDF5 close.
+        exists = os.path.isfile(self.db_path)
+        stream = self._file.enter_context(open(self.db_path, "r+b" if exists else "x+b", buffering=0))
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._fd = stream.fileno()
+        handle = self._file.enter_context(h5py.File(stream, "r+" if exists else "w", libver="latest"))
+        dataset = SimpleHDF5Writer._ensure_records_dataset(handle)
+        self.records_persisted = len(dataset)
+        handle.flush()
+        self._handle = handle
+
+    def _seal(self, shard_path: str) -> None:
+        """Keep exclusive ownership of the live name throughout rollover."""
+        with self._lock:
+            self._handle = None
+            self._file.close()
+            os.replace(self.db_path, shard_path)
+            self._open_writer()
 
     def add_records(self, records: Sequence[Mapping[str, Any]]) -> int:
         """Append, publish, and physically sync one durable Archiver batch."""
@@ -1100,17 +1119,11 @@ class StreamingHDF5Writer:
             return 0
         with self._lock:
             if self._handle is None:
-                if self._fallback is None:
-                    raise RuntimeError("HDF5 writer is closed")
-                written = self._fallback.add_records(records)
-                with open(self.db_path, "rb", buffering=0) as handle:
-                    os.fsync(handle.fileno())
-                self.records_persisted += written
-                return written
+                raise RuntimeError("HDF5 writer is closed")
             written = SimpleHDF5Writer._append_records(self._handle, records)
             self._handle["records"].flush()
             self._handle.flush()
-            self._fsync_descriptor(self._handle.id.get_vfd_handle())
+            os.fsync(self._fd)
             self.records_persisted += written
             return written
 
@@ -1148,18 +1161,16 @@ class StreamingHDF5Writer:
 
     def close(self) -> None:
         with self._lock:
-            if self._handle is not None:
-                self._handle.close()
-                self._handle = None
-            self._fallback = None
+            self._handle = None
+            self._resources.close()
 
 
 class RollingHDF5Writer:
     """Bounded ``samples.hdf5`` writer with immutable HDF5/CSV shards.
 
     After a durable batch pushes the live HDF5 above ``max_bytes``, it is
-    closed, renamed to ``samples.NNNN.hdf5``, and converted to a sibling CSV
-    before a fresh live ``samples.hdf5`` writer is opened.  The rollover point
+    closed and renamed to ``samples.NNNN.hdf5``. A new live shard is opened
+    and the sealed shard is converted to a sibling CSV.  The rollover point
     is always a batch boundary, so a shard is self-contained and safe for
     conversion.
     """
@@ -1175,10 +1186,8 @@ class RollingHDF5Writer:
         self.db_path = os.path.abspath(str(db_path))
         self.max_bytes = max(1, int(max_bytes))
         self._lock = threading.Lock()
-        self._logger = logger
-        self._recover_stale = bool(recover_stale)
         self._writer = StreamingHDF5Writer(
-            self.db_path, logger=logger, recover_stale=self._recover_stale
+            self.db_path, logger=logger, recover_stale=recover_stale
         )
         self._records_persisted = 0
         self.before_commit = None
@@ -1202,10 +1211,7 @@ class RollingHDF5Writer:
             next_path = self._next_shard_path()
             number = int(os.path.basename(next_path).split(".")[1])
             if not self._writer.records_persisted:
-                # A writer replacement may reopen a nonempty live shard.
-                handle = self._writer._handle
-                if handle is not None and ("records" not in handle or not len(handle["records"])):
-                    return number - 1
+                return number - 1
             self._roll_locked(next_path, export=False)
             # The checkpoint writer syncs the closed file and directory before
             # publication. The archive queue can already drain the next shard.
@@ -1217,8 +1223,7 @@ class RollingHDF5Writer:
         self._roll_locked(self._next_shard_path(), export=True)
 
     def _roll_locked(self, shard_path, *, export):
-        self._writer.close()
-        os.replace(self.db_path, shard_path)
+        self._writer._seal(shard_path)
         try:
             if export:
                 convert_hdf5_to_csv(shard_path)
@@ -1230,11 +1235,6 @@ class RollingHDF5Writer:
                     os.unlink(os.path.splitext(self.db_path)[0] + suffix)
                 except FileNotFoundError:
                     pass
-            self._writer = StreamingHDF5Writer(
-                self.db_path,
-                logger=self._logger,
-                recover_stale=self._recover_stale,
-            )
 
     def add_records(self, records: Sequence[Mapping[str, Any]]) -> int:
         with self._lock:
@@ -1271,6 +1271,7 @@ class RollingHDF5Writer:
 
 
 __all__ = [
+    "ArchiveBusyError",
     "SimpleHDF5Writer",
     "StreamingHDF5Writer",
     "RollingHDF5Writer",

@@ -235,7 +235,6 @@ class ArchiveProcessor:
 
         self._notify_pending_locked()
         batched_writer = isinstance(self.writer, (StreamingHDF5Writer, RollingHDF5Writer))
-        previous_records_written = self.records_written
         if batched_writer:
             self.writer.begin_batch()
         written = 0
@@ -249,10 +248,11 @@ class ArchiveProcessor:
         except BaseException:
             if batched_writer:
                 self.writer.abort_batch()
-            self.records_written = previous_records_written
             self._last_flushed = []
             self._notify_pending_locked()
             raise
+        # Publish progress only once commit_batch (including fsync) succeeds.
+        self.records_written += written
         self._batch.clear()
         self._notify_pending_locked()
         self._last_flush = time.monotonic()
@@ -280,7 +280,6 @@ class ArchiveProcessor:
         if self.store_samples and result.get("store_samples", True):
             self._archive_products(result, uuid, record)
         self.writer.add_record(record)
-        self.records_written += 1
         return True
 
     def _archive_products(self, result, uuid, record):

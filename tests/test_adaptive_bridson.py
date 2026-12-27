@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.slow
-
 import json
 import os
 import signal
@@ -16,7 +14,7 @@ import unittest
 from typing import Any
 
 import numpy as np
-from scan_redis import start_scan_redis as _start_tcp_fakeredis
+from scan_redis import start_scan_redis as _start_tcp_fakeredis, wait_for_archived_checkpoint
 
 from jarvishep2.Sampling.adaptive_bridson import (
     AdaptiveBridsonSampler,
@@ -36,6 +34,8 @@ from jarvishep2.mp_context import get_spawn_context
 from jarvishep2.process_cleanup import kill_jarvis_processes, list_running_scans
 from jarvishep2.database import read_persisted_uuids
 from jarvishep2.redis_queue import FEEDBACK_QUEUE, make_fakeredis_queue
+
+pytestmark = pytest.mark.slow
 
 
 def _flat_vars(names: list[str]) -> list[dict[str, Any]]:
@@ -1540,22 +1540,10 @@ class AdaptiveSyntheticRunTests(unittest.TestCase):
                 )
                 interrupted.start()
                 database_dir = os.path.join(resume_dir, "DATABASE")
-                deadline = time.monotonic() + 60.0
-                durable: set[str] = set()
-                while time.monotonic() < deadline:
-                    try:
-                        durable = read_persisted_uuids(database_dir)
-                    except OSError:
-                        # The Archiver is extending the live shard; read again.
-                        durable = set()
-                    if (4 <= len(durable) < int(baseline_levelset["n_unique_submitted"])
-                            and os.path.isfile(os.path.join(resume_dir, "checkpoints", f"{scan_prefix}-resume",
-                                                            "AdaptiveBridson", "checkpoint.sqlite"))):
-                        break
-                    if not interrupted.is_alive():
-                        self.fail("AdaptiveBridson finished before interruption")
-                    time.sleep(0.05)
-                self.assertGreaterEqual(len(durable), 4)
+                wait_for_archived_checkpoint(
+                    redis_config, interrupted, minimum=4,
+                    total=int(baseline_levelset["n_unique_submitted"]),
+                )
                 os.kill(interrupted.pid, signal.SIGINT)
                 interrupted.join(timeout=60.0)
                 self.assertFalse(interrupted.is_alive())
