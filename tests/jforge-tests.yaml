@@ -2,6 +2,7 @@
 # Card format: Jarvis-Books Docs/Jarvis-Forge/CHECKER.md; acceptance rules:
 # Docs/Ecosystem/JARVIS_ACCEPTANCE.md.
 #
+#   jforge test run --profile ci                                 # same checks on a workstation, Slurm or GitHub
 #   jforge test run tests/jforge-tests.yaml                       # daily: fast gate
 #   jforge test run tests/jforge-tests.yaml --profile acceptance  # fast + slow
 #   jforge test status tests/jforge-tests.yaml
@@ -13,6 +14,7 @@ kind: checker
 id: jarvis-hep
 project: ..
 profiles:
+  ci: [dependencies, wheel-smoke, ci-core, ci-scans, installed-scan]
   daily: [fast]
   acceptance: [fast, slow]
   release: [fast, slow, wheel-smoke]
@@ -52,6 +54,32 @@ groups:
     skip_allow:
       - "^external GMFit native acceptance is opt-in$"
     timeout_seconds: 7200
+  # Keep the source tests separate from the installed CLI and Redis scan.
+  # Every CI invocation collects fresh evidence, even on a persistent host.
+  - id: ci-core
+    needs: [dependencies, wheel-smoke]
+    match:
+      - tests/test_distribution_version.py
+      - tests/test_package_layout.py
+      - tests/test_sampler_sdk.py
+      - tests/test_task_schema.py
+      - tests/test_invocation.py
+      - tests/test_subprocess_scheduler.py
+      - tests/test_archive_access.py
+    markers: "not slow"
+    inputs: *hep-inputs
+    cache: false
+    skip_allow: []
+    timeout_seconds: 300
+  - id: ci-scans
+    needs: [ci-core]
+    match: [tests/test_samplers_catalog.py]
+    markers: "not slow"
+    inputs: *hep-inputs
+    env: {MPLBACKEND: Agg}
+    cache: false
+    skip_allow: []
+    timeout_seconds: 300
   # Run only with --group installed-fast in an environment that holds the
   # built wheels, for example: --env hep-wheel.
   - id: installed-fast
@@ -93,6 +121,17 @@ groups:
       - tests/test_resume_protocol.py
     inputs: *hep-inputs
 checks:
+  - id: dependencies
+    argv: ['${python}', -I, -m, pip, check]
+    inputs: *hep-inputs
+    cache: false
+    timeout_seconds: 60
+  - id: installed-scan
+    needs: [ci-scans]
+    argv: ['${python}', -I, scripts/smoke_install.py]
+    inputs: [scripts/smoke_install.py, pyproject.toml, jarvishep2/**/*.py]
+    cache: false
+    timeout_seconds: 360
   # Probes the installed Jarvis-HEP in the selected environment; an editable
   # install fails by design. Run the release profile with --env <wheel env>.
   - id: wheel-smoke

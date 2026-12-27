@@ -38,27 +38,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends redis-server fonts-firacode
           redis-server --version
 
-      - name: Install Jarvis-HEP and check dependencies
+      - name: Install the product and the verification tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install . "pytest>=9" fakeredis colorlog tomli
-          python -m pip check
+          python -m pip install . "Jarvis-Forge==1.2.14" "pytest>=9" fakeredis colorlog tomli
 
-      - name: Check the installed CLI
-        working-directory: ${{ runner.temp }}
-        run: Jarvis --version
-
-      - name: Test packaging, task cards and subprocess timeouts
+      - name: Run the shared CI profile
+        shell: bash
         run: |
-          python -m pytest -q -m "not slow" \
-            tests/test_distribution_version.py \
-            tests/test_package_layout.py \
-            tests/test_sampler_sdk.py \
-            tests/test_task_schema.py \
-            tests/test_invocation.py \
-            tests/test_subprocess_scheduler.py
+          jforge --home "$RUNNER_TEMP/forge" init
+          jforge --home "$RUNNER_TEMP/forge" --json test run --profile ci | tee "$RUNNER_TEMP/ci.json"
 
-      - name: Run one Bridson scan with Redis and plot rendering
-        run: >-
-          python -m pytest -q -m "not slow"
-          tests/test_samplers_catalog.py::StatelessDistributedRunTests::test_bridson_yaml_end_to_end_via_core_run
+      - name: Keep the result and individual test cases
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hep-ci
+          path: |
+            ${{ runner.temp }}/ci.json
+            ${{ runner.temp }}/forge/checker/reports/*.json
+            ${{ runner.temp }}/forge/runs/*/checker.yaml
+            ${{ runner.temp }}/forge/runs/*/cases.jsonl
+            ${{ runner.temp }}/forge/runs/*/steps/*/inputs.json
+            ${{ runner.temp }}/forge/runs/*/steps/*/junit.xml
+          if-no-files-found: error
+          retention-days: 7

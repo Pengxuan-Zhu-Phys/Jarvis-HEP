@@ -19,7 +19,25 @@ from jarvishep2.project_packager import create_project_package
 from jarvishep2.project_samplers import INDEX, inspect_packaged_samplers
 from jarvishep2.sampler_sdk import require_sampler_sdk
 
-expected = sys.argv[1]
+if len(sys.argv) == 1:
+    # A CI checkout can be newer than the installed wheel with the same version.
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    expected = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    source = root / "jarvishep2"
+    installed = Path(jarvishep2.__file__).resolve().parent
+    paths = {file.relative_to(tree) for tree in (source, installed) for file in tree.rglob("*.py")}
+    for path in sorted(paths):
+        if not (installed / path).is_file() or not (source / path).is_file() or (
+            (installed / path).read_bytes() != (source / path).read_bytes()
+        ):
+            raise SystemExit(f"Installed Python source differs from checkout: jarvishep2/{path}")
+else:
+    expected = sys.argv[1]
 assert metadata.version("Jarvis-HEP") == jarvishep2.__version__ == expected
 assert require_sampler_sdk() == jarvis_hep_sampler.__version__ == metadata.version("Jarvis-HEP-Sampler")
 for module in (jarvishep2, jarvis_hep_sampler, jarvis_operas):
